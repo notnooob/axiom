@@ -44,7 +44,8 @@ function scan(row: Row): Tok[] {
     if (c === '"') {
       let j = i + 1;
       let text = "";
-      for (; j < row.length && ch(j) !== '"'; j++) text += ch(j) ?? "";
+      // Two quotes inside a string are one quote in it, as the handheld writes it.
+      for (; j < row.length && (ch(j) !== '"' || ch(j + 1) === '"'); j++) text += (ch(j) === '"' ? ch(++j) : ch(j)) ?? "";
       out.push({ k: "quote", text });
       i = j + 1;
       continue;

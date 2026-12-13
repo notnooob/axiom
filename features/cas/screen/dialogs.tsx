@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 /**
- * The shell's smaller pieces around and over the screen: the bar under it
- * (copy, download, clear), the engine's pill, notices, the GPL line (shown in
- * Settings), and the
- * dialogs (messages, errors, which sliders to add). Moved out of cas-app.tsx.
+ * The shell's smaller pieces around and over the screen: a picture of the
+ * screen (useScreenPicture, for the Share menu), the engine's pill and dot,
+ * notices, the GPL line (shown in Settings), and the dialogs (messages,
+ * errors, which sliders to add). Moved out of cas-app.tsx.
  */
 import { useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
-import { Copy } from "lucide-react";
 import { motion, useAnimate, useReducedMotionConfig } from "motion/react";
 import { toast } from "@/features/cas/toast";
-import { StatefulButton, type ButtonState } from "@/components/motion/button/stateful";
-import { DeleteButton } from "@/components/motion/delete-button";
-import { DownloadButton } from "@/components/motion/download-button";
+import type { ButtonState } from "@/components/motion/button/stateful";
 import { Tooltip } from "@/components/motion/tooltip";
 import { TextShimmer } from "@/components/motion/text-shimmer";
 import { useWebHaptics } from "@/src/hooks/use-web-haptics";
@@ -24,12 +21,12 @@ import type { EngineProgress, EngineStatus } from "../engine/client";
 import { CheckBox } from "../menus/wizard";
 import { download, screenPng } from "./capture";
 import { HOME_APPS } from "../files/home";
+import { REPO_URL } from "./footer";
 
 /** A dialog's button, in place of OK. */
 export type Choice = { label: string; run: () => void };
 
-/** This program's source, and Giac's (GPL v3 §5d: an interactive program shows where its source is). */
-const CAS_SOURCE = "https://github.com/notnooob/axiom";
+/** Giac's source; Axiom's is REPO_URL (GPL v3 §5d: an interactive program shows where its source is). */
 const GIAC_SOURCE = "https://www-fourier.univ-grenoble-alpes.fr/~parisse/giac.html";
 
 /** The GPL's notices, kept to one quiet line at the foot of Settings, and Install app when the browser offers it. */
@@ -44,7 +41,7 @@ export function Legal() {
         GNU GPL v3
       </a>
       , with no warranty.{" "}
-      <a href={CAS_SOURCE} className={cn(link, "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 active:opacity-80 aria-disabled:opacity-50 aria-disabled:pointer-events-none")}>
+      <a href={REPO_URL} className={cn(link, "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 active:opacity-80 aria-disabled:opacity-50 aria-disabled:pointer-events-none")}>
         Source
       </a>
       . Maths by{" "}
@@ -65,13 +62,11 @@ export function Legal() {
 }
 
 /**
- * Under the screen: copy or download a picture of it, for worked solutions,
- * `children` (the Share menu), and clear everything. The image is 3× the screen's size on the page, so it
- * stays sharp when printed. Each button answers in itself (beUI): Copy turns
- * to Copied, Download fills as it saves, and Clear all opens into a cross
- * and a tick to confirm, since the document is saved and undo doesn't reach it.
+ * A picture of the screen, copied or saved: what Copy image and Download PNG do, wherever they sit
+ * (the bar under the screen, or a draft layout's Share menu). copied: Copy's state, which settles
+ * back to idle after a moment.
  */
-export function ScreenBar({ screen, label, onClear, haptics = true, children }: { screen: () => HTMLElement | null; label: string; onClear: () => void; haptics?: boolean; children?: ReactNode }) {
+export function useScreenPicture(screen: () => HTMLElement | null, label: string, haptics = true) {
   const [copied, setCopied] = useState<ButtonState>("idle");
   const { trigger } = useWebHaptics();
   // Handheld Setup's Haptics: off means none at all, here too.
@@ -116,52 +111,8 @@ export function ScreenBar({ screen, label, onClear, haptics = true, children }: 
       throw e;
     }
   };
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <StatefulButton
-        variant="secondary"
-        state={copied}
-        icon={<Copy aria-hidden="true" className="size-4" />}
-        loadingText="Copying"
-        successText="Copied"
-        errorText="Couldn't copy"
-        className={BAR_BUTTON}
-        // A soft tap as it's pressed; success or error once the image is (or isn't) on the clipboard.
-        data-cuelume-tap
-        data-cuelume-emphasis="subtle"
-        onClick={() => void copy()}
-      >
-        Copy image
-      </StatefulButton>
-      <DownloadButton
-        onDownload={save}
-        labels={{ download: "Download PNG", downloading: "Saving", downloaded: "Saved" }}
-        // Its label's width (and "Saving 100%"), like the buttons beside it.
-        width={148}
-        className={BAR_BUTTON}
-        data-cuelume-tap
-        data-cuelume-emphasis="subtle"
-      />
-      {children}
-      {/* beUI's delete button is a bare bin, so its name shows on hover too. */}
-      <Tooltip content="Clear all" side="top">
-      {/* Each step taps (open, cancel, confirm); the confirm then closes everything, heavily. */}
-      <span className="ml-auto" data-cuelume-tap>
-      <DeleteButton
-        onDelete={() => {
-          haptic("warning");
-          cue("close", { emphasis: "strong" });
-          onClear();
-        }}
-        labels={{ delete: "Clear all", confirm: "Clear every page and variable", cancel: "Keep them", deleting: "Clearing", deleted: "Cleared" }}
-      />
-      </span>
-      </Tooltip>
-    </div>
-  );
+  return { copied, copy, save };
 }
-
-export const BAR_BUTTON = "px-4 text-[13px] text-neutral-300 hover:border-border-strong hover:text-foreground";
 
 const ENGINE_TEXT: Record<EngineStatus, string> = {
   loading: "Loading engine",
@@ -187,7 +138,8 @@ function PillContent({ status }: { status: EngineStatus }) {
  * When a cached engine comes up under it, a ripple says it's ready (the first
  * visit's loading screen says so by flying into it instead, while it's hidden).
  */
-export function EnginePill({ status, ref, hidden }: { status: EngineStatus; ref?: Ref<HTMLSpanElement>; hidden?: boolean }) {
+/** dot: a draft layout's engine (screen/layouts.tsx): only its dot while it's ready, the whole pill otherwise. */
+export function EnginePill({ status, ref, hidden, dot }: { status: EngineStatus; ref?: Ref<HTMLSpanElement>; hidden?: boolean; dot?: boolean }) {
   const reduce = useReducedMotionConfig();
   const [ripple, setRipple] = useState(false);
   const seen = useRef(false);
@@ -198,6 +150,25 @@ export function EnginePill({ status, ref, hidden }: { status: EngineStatus; ref?
     seen.current = true;
     if (!hidden && !reduce) setRipple(true);
   }, [up, hidden, reduce]);
+  if (dot && up)
+    return (
+      <Tooltip content={ENGINE_TEXT[status]} side="bottom">
+        <span ref={ref} tabIndex={0} className={cn("relative grid size-6 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-focus", hidden && "invisible")}>
+          <span aria-hidden className="size-2 rounded-full bg-emerald-400" />
+          <span className="sr-only">{ENGINE_TEXT[status]}</span>
+          {ripple && (
+            <motion.span
+              aria-hidden
+              className="pointer-events-none absolute inset-1.5 rounded-full"
+              initial={{ boxShadow: "0 0 0 0px rgba(52, 211, 153, 0.45)" }}
+              animate={{ boxShadow: "0 0 0 10px rgba(52, 211, 153, 0)" }}
+              transition={{ duration: 0.9, ease: EASE_OUT }}
+              onAnimationComplete={() => setRipple(false)}
+            />
+          )}
+        </span>
+      </Tooltip>
+    );
   return (
     <span
       ref={ref}

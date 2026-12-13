@@ -263,7 +263,26 @@ export function regression(kind: string, xs: number[], ys: number[], freq: numbe
       const k = Math.floor(pts.length / 3);
       if (k < 1) throw new Error("Error: Dimension error");
       const outer = pts.length % 3 === 2 ? k + 1 : k;
-      const groups = [pts.slice(0, outer), pts.slice(outer, pts.length - outer), pts.slice(pts.length - outer)];
+      // Points with the same x stay in one group, as on the handheld (checked on a real CX II CAS across
+      // 23 tied lists): a run of equal x that a boundary would split goes to the side holding more of it;
+      // split evenly, to the group that's smaller in the usual sizes (the middle one when n is 3k+2, so
+      // x {1,2,4,7,8,8,9,12} groups 3, 3, 2); and with those equal too, to the outer group.
+      const size = [outer, pts.length - 2 * outer, outer];
+      const settle = (b: number, earlier: number, later: number, outerIsEarlier: boolean) => {
+        const at = pts[b]?.[0];
+        if (b <= 0 || b >= pts.length || pts[b - 1]![0] !== at) return b;
+        let s = b - 1;
+        let e = b;
+        while (s > 0 && pts[s - 1]![0] === at) s--;
+        while (e < pts.length && pts[e]![0] === at) e++;
+        if (b - s !== e - b) return b - s > e - b ? e : s;
+        if (size[earlier] !== size[later]) return size[earlier]! < size[later]! ? e : s;
+        return outerIsEarlier ? e : s;
+      };
+      const b1 = settle(outer, 0, 1, true);
+      const b2 = Math.max(b1, settle(pts.length - outer, 1, 2, false));
+      const groups = [pts.slice(0, b1), pts.slice(b1, b2), pts.slice(b2)];
+      if (groups.some((g) => !g.length)) throw new Error("Error: Dimension error");
       const med = (v: number[]) => median([...v].sort((p, q) => p - q));
       const [p1, p2, p3] = groups.map((g) => [med(g.map((p) => p[0])), med(g.map((p) => p[1]))] as const) as [readonly [number, number], readonly [number, number], readonly [number, number]];
       const m = (p3[1] - p1[1]) / (p3[0] - p1[0]);

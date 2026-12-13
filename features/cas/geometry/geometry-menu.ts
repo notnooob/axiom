@@ -117,23 +117,91 @@ const recentItems = (recent: RecentItem[]) => sub("Recent", recent.length ? rece
 function traceItems(p: GeometryPage): MenuItem[] {
   const none = "there are no graphs in Plane Geometry: View ▸ Graphing first";
   return [
-    sub("Path Plot", [na("Function", none), na("Parametric", none), na("Polar", none), app("Path Setup...", "geoPathSetup")]),
+    // Path Setup is for a path plot already drawn, so the handheld greys it until there is one (checked on a real CX II CAS).
+    sub("Path Plot", [na("Function", none), na("Parametric", none), na("Polar", none), na("Path Setup...", "plot a path first")]),
     geoTraceItem(p),
     p.traced?.length ? app("Erase Geometry Trace", "geoTraceErase") : na("Erase Geometry Trace", "nothing is being traced"),
   ];
 }
 
-/** Geometry Trace for the selected object: ticked while it's traced. */
+/**
+ * Geometry Trace: for the selected object, ticked while it's traced; with nothing selected it's a tool
+ * (click each object to trace), so the handheld never greys it (checked on a real CX II CAS).
+ */
 const geoTraceItem = (p: GeometryPage): MenuItem =>
-  p.sel ? app(tick(p.traced?.includes(p.sel), "Geometry Trace"), "geoTraceSel") : na("Geometry Trace", "select the object to trace first");
+  p.sel ? app(tick(p.traced?.includes(p.sel), "Geometry Trace"), "geoTraceSel") : app(tick(p.mode?.kind === "trace", "Geometry Trace"), "geoMode:trace");
 
 /**
- * ctrl menu on a Geometry page, as the handheld's: one for a selected
- * object, one for a measurement or result, and one for the page.
+ * What the pointer is over on a Geometry page, which the ctrl menu is for, as the handheld picks it:
+ * an object, a text placed with Actions ▸ Text (by its place in the list), an object's label, or
+ * nothing (blank paper). Unset (no pointer on the page: keys alone) goes by what's selected.
  */
-export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], variables: string[] = []): Menu {
-  const sel = p.objects.find((o) => o.id === p.sel);
+export type GeoUnder = { obj: string } | { text: number } | { label: string } | { none: true };
+
+/**
+ * Objects built from others that can't be moved on their own: the handheld greys Pin on them
+ * (an image, a midpoint, an intersection, a perpendicular …; checked on a real CX II CAS).
+ */
+const FIXED = new Set(["midpoint", "intersection", "perpendicular", "parallel", "bisector", "anglebisector", "transform", "tangent", "locus", "compass", "transfer", "coords"]);
+const pinItem = (p: GeometryPage, id: string, kind: string): MenuItem =>
+  FIXED.has(kind) ? na("Pin", "it's built from other objects, so it can't be moved on its own") : app(tick(p.pinned?.includes(id), "Pin"), "geoPin");
+
+/**
+ * ctrl menu on a Geometry page, as the handheld's: it's for what the pointer
+ * is over (under), else for what's selected. An object has its own menu, a
+ * measurement or result another, a text and a label theirs; with several
+ * things selected and the pointer on one of them, a menu for all of them;
+ * and on blank paper, the page's (checked on a real CX II CAS).
+ */
+export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], variables: string[] = [], under?: GeoUnder): Menu {
   const colour = (what: "line" | "fill") => [...PALETTE.map(([name, hex]) => app(name, `geoColour:${what}:${hex}`)), app("Auto", `geoColour:${what}:`)];
+  const multi = p.multi ?? [];
+  if (under && "text" in under) {
+    const i = under.text;
+    // A text's own menu (checked on a real CX II CAS); what isn't built for texts yet keeps its place, greyed.
+    return [
+      recentItems(recent),
+      off("Hide"),
+      app("Delete", `geoTextDelete:${i}`),
+      app("Calculate", `geoTextCalc:${i}`),
+      off("Convert to analytic"),
+      off("Pin"),
+      off("Attach"),
+      na("Detach", "it isn't attached to a point"),
+      off("Conditions..."),
+    ];
+  }
+  if (under && "label" in under) {
+    // An object's label (checked on a real CX II CAS): a label isn't an expression or a placed text, so those are greyed.
+    return [
+      recentItems(recent),
+      off("Hide"),
+      app("Delete", "geoLabelDelete"),
+      na("Calculate", "a label isn't an expression"),
+      na("Convert to geometric", "a label isn't a text"),
+      off("Pin"),
+      na("Attach", "a label stays beside its object"),
+      na("Detach", "a label stays beside its object"),
+      app("Conditions...", "geoCondSel"),
+    ];
+  }
+  const target = under && "obj" in under ? under.obj : under ? null : (p.sel ?? null);
+  // Several selected, the pointer on one of them (or no pointer): what works on all of them at once (checked on a real CX II CAS).
+  if (multi.length > 1 && (!under || (target !== null && multi.includes(target)))) {
+    const shapes = resolve(p.objects);
+    const fill = multi.some((id) => {
+      const t = shapes.get(id)?.t;
+      return t === "circle" || t === "poly";
+    });
+    return [
+      off("Group"),
+      app("Delete", "geoDelete"),
+      app("Pin", "geoPin"),
+      sub("Color", [sub("Line Color", colour("line")), fill ? sub("Fill Color", colour("fill")) : na("Fill Color", "none of them has an inside to fill"), na("Text Color", "none of them is a text")]),
+      off("Conditions..."),
+    ];
+  }
+  const sel = target ? p.objects.find((o) => o.id === target) : undefined;
   if (sel && (sel.kind === "measure" || sel.kind === "calc")) {
     const linked = sel.store;
     return [
@@ -147,9 +215,10 @@ export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], 
         sub("Link To:", variables.length ? variables.map((v) => app(v, `geoLink:${v}`)) : [na("(no variables)", "the problem has no variables yet")]),
       ]),
       app(tick(p.pinned?.includes(sel.id), "Pin"), "geoPin"),
-      // A measurement sits beside what it measures until Detach leaves it in place; Attach puts it back.
-      sel.kind === "measure" && sel.at ? app("Attach", "geoAttach") : na("Attach", "it's attached to what it measures"),
-      sel.kind === "measure" && !sel.at ? app("Detach", "geoDetach") : na("Detach", sel.kind === "calc" ? "a result stays where it was placed" : "it isn't attached"),
+      // On the handheld Attach is a tool that ties the text to a point, and Detach is greyed until it's tied
+      // (checked on a real CX II CAS). Here a measurement dragged away can be put back beside what it measures.
+      sel.kind === "measure" && sel.at ? app("Attach", "geoAttach") : off("Attach"),
+      na("Detach", "it isn't attached to a point"),
       app("Conditions...", "geoCondSel"),
     ];
   }
@@ -171,8 +240,8 @@ export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], 
         lengthOk ? app("Length", "geoMeasure:length") : na("Length", "it has no length to measure"),
         areaOk ? app("Area", "geoMeasure:area") : na("Area", "it has no area to measure"),
       ]),
-      geoTraceItem(p),
-      app(tick(p.pinned?.includes(sel.id), "Pin"), "geoPin"),
+      geoTraceItem({ ...p, sel: sel.id }),
+      pinItem(p, sel.id, sel.kind),
       sub("Color", [
         sub("Line Color", colour("line")),
         areaOk ? sub("Fill Color", colour("fill")) : na("Fill Color", "it has no inside to fill"),
@@ -181,7 +250,7 @@ export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], 
       app("Conditions...", "geoCondSel"),
     ];
   }
-  const some = p.sel || p.multi?.length;
+  const some = p.sel || multi.length;
   return [
     recentItems(recent),
     sub("Hide/Show", [

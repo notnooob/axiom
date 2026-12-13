@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The engine handle's restart and replay, against a stand-in worker (no Giac).
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addDefinition, CasEngine, definedNames } from "./client";
+import { addDefinition, CasEngine, definedFunctions, definedNames } from "./client";
 import { DEFAULT_SETTINGS } from "./evaluate";
 
 /** A worker that answers each command with itself, and fails on any containing "bad". */
@@ -69,6 +69,14 @@ describe("definedNames", () => {
   it("gives back a variable whose name Giac reserves, and leaves out the engine's own", () => {
     const names = definedNames(["len_:=5", "a:=1", "g12f1_(x):=x^2", "purge(a)"]);
     expect([...names]).toEqual(["len"]);
+  });
+});
+
+describe("definedFunctions", () => {
+  it("gives held parameters back as typed, in the parameters and the body", () => {
+    const fns = definedFunctions(["f(x_p_):=x_p_^2", "g(x_p_,y_p_):=x_p_*y_p_+a"]);
+    expect(fns.get("f")).toEqual({ params: ["x"], body: "x^2" });
+    expect(fns.get("g")).toEqual({ params: ["x", "y"], body: "x*y+a" });
   });
 });
 

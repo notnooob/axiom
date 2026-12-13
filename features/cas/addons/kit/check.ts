@@ -8,8 +8,16 @@
  */
 import { mapAst, num, parse, sym, type Ast } from "../../math/ast";
 import { print } from "../../math/print";
+import type { EngineStatus } from "../../engine/client";
 
 export type Evaluate = (text: string) => Promise<{ ok: boolean; text: string }>;
+
+/**
+ * Whether the engine can take a check now. Busy is up: it's working out
+ * something (often the check before this one), and a new one waits its turn,
+ * as the shell treats it.
+ */
+export const engineUp = (status: EngineStatus) => status === "ready" || status === "busy";
 
 /** Names that are constants, never variables to sample. */
 const CONSTANTS = new Set(["π", "ℯ", "i", "∞"]);

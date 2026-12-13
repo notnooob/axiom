@@ -2,14 +2,19 @@
 /**
  * Add-ons, laid out like an app store and built from beUI throughout:
  * shelves down the side (Discover, Installed, Liked and the categories), a
- * Featured carousel, cards with "by author" and a button that answers in
- * place (Install fills with the download's real progress and folds into a
- * tick, then becomes Open; Remove asks inside itself; Like pops), and a page
- * for each add-on with its screenshots, overview, features and permissions.
- * Every press sounds through cuelume, then its outcome (a toast's success or
- * error). Everything shown comes from addons/registry.ts. The Packs tab is
- * apart from the shelves: a switch, off until the student turns it on and
- * accepts a warning, which then downloads Packs and shows its own view.
+ * Featured spotlight (each add-on's banner whole, its name and button on a
+ * strip under it, a tab per featured add-on), cards led by each add-on's key
+ * (marks.ts) with a button that answers in place (Install fills with the
+ * download's real progress and folds into a tick, then becomes Open; Remove
+ * asks inside itself; Like pops), and a page for each add-on: its banner,
+ * the facts a student weighs, its captioned screenshots, overview, features
+ * (in its own colour) and permissions. Banners and screenshots are drawn by
+ * scripts/make-banners.mjs and scripts/make-addon-shots.mjs on the same graph
+ * paper. Every press sounds through cuelume, then its outcome (a toast's
+ * success or error). Everything shown comes from addons/registry.ts. The
+ * Packs tab is apart from the shelves: a switch, off until the student turns
+ * it on and accepts a warning, which then downloads Packs and shows its own
+ * view.
  */
 import { useEffect, useMemo, useRef, useState, type ComponentType, type PointerEvent, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -40,7 +45,6 @@ import { Button } from "@/components/motion/button/base";
 import { CARD_TARGET_CLASS, Card } from "@/components/motion/card";
 import { CenterMorphModal, CenterMorphModalContent } from "@/components/motion/center-morph-modal";
 import { Checkbox } from "@/components/motion/checkbox";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/motion/dropdown-menu";
 import { DeleteButton } from "@/components/motion/delete-button";
 import { DownloadButton } from "@/components/motion/download-button";
 import { ImageViewer, ImageViewerContent, ImageViewerGallery, ImageViewerThumbnail } from "@/components/motion/morphing-lightbox";
@@ -54,8 +58,10 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { cn } from "@/lib/utils";
 import { EASE_OUT } from "@/lib/ease";
 import { cue } from "../sound";
+import { AddonIcon } from "./addon-icon";
 import { toast } from "../toast";
 import type { AddonModule, Permission } from "./api";
+import { hueOf } from "./marks";
 import { ADDONS, bannerOf, CATEGORIES, install, likedAddons, offInTests, opensAs, PACKS, screenshotsOf, setLiked, uninstall, type AddonEntry, type Category } from "./registry";
 
 type Shelf = "discover" | "installed" | "liked" | "packs" | Category;
@@ -102,14 +108,30 @@ const sizeText = (bytes: number) =>
 const matches = (a: AddonEntry, q: string) =>
   [a.name, a.tagline, a.author, CATEGORIES[a.category].name, a.about, ...a.features.map((f) => `${f.title} ${f.body}`)].some((t) => t.toLowerCase().includes(q));
 
-/** An add-on's icon on its gradient, as the store and the changelog's embeds draw it. */
-export function Tile({ a, className, iconSize }: { a: AddonEntry; className?: string; iconSize: number }) {
+/** The add-on's colour deepened, under a Graphs page's grid: what its banner stands on (scripts/make-banners.mjs). */
+const paper = (id: string) => ({
+  backgroundColor: `color-mix(in oklab, ${hueOf(id)} 42%, #0c0d10)`,
+  backgroundImage:
+    "linear-gradient(rgb(255 255 255 / 0.09) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 0.09) 1px, transparent 1px), linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px)",
+  backgroundSize: "90px 90px, 90px 90px, 18px 18px, 18px 18px",
+});
+
+/**
+ * An add-on's banner, as art only (its name and button are drawn beside it,
+ * never over it). Without a banner, its key on the same graph paper stands in.
+ */
+function BannerArt({ a, className }: { a: AddonEntry; className?: string }) {
+  const src = bannerOf(a.id);
+  if (src) return <img src={src} alt="" draggable={false} className={cn("size-full object-cover", className)} />;
   return (
-    <span aria-hidden className={cn("grid shrink-0 place-items-center bg-linear-to-br text-white shadow-sm ring-1 ring-white/10 ring-inset", a.tint, className)}>
-      <a.icon size={iconSize} strokeWidth={1.75} />
-    </span>
+    <div aria-hidden className={cn("grid size-full place-items-center", className)} style={paper(a.id)}>
+      <AddonIcon id={a.id} size={96} className="drop-shadow-[0_18px_28px_rgb(0_0_0/0.45)]" />
+    </div>
   );
 }
+
+/** A soft chip in the add-on's own colour, for a feature's icon. */
+const chip = (id: string) => ({ backgroundColor: `color-mix(in oklab, ${hueOf(id)} 26%, transparent)`, color: `color-mix(in oklab, ${hueOf(id)} 40%, white)` });
 
 type Shared = {
   installed: string[];
@@ -167,38 +189,32 @@ function GetButton({ a, installed, onChange, onOpen, className, width = 108, lis
 function AddonCard({ a, ...shared }: Shared & { a: AddonEntry }) {
   return (
     <li>
-      <Card size="compact" interactive className="flex-row items-start gap-3 px-3 py-3">
-        <Tile a={a} className="size-12 rounded-[0.9rem]" iconSize={23} />
-        <div className="min-w-0 flex-1">
-          <button type="button" onClick={() => shared.onShow(a.id)} data-cuelume-navigate className={cn("block max-w-full truncate text-left font-medium focus-visible:outline-none", CARD_TARGET_CLASS, "active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}>
+      <Card size="compact" interactive className="h-full flex-row items-center gap-4 px-4 py-4">
+        <AddonIcon id={a.id} size={56} />
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <button type="button" onClick={() => shared.onShow(a.id)} data-cuelume-navigate className={cn("block max-w-full truncate text-left text-[0.95rem] font-semibold tracking-[-0.01em] focus-visible:outline-none", CARD_TARGET_CLASS, "active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}>
             {a.name}
           </button>
           {/* Two lines: the tagline is what the card is for, so it doesn't truncate to nothing. */}
           <p className="line-clamp-2 text-sm leading-snug text-muted-foreground">{a.tagline}</p>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground/70">by {a.author}</p>
+          <p className="truncate text-xs text-muted-foreground/70">by {a.author}</p>
         </div>
-        <GetButton a={a} {...shared} listing className="relative z-10 mt-0.5" width={96} />
+        <GetButton a={a} {...shared} listing className="relative z-10" width={96} />
       </Card>
     </li>
   );
 }
 
-function Section({ title, children, aside, blurb, icon: Icon }: { title: string; children: ReactNode; aside?: ReactNode; blurb?: string; icon?: LucideIcon }) {
+/** A shelf: its name and count on one line, what's on it under, then the cards. */
+function Section({ title, children, aside, blurb }: { title: string; children: ReactNode; aside?: ReactNode; blurb?: string }) {
   return (
-    <section className="grid grid-cols-1 gap-3">
-      <div className="flex items-start gap-3">
-        {Icon && (
-          <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-            <Icon size={17} />
-          </span>
-        )}
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2">
-            <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
-            {aside && <span className="text-sm text-muted-foreground">{aside}</span>}
-          </div>
-          {blurb && <p className="text-sm text-muted-foreground">{blurb}</p>}
+    <section className="grid grid-cols-1 gap-4">
+      <div className="grid gap-0.5">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-xl font-semibold tracking-[-0.02em] text-balance">{title}</h3>
+          {aside && <span className="text-sm tabular-nums text-muted-foreground">{aside}</span>}
         </div>
+        {blurb && <p className="text-sm text-muted-foreground">{blurb}</p>}
       </div>
       {children}
     </section>
@@ -207,7 +223,7 @@ function Section({ title, children, aside, blurb, icon: Icon }: { title: string;
 
 function Cards({ list, ...props }: Shared & { list: AddonEntry[] }) {
   return (
-    <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(19rem,1fr))]">
+    <ul className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(20rem,1fr))]">
       {list.map((a) => (
         <AddonCard key={a.id} a={a} {...props} />
       ))}
@@ -226,100 +242,106 @@ function Empty({ icon: Icon, title, body, action }: { icon: LucideIcon; title: s
   );
 }
 
-/** The Featured carousel: one add-on at a time, with arrows and dots to move between them. */
-function Hero({ list, ...shared }: Shared & { list: AddonEntry[] }) {
+/** The motion contract's spring (DESIGN.md): a slide that can be caught mid-way. */
+const SPRING = { type: "spring", mass: 0.8, stiffness: 320, damping: 28 } as const;
+
+/**
+ * Featured: one add-on at a time, its banner whole (its key is on it) with
+ * its name, words and button on a strip under it, and a tab for each featured add-on below
+ * (←/→ move between them). Nothing turns by itself.
+ */
+function Spotlight({ list, ...shared }: Shared & { list: AddonEntry[] }) {
   const [[i, dir], setAt] = useState<[number, number]>([0, 1]);
   const reduce = useReducedMotion();
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const a = list[i];
   if (!a) return null;
-  const banner = bannerOf(a.id);
-  const shot = screenshotsOf(a.id)[0];
-  const go = (n: number) => {
-    cue("navigate", { direction: n < i ? "back" : "forward" });
-    setAt([(n + list.length) % list.length, n < i ? -1 : 1]);
+  const go = (n: number, focus = false) => {
+    const to = (n + list.length) % list.length;
+    if (to === i) return;
+    cue("navigate", { direction: to < i ? "back" : "forward" });
+    setAt([to, to < i ? -1 : 1]);
+    if (focus) tabs.current[to]?.focus();
   };
   return (
-    <section aria-roledescription="carousel" aria-label="Featured add-ons" className="grid grid-cols-1 gap-3">
-      <div className="relative isolate h-60 overflow-hidden rounded-2xl">
-        <AnimatePresence initial={false} custom={dir}>
-          <motion.div
-            key={a.id}
-            custom={dir}
-            role="group"
-            aria-roledescription="slide"
-            aria-label={`${i + 1} of ${list.length}: ${a.name}`}
-            initial={reduce ? { opacity: 0 } : { x: `${dir * 100}%` }}
-            animate={reduce ? { opacity: 1 } : { x: 0 }}
-            exit={reduce ? { opacity: 0 } : { x: `${dir * -100}%` }}
-            transition={{ type: "spring", duration: 0.5, bounce: 0 }}
-            className="absolute inset-0 isolate flex bg-surface p-5 text-white sm:p-6"
-          >
-            {banner ? (
-              <img src={banner} alt="" className="absolute inset-0 -z-10 size-full object-cover" />
-            ) : (
-              // The add-on's colour as a low glow on the app's dark surface, not a full wash.
-              <div aria-hidden className={cn("absolute inset-0 -z-20 bg-radial-[ellipse_at_0%_100%] opacity-40", a.tint, "via-transparent to-transparent")} />
-            )}
-            {banner ? null : shot ? (
-              <img src={shot} alt="" className="absolute top-5 right-6 -z-10 hidden h-[120%] rotate-2 rounded-xl shadow-lg ring-1 ring-black/15 sm:block" />
-            ) : (
-              <a.icon aria-hidden size={260} strokeWidth={1} className="absolute -top-10 -right-8 -z-10 rotate-12 opacity-20" />
-            )}
-            <div aria-hidden className="absolute inset-0 -z-10 bg-linear-to-t from-black/55 via-black/10 to-transparent" />
-            <div className="mt-auto flex w-full flex-wrap items-end gap-4">
-              <span aria-hidden className="grid size-16 shrink-0 place-items-center rounded-[1.1rem] bg-white/15 ring-1 ring-white/25 backdrop-blur-md max-sm:hidden">
-                <a.icon size={30} strokeWidth={1.75} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-[12px] font-semibold tracking-[0.14em] text-white/80 uppercase">Featured · {CATEGORIES[a.category].name}</p>
-                <button
-                  type="button"
-                  onClick={() => shared.onShow(a.id)}
-                  data-cuelume-navigate
-                  className="text-left text-2xl font-semibold tracking-tight after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-white focus-visible:after:ring-inset active:opacity-80 disabled:opacity-50 disabled:pointer-events-none"
-                >
-                  {a.name}
-                </button>
-                <p className="text-sm text-white/85">{a.tagline}</p>
-              </div>
-              <GetButton a={a} {...shared} listing className="relative z-10" />
-            </div>
-          </motion.div>
-        </AnimatePresence>
-        {/* Over the slides, so a dark banner still has an edge. */}
-        <div aria-hidden className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-white/10 ring-inset" />
+    <section aria-roledescription="carousel" aria-label="Featured add-ons" className="overflow-hidden rounded-2xl border border-border bg-card">
+      <div className="relative">
+        <div className="relative aspect-[10/3] overflow-hidden bg-black">
+          <AnimatePresence initial={false} custom={dir}>
+            <motion.div
+              key={a.id}
+              initial={reduce ? { opacity: 0 } : { x: `${dir * 100}%` }}
+              animate={reduce ? { opacity: 1 } : { x: 0 }}
+              exit={reduce ? { opacity: 0 } : { x: `${dir * -100}%` }}
+              transition={reduce ? { duration: 0.14 } : SPRING}
+              className="absolute inset-0"
+            >
+              <BannerArt a={a} />
+            </motion.div>
+          </AnimatePresence>
+        </div>
+        <div
+          role="group"
+          aria-roledescription="slide"
+          aria-label={`${i + 1} of ${list.length}: ${a.name}`}
+          className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-border px-5 py-4"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-muted-foreground">Featured in {CATEGORIES[a.category].name}</p>
+            <button
+              type="button"
+              onClick={() => shared.onShow(a.id)}
+              data-cuelume-navigate
+              className="block max-w-full truncate text-left text-lg font-semibold tracking-[-0.02em] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-t-2xl focus-visible:after:ring-2 focus-visible:after:ring-focus focus-visible:after:ring-inset active:opacity-80"
+            >
+              {a.name}
+            </button>
+            <p className="line-clamp-2 text-sm text-muted-foreground">{a.tagline}</p>
+          </div>
+          <GetButton a={a} {...shared} className="relative z-10" width={120} />
+        </div>
       </div>
       {list.length > 1 && (
-        <div className="flex items-center justify-center gap-3">
-          <Button variant="ghost" size="icon" aria-label="Previous featured add-on" onClick={() => go(i - 1)}>
-            <ChevronLeft size={16} />
-          </Button>
-          <div className="flex gap-1.5">
-            {list.map((f, n) => (
-              <button
-                key={f.id}
-                type="button"
-                aria-label={`Show ${f.name}`}
-                aria-current={n === i}
-                onClick={() => n !== i && go(n)}
-                className={cn("h-1.5 rounded-full bg-muted-foreground/40 transition-[width,background-color] duration-300", n === i ? "w-6 bg-foreground" : "w-1.5 hover:bg-muted-foreground/70", "active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}
-              />
-            ))}
-          </div>
-          <Button variant="ghost" size="icon" aria-label="Next featured add-on" onClick={() => go(i + 1)}>
-            <ChevronRight size={16} />
-          </Button>
+        <div role="tablist" aria-label="Featured add-ons" className="flex gap-1 overflow-x-auto border-t border-border p-1.5">
+          {list.map((f, n) => (
+            <button
+              key={f.id}
+              ref={(el) => {
+                tabs.current[n] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={n === i}
+              tabIndex={n === i ? 0 : -1}
+              onClick={() => go(n)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  go(n + (e.key === "ArrowRight" ? 1 : -1), true);
+                }
+              }}
+              className={cn(
+                "relative flex min-w-0 flex-1 items-center justify-center gap-2.5 rounded-xl sm:justify-start px-2.5 py-2 text-left text-sm outline-none transition-colors duration-140 focus-visible:ring-2 focus-visible:ring-focus",
+                n === i ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {n === i && <motion.span layoutId="spotlight-tab" transition={reduce ? { duration: 0 } : SPRING} className="absolute inset-0 rounded-xl bg-white/[0.06]" />}
+              <AddonIcon id={f.id} size={24} className="relative" />
+              <span className="relative truncate font-medium max-sm:sr-only">{f.name}</span>
+            </button>
+          ))}
         </div>
       )}
     </section>
   );
 }
 
+/** One fact about an add-on, in the row under its name. */
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid content-start justify-items-center gap-1 px-3 py-1 text-center">
-      <dt className="text-[12px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">{label}</dt>
-      <dd className="m-0 text-sm font-medium">{children}</dd>
+    <div className="grid content-start gap-0.5 py-1 sm:px-4 sm:first:pl-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="m-0 text-sm font-medium tabular-nums">{children}</dd>
     </div>
   );
 }
@@ -393,7 +415,7 @@ function Screenshots({ a }: { a: AddonEntry }) {
       <ImageViewer images={images} label={`${a.name} screenshots`} onValueChange={(id) => cue(id ? "open" : "close")}>
         <ImageViewerGallery ref={row} onScroll={measure} className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
           {images.map((img) => (
-            <ImageViewerThumbnail key={img.id} imageId={img.id} className="h-52 w-auto shrink-0 snap-start overflow-hidden rounded-xl border border-border sm:h-60" imageClassName="h-full w-auto object-cover" />
+            <ImageViewerThumbnail key={img.id} imageId={img.id} className="h-56 w-auto shrink-0 snap-start overflow-hidden rounded-xl border border-border sm:h-64" imageClassName="h-full w-auto object-cover" />
           ))}
         </ImageViewerGallery>
         <ImageViewerContent />
@@ -456,58 +478,64 @@ function Detail({ a, size, liked, onLike, ...shared }: Shared & { a: AddonEntry;
           </AlertContent>
         </Alert>
       )}
-      <header className="flex flex-wrap items-start gap-5">
-        <Tile a={a} className="size-24 rounded-[1.6rem]" iconSize={44} />
-        <div ref={removeArea} className="grid min-w-0 flex-1 gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 ref={heading} tabIndex={-1} className="text-2xl font-bold tracking-tight focus:outline-none">
-              {a.name}
-            </h2>
-            {on && (
-              <AnimatedBadge status="success" size="sm">
-                Installed
-              </AnimatedBadge>
-            )}
-          </div>
-          <p className="text-muted-foreground">{a.tagline}</p>
-          <p className="text-sm text-muted-foreground/80">by {a.author}</p>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <GetButton a={a} {...shared} width={150} />
-            {on && (
-              <DeleteButton
-                labels={{ delete: `Remove ${a.name}`, confirm: `Confirm removing ${a.name}`, deleting: "Removing", deleted: "Removed" }}
-                onPhaseChange={(p) => setAsking(p === "confirm")}
-                keepWithin={removeArea}
-                onDelete={async () => {
-                  cue("tap");
-                  const ids = await uninstall(a.id, forget);
-                  toast.success(`${a.name} is removed.`);
-                  // Removed holds a beat on the button before it goes.
-                  setTimeout(() => shared.onChange(ids), 1300);
+      <header className="grid gap-4">
+        {/* The banner whole: it carries the add-on's key, so the name needn't repeat it. */}
+        <div className="aspect-[10/3] overflow-hidden rounded-2xl border border-border bg-black">
+          <BannerArt a={a} />
+        </div>
+        <div ref={removeArea} className="grid min-w-0 gap-1 px-1">
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+            <div className="grid min-w-0 flex-1 basis-64 gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 ref={heading} tabIndex={-1} className="text-[1.75rem] leading-tight font-semibold tracking-[-0.03em] text-balance focus:outline-none">
+                  {a.name}
+                </h2>
+                {on && (
+                  <AnimatedBadge status="success" size="sm">
+                    Installed
+                  </AnimatedBadge>
+                )}
+              </div>
+              <p className="text-pretty text-muted-foreground">{a.tagline}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <LikeButton
+                liked={liked}
+                {...(a.stats?.likes !== undefined ? { count: a.stats.likes } : {})}
+                labels={{ like: `Like ${a.name}` }}
+                onLikedChange={(v) => {
+                  cue("toggle", { direction: v ? "forward" : "back" });
+                  onLike(v);
                 }}
               />
-            )}
-            <LikeButton
-              liked={liked}
-              {...(a.stats?.likes !== undefined ? { count: a.stats.likes } : {})}
-              labels={{ like: `Like ${a.name}` }}
-              onLikedChange={(v) => {
-                cue("toggle", { direction: v ? "forward" : "back" });
-                onLike(v);
-              }}
-            />
+              {on && (
+                <DeleteButton
+                  labels={{ delete: `Remove ${a.name}`, confirm: `Confirm removing ${a.name}`, deleting: "Removing", deleted: "Removed" }}
+                  onPhaseChange={(p) => setAsking(p === "confirm")}
+                  keepWithin={removeArea}
+                  onDelete={async () => {
+                    cue("tap");
+                    const ids = await uninstall(a.id, forget);
+                    toast.success(`${a.name} is removed.`);
+                    // Removed holds a beat on the button before it goes.
+                    setTimeout(() => shared.onChange(ids), 1300);
+                  }}
+                />
+              )}
+              <GetButton a={a} {...shared} width={150} />
+            </div>
           </div>
           {on && asking && a.data.what && (
             // A click mustn't take focus out of Remove's question (Safari leaves it nowhere, which cancels it).
-            <div className="mt-2" onMouseDown={(e) => e.preventDefault()}>
+            <div className="mt-2 justify-self-end" onMouseDown={(e) => e.preventDefault()}>
               <Checkbox label={`Removing also deletes ${a.data.what}`} checked={forget} onCheckedChange={(v) => (cue("toggle", { direction: v ? "forward" : "back", emphasis: "subtle" }), setForget(v))} />
             </div>
           )}
         </div>
       </header>
 
-      {/* Equal columns, however many facts there are. */}
-      <dl className="m-0 grid grid-cols-2 gap-y-3 border-y border-border py-4 sm:grid-cols-[repeat(auto-fit,minmax(0,1fr))] sm:[&>*+*]:border-l sm:[&>*+*]:border-border">
+      {/* The facts a student weighs before installing, left to right. */}
+      <dl className="m-0 grid grid-cols-2 gap-y-3 border-y border-border px-1 py-3.5 sm:flex sm:flex-wrap sm:[&>*+*]:border-l sm:[&>*+*]:border-border">
         <Fact label="Developer">{a.author}</Fact>
         <Fact label="Category">{CATEGORIES[a.category].name}</Fact>
         <Fact label="Size">{size !== undefined ? sizeText(size) : "—"}</Fact>
@@ -517,12 +545,13 @@ function Detail({ a, size, liked, onLike, ...shared }: Shared & { a: AddonEntry;
           </Fact>
         )}
         <Fact label="Internet">{network ? "Needed" : "Never"}</Fact>
+        <Fact label="In a test">{offInTests(a) ? "Switched off" : a.blocked ? "Can be switched off" : "Allowed"}</Fact>
       </dl>
 
       <Screenshots a={a} />
 
       <section className="grid grid-cols-1 gap-2.5">
-        <h3 className="text-lg font-semibold tracking-tight">About</h3>
+        <h3 className="text-lg font-semibold tracking-[-0.02em]">About</h3>
         {a.about.split(/\n\n+/).map((p) => (
           <p key={p} className="max-w-prose text-[0.95rem] leading-relaxed text-muted-foreground">
             {inline(p)}
@@ -531,13 +560,13 @@ function Detail({ a, size, liked, onLike, ...shared }: Shared & { a: AddonEntry;
       </section>
 
       <section className="grid grid-cols-1 gap-3">
-        <h3 className="text-lg font-semibold tracking-tight">Features</h3>
+        <h3 className="text-lg font-semibold tracking-[-0.02em]">Features</h3>
         <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {a.features.map((f) => (
             <li key={f.title}>
               <Card size="compact" variant="muted" className="h-full gap-2 px-4">
-                <span aria-hidden className={cn("grid size-8 place-items-center rounded-lg bg-linear-to-br text-white", a.tint)}>
-                  <f.icon size={16} strokeWidth={1.9} />
+                <span aria-hidden className="grid size-8 place-items-center rounded-lg" style={chip(a.id)}>
+                  <f.icon size={16} strokeWidth={2} />
                 </span>
                 <p className="text-sm font-semibold">{f.title}</p>
                 <p className="text-sm leading-relaxed text-muted-foreground">{inline(f.body)}</p>
@@ -548,7 +577,7 @@ function Detail({ a, size, liked, onLike, ...shared }: Shared & { a: AddonEntry;
       </section>
 
       <section className="grid grid-cols-1 gap-3">
-        <h3 className="text-lg font-semibold tracking-tight">What it can do</h3>
+        <h3 className="text-lg font-semibold tracking-[-0.02em]">What it can do</h3>
         <Card size="compact" className="gap-3 px-4">
           <ul className="grid gap-3.5 sm:grid-cols-2">
             {a.permissions.map(({ p, why }) => {
@@ -570,7 +599,7 @@ function Detail({ a, size, liked, onLike, ...shared }: Shared & { a: AddonEntry;
       </section>
 
       <section className="grid grid-cols-1 gap-2">
-        <h3 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+        <h3 className="flex items-center gap-2 text-lg font-semibold tracking-[-0.02em]">
           <ShieldCheck size={18} aria-hidden className="text-emerald-400" /> Good to know
         </h3>
         <ul className="grid list-disc gap-1 pl-5 text-sm text-muted-foreground">
@@ -578,7 +607,6 @@ function Detail({ a, size, liked, onLike, ...shared }: Shared & { a: AddonEntry;
           {a.hosts?.map((h) => <li key={h}>Talks to: {h}.</li>)}
           {!network && <li>Never uses the internet: everything happens on this computer.</li>}
           {a.data.what && <li>Keeps {a.data.what} in this browser only.</li>}
-          {offInTests(a) ? <li>Switched off during Press-to-Test.</li> : a.blocked && <li>Press-to-Test can switch it off for a test.</li>}
         </ul>
       </section>
 
@@ -666,7 +694,7 @@ function PacksShelf({ installed, onChange, size }: Pick<Shared, "installed" | "o
     toast("Packs is off. Your packs are kept for when you turn it back on.");
   };
   return (
-    <Section title="Packs" icon={Blocks} blurb="Commands, keys and forms made by other people, from GitHub repos.">
+    <Section title="Packs" blurb="Commands, keys and forms made by other people, from GitHub repos.">
       <Card size="compact" className="gap-3 px-4">
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
@@ -814,7 +842,7 @@ export function AddonsPanel({ open, onOpenChange, at, wanted, installed, onChang
     if (shelf !== "discover") {
       const c = CATEGORIES[shelf];
       return (
-        <Section title={c.name} aside={`${ADDONS.filter((a) => a.category === shelf).length}`} blurb={c.blurb} icon={c.icon}>
+        <Section title={c.name} aside={`${ADDONS.filter((a) => a.category === shelf).length}`} blurb={c.blurb}>
           <Cards list={ADDONS.filter((a) => a.category === shelf)} {...shared} />
         </Section>
       );
@@ -823,9 +851,9 @@ export function AddonsPanel({ open, onOpenChange, at, wanted, installed, onChang
     // category; each card says whether it's installed (Open, or Installed).
     return (
       <div className="grid grid-cols-1 gap-9">
-        <Hero list={ADDONS.filter((a) => a.featured)} {...shared} />
+        <Spotlight list={ADDONS.filter((a) => a.featured)} {...shared} />
         {categories.map((c) => (
-          <Section key={c} title={CATEGORIES[c].name} aside={`${ADDONS.filter((a) => a.category === c).length}`} blurb={CATEGORIES[c].blurb} icon={CATEGORIES[c].icon}>
+          <Section key={c} title={CATEGORIES[c].name} aside={`${ADDONS.filter((a) => a.category === c).length}`} blurb={CATEGORIES[c].blurb}>
             <Cards list={ADDONS.filter((a) => a.category === c)} {...shared} />
           </Section>
         ))}
@@ -851,7 +879,7 @@ export function AddonsPanel({ open, onOpenChange, at, wanted, installed, onChang
             <SharedLayoutBg inset={0} className="grid gap-0.5" pillClassName="rounded-lg bg-white/[0.05]">
               {nav.map(navItem)}
             </SharedLayoutBg>
-            <p className="px-2.5 pt-4 pb-1 text-[12px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Categories</p>
+            <p className="px-2.5 pt-5 pb-1 text-xs font-medium text-muted-foreground">Categories</p>
             <SharedLayoutBg inset={0} className="grid gap-0.5" pillClassName="rounded-lg bg-white/[0.05]">
               {cats.map(navItem)}
             </SharedLayoutBg>
@@ -924,52 +952,3 @@ export function AddonsPanel({ open, onOpenChange, at, wanted, installed, onChang
   );
 }
 
-/**
- * The header's Add-ons button: with nothing installed it opens the store;
- * otherwise a menu of the installed add-ons to open, then Browse add-ons.
- */
-export function AddonsLauncher({ addons, open, onBrowse, onOpen, className }: { addons: AddonEntry[]; open: Record<string, unknown>; onBrowse: () => void; onOpen: (id: string) => void; className?: string }) {
-  const openable = addons.filter((a) => opensAs(a));
-  const face = (
-    <>
-      <Puzzle size={14} aria-hidden />
-      <span aria-hidden className="max-lg:hidden">Add-ons</span>
-    </>
-  );
-  if (!openable.length)
-    return (
-      <Button variant="outline" size="sm" onClick={onBrowse} data-cuelume-open aria-haspopup="dialog" aria-label="Add-ons" className={className}>
-        {face}
-      </Button>
-    );
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger>
-        <Button variant="outline" size="sm" data-cuelume-open aria-label="Add-ons" className={className}>
-          {face}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={8} className="dark w-60 font-sans">
-        <DropdownMenuLabel>Your add-ons</DropdownMenuLabel>
-        {openable.map((a) => (
-          <DropdownMenuItem key={a.id} textValue={a.name} onSelect={() => (cue("open"), onOpen(a.id))}>
-            <span aria-hidden className={cn("grid size-6 shrink-0 place-items-center rounded-md bg-linear-to-br text-white", a.tint)}>
-              <a.icon size={13} strokeWidth={2} />
-            </span>
-            <span className="truncate">{a.name}</span>
-            {a.id in open && (
-              <span className="ml-auto size-1.5 shrink-0 rounded-full bg-emerald-400">
-                <span className="sr-only">(open)</span>
-              </span>
-            )}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem textValue="Browse add-ons" onSelect={() => (cue("open"), onBrowse())}>
-          <Compass size={15} aria-hidden className="ml-1" />
-          Browse add-ons
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}

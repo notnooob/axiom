@@ -3,11 +3,16 @@
  * Registers public/sw.js (production builds only; the dev server sends the
  * isolation headers itself) and tells the student what it's doing: once
  * everything is kept for offline use, and when a new version is ready.
- * The cache holds the core and the installed add-ons (cacheAddons).
+ * The cache holds the core and the installed add-ons (cacheAddons), and
+ * Python once it's turned on (features/cas/python/enable.ts).
  */
 import { toast } from "@/features/cas/toast";
+import { pref } from "@/features/cas/state/persist";
 
 const RELOADED = "axiom-isolation-reload";
+
+/** What the cache keeps besides the core: the add-ons, and Pyodide as "python" once it's on (or a fill would drop it). */
+const kept = (addons: string[]) => (pref<boolean>("python", false) ? [...addons, "python"] : addons);
 
 /** installed: the add-ons whose files the cache should hold too (addons/registry.ts). */
 export function registerOffline(installed: () => string[]) {
@@ -56,7 +61,7 @@ export function registerOffline(installed: () => string[]) {
     });
     // Fill (or finish filling) the cache; quick when it's already full. Not
     // from a first-visit page about to reload for isolation: the reloaded one asks.
-    if (!firstVisit || crossOriginIsolated) sw.ready.then((r) => r.active?.postMessage({ type: "precache", addons: installed() }));
+    if (!firstVisit || crossOriginIsolated) sw.ready.then((r) => r.active?.postMessage({ type: "precache", addons: kept(installed()) }));
     void navigator.storage?.persist?.();
   }, (err) => console.warn("Service worker not registered:", err));
 }
@@ -82,7 +87,7 @@ export function cacheAddons(addons: string[], reason: string, progress?: (part: 
           else reject(new Error(e.data.error));
         };
         sw.addEventListener("message", on);
-        r.active.postMessage({ type: "precache", addons, reason });
+        r.active.postMessage({ type: "precache", addons: kept(addons), reason });
       }),
   );
 }

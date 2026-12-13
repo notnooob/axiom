@@ -48,6 +48,7 @@ export function deleteProblem(doc: CasDocument, problem: number): CasDocument | 
     problems: shifted(doc.problems, problem),
     pendingSym: shifted(doc.pendingSym, problem),
     problemNames: shifted(doc.problemNames, problem),
+    tnsProblems: shifted(doc.tnsProblems, problem),
   });
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * What's new: CHANGELOG.md read from main (the release writes its notes as it
+ * What's new: CHANGELOG.md read from the release branch (the release writes its notes as it
  * ships) and cut into releases. A release is one `## ` heading, its version
  * linked to the changes since the release before it and followed by the day it
  * shipped. "Uncommitted" holds the next release's notes and is never shown:
@@ -8,20 +8,23 @@
  *
  * A release's first picture is its hero, drawn above the title; the rest is
  * ordinary markdown, split at its `### ` headings so the panel can bring each
- * one in on its own. Relative pictures and links point at the repo on main, so
+ * one in on its own. Relative pictures and links point at the repo on the release branch, so
  * the file can name `assets/readme/calculator.png` and mean the one that's there.
  *
  * A body is read in `blocks`: markdown, a task line (`- [x] …`, drawn with
- * beUI's checkbox) and an embed (`:::addon assistant`, drawn as the store's
- * card). The uncommitted notes are a draft the panel shows in a dev build only.
+ * beUI's checkbox), an embed (`:::keys Ctrl+K`, `changelog-embeds.tsx`) and a
+ * line of pictures (`![alt](src "caption")`, one or more), drawn as a figure or
+ * a gallery that opens full size on a click. A feature card's pictures (after
+ * its text, or on their own line under it) sit at the top of the card. The
+ * uncommitted notes are a draft the panel shows in a dev build only.
  */
 import bundled from "../../../CHANGELOG.md?raw";
 
-const REPO = "https://raw.githubusercontent.com/notnooob/axiom/main/";
-/** The changelog on main, which a release keeps current. */
+const REPO = "https://raw.githubusercontent.com/notnooob/axiom/release/";
+/** The changelog on the release branch, which a release keeps current. */
 export const CHANGELOG_URL = `${REPO}CHANGELOG.md`;
-/** A file in the repo on main, for `:::file` to link to. */
-export const SOURCE_URL = "https://github.com/notnooob/axiom/blob/main/";
+/** A file in the repo on the release branch, for `:::file` to link to. */
+export const SOURCE_URL = "https://github.com/notnooob/axiom/blob/release/";
 /** The version this page is running, as the changelog writes it. */
 export const APP_VERSION = `v${__APP_VERSION__}`;
 
@@ -43,8 +46,8 @@ export type Release = {
   draft?: boolean;
 };
 
-/** A relative path in the markdown, read from the repo on main. */
-// A dev build reads the repo's own files, so a draft's pictures show before they're on main; tests keep main's address.
+/** A relative path in the markdown, read from the repo on the release branch. */
+// A dev build reads the repo's own files, so a draft's pictures show before they're released; tests keep the release branch's address.
 const absolute = (url: string) => (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(url) ? url : (import.meta.env.MODE === "development" ? "/" : REPO) + url);
 /** `](path)` and `![alt](path)` in one pass: both name a file the same way. */
 const links = (md: string) => md.replace(/(!?\[[^\]]*\]\()([^)\s]+)((?:\s+"[^"]*")?\))/g, (_, open: string, url: string, close: string) => open + absolute(url) + close);
@@ -72,7 +75,9 @@ function build(head: string, body: string): Release {
   const link = /^\[([^\]]+)\]\(([^)\s]+)\)/.exec(head);
   const version = (link?.[1] ?? head.split(/[—–]/)[0] ?? "").replace(/^-+|-+$/g, "").trim();
   const date = head.slice(link?.[0]?.length ?? version.length).replace(/^[\s—–-]+/, "").trim();
-  const hero = /^!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/m.exec(body);
+  // The hero is the welcome's picture: one further down belongs to its section.
+  const welcome = body.split(/^### /m)[0] ?? "";
+  const hero = /^!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/m.exec(welcome);
   const text = (hero ? body.replace(hero[0], "") : body).trim();
   const [lede = { body: "" }, ...parts] = sections(links(text), 3);
   /** The `---` that separates one release from the next isn't part of the last section. */
@@ -110,16 +115,29 @@ export function uncommittedOf(md: string): Release | undefined {
   return block?.body.trim() ? { ...build(block.head, block.body), version: "Uncommitted", date: "N/A", draft: true } : undefined;
 }
 
+/** A picture in the notes: `![alt](src "caption")`. */
+export type Picture = { src: string; alt: string; caption?: string };
+
 /** What a release's body is made of. */
 export type Block =
   | { kind: "md"; text: string }
   | { kind: "task"; done: boolean; text: string }
-  | { kind: "embed"; type: string; arg: string };
+  | { kind: "embed"; type: string; arg: string }
+  | { kind: "pictures"; items: Picture[] };
+
+const PICTURE = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g;
+/** A line that is pictures and nothing else. */
+const PICTURES_ONLY = /^(?:!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*)+$/;
+
+/** The pictures in a stretch of markdown, in order. */
+export function picturesIn(md: string): Picture[] {
+  return [...md.matchAll(PICTURE)].map(([, alt = "", src = "", caption]) => ({ src, alt, ...(caption ? { caption } : {}) }));
+}
 
 /**
  * A body cut into the markdown to draw, its `- [x] …` task lines (each its own
- * beUI checkbox) and its `:::type arg` embeds. A `:::` or a task line inside a
- * fenced block is code, not either of those.
+ * beUI checkbox), its `:::type arg` embeds and its lines of pictures (lines in a
+ * row make one gallery). Any of these inside a fenced block is code.
  */
 export function blocks(md: string): Block[] {
   const out: Block[] = [];
@@ -134,7 +152,17 @@ export function blocks(md: string): Block[] {
     if (/^\s*(?:```|~~~)/.test(line)) fence = !fence;
     const embed = fence ? null : /^:::(\w+)\s*(.*)$/.exec(line.trim());
     const task = fence ? null : /^[-*]\s+\[([ xX])\]\s+(.*)$/.exec(line.trim());
-    if (embed) {
+    const pictures = !fence && PICTURES_ONLY.test(line.trim());
+    if (pictures) {
+      const last = out.at(-1);
+      // A picture line straight after another (blank lines between are fine) adds to its gallery.
+      if (last?.kind === "pictures" && !text.join("").trim()) last.items.push(...picturesIn(line));
+      else {
+        flush();
+        out.push({ kind: "pictures", items: picturesIn(line) });
+      }
+      text = [];
+    } else if (embed) {
       flush();
       out.push({ kind: "embed", type: embed[1]!.toLowerCase(), arg: embed[2]!.trim() });
     } else if (task) {
@@ -146,13 +174,14 @@ export function blocks(md: string): Block[] {
   return out;
 }
 
-/** One feature of a section drawn as a card: its lead as a title, the rest as its text, and any embed under it. */
-export type Card = { title?: string; body: string; embeds: { type: string; arg: string }[] };
+/** One feature of a section drawn as a card: its lead as a title, the rest as its text, and any embed or picture under it. */
+export type Card = { title?: string; body: string; embeds: { type: string; arg: string }[]; pictures: Picture[] };
 
 /**
  * A section whose body is a list, as cards: an item's bold lead (`**Graphs:** …`) or add-on link
- * (`[Practice](#addon:practice): …`) is its title, an embed after an item belongs to that item, and
- * a paragraph before the list is the section's intro. Anything else (a paragraph after the list, a
+ * (`[Practice](#addon:practice): …`) is its title, an embed or a line of pictures after an item
+ * belongs to that item (as do pictures ending its text), and a paragraph before the list is the
+ * section's intro. Anything else (a paragraph after the list, a
  * task line, a list of one) isn't a set of features, so it's drawn as written: null.
  */
 export function cardsOf(body: string): { intro: string; cards: Card[] } | null {
@@ -160,10 +189,11 @@ export function cardsOf(body: string): { intro: string; cards: Card[] } | null {
   const cards: Card[] = [];
   for (const b of blocks(body)) {
     if (b.kind === "task") return null;
-    if (b.kind === "embed") {
+    if (b.kind === "embed" || b.kind === "pictures") {
       const last = cards.at(-1);
       if (!last) return null;
-      last.embeds.push({ type: b.type, arg: b.arg });
+      if (b.kind === "embed") last.embeds.push({ type: b.type, arg: b.arg });
+      else last.pictures.push(...b.items);
       continue;
     }
     let item: string[] | null = null;
@@ -180,12 +210,35 @@ export function cardsOf(body: string): { intro: string; cards: Card[] } | null {
   return cards.length > 1 ? { intro: intro.join("\n").trim(), cards } : null;
 }
 
-function cardOf(text: string): Card {
+function cardOf(item: string): Card {
+  // Pictures ending an item are the card's; one mid-sentence stays in its text.
+  const tail = /(?:\s*!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\))+\s*$/.exec(item);
+  const pictures = tail ? picturesIn(tail[0]) : [];
+  const text = tail ? item.slice(0, tail.index).trim() : item;
   const lead = /^\*\*(.+?)\*\*\s*(.*)$/s.exec(text) ?? /^(\[[^\]]+\]\(#addon:[^)]+\))\s*[:—–-]\s*(.*)$/s.exec(text);
-  if (!lead) return { body: text, embeds: [] };
+  if (!lead) return { body: text, embeds: [], pictures };
   const title = lead[1]!.trim().replace(/[:,.]$/, "");
   const rest = lead[2]!.replace(/^[:,.—–-]\s*/, "");
-  return { title, body: rest.charAt(0).toUpperCase() + rest.slice(1), embeds: [] };
+  return { title, body: rest.charAt(0).toUpperCase() + rest.slice(1), embeds: [], pictures };
+}
+
+/**
+ * How many changes a release lists: every top-level list item and task line in its sections,
+ * Under the hood aside (that's for the curious, not a change a student meets).
+ */
+export function changesIn(release: Release): number {
+  return release.sections
+    .filter((s) => !/^(under the hood|internals)/i.test(s.title))
+    .reduce((n, s) => n + s.body.split("\n").filter((line) => /^[-*+]\s/.test(line)).length, 0);
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** "2026-12-05" as "5 December 2026" (or "5 Dec 2026", short); anything else as it's written. */
+export function dateOf(date: string, short = false): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+  const month = m ? MONTHS[Number(m[2]) - 1] : undefined;
+  if (!m || !month) return date;
+  return `${Number(m[3])} ${short ? month.slice(0, 3) : month} ${m[1]}`;
 }
 
 /** What this build ships with, so What's new opens before the network answers (and offline). */

@@ -46,6 +46,8 @@ export function usePopoverPortalPosition<
   triggerRef: MutableRefObject<TriggerElement | null>,
   contentRef: MutableRefObject<ContentElement | null>,
   active: boolean,
+  /** Axiom: measure again whenever this changes (the popover opening). */
+  again?: unknown,
 ) {
   const [layout, setLayout] = useState<PortalLayout | null>(null);
 
@@ -88,7 +90,7 @@ export function usePopoverPortalPosition<
       window.removeEventListener("scroll", update, true);
       window.removeEventListener("resize", update);
     };
-  }, [active, contentRef, triggerRef, update]);
+  }, [active, contentRef, triggerRef, update, again]);
 
   return layout;
 }

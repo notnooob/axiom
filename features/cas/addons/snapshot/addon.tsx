@@ -27,7 +27,6 @@ import { fileName } from "../kit/files";
 import { AddonPanel, PanelAction, PanelNotice } from "../kit/panel";
 import { compose, type CardStyle } from "./card";
 
-const TINT = "from-slate-400 via-sky-500 to-blue-600";
 
 const LOOKS: { id: CardStyle; name: string; icon: typeof Moon }[] = [
   { id: "dark", name: "Dark", icon: Moon },
@@ -108,8 +107,7 @@ export default function Snapshot({ surface, setSurface, host }: AddonProps) {
       open={open}
       title="Snapshot"
       subtitle="The screen as a card, ready to share"
-      icon={Camera}
-      tint={TINT}
+      addon="snapshot"
       onClose={() => setSurface("off")}
       actions={
         <PanelAction label="Take the screen again" onClick={() => (cue("tap"), setAgain((n) => n + 1))}>

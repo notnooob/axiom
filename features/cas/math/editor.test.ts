@@ -32,4 +32,20 @@ describe("entry line editing", () => {
     s = type(s, "x)");
     expect(E.rowText(s)).toBe("(x)");
   });
+  it("closes a new bracket at the end of the slot, round what follows, as the handheld does", () => {
+    // √(|9−x) then ( is √((9−x)).
+    let s = type(E.insertTemplate(E.emptyEdit(), "sqrt"), "9-x");
+    s = type(E.moveLeft(E.moveLeft(E.moveLeft(s))), "(");
+    expect(E.rowText(s)).toBe("√((9-x))");
+    // 2+|3*4 then ( is 2+(3*4), with the cursor before the 3.
+    s = type(E.moveLeft(E.moveLeft(E.moveLeft(type(E.emptyEdit(), "2+3*4")))), "(");
+    expect(E.rowText(s)).toBe("2+(3*4)");
+    expect(s.cursor).toEqual({ path: [{ node: 2, slot: "arg" }], index: 0 });
+  });
+  it("moves the closing bracket to where ) is typed", () => {
+    let s = type(E.moveLeft(E.moveLeft(E.moveLeft(type(E.emptyEdit(), "2+3*4")))), "(");
+    s = type(E.moveRight(s), ")");
+    expect(E.rowText(s)).toBe("2+(3)*4");
+    expect(s.cursor).toEqual({ path: [], index: 3 });
+  });
 });

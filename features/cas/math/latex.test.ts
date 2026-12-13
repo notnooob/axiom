@@ -20,6 +20,8 @@ describe("rowToLatex", () => {
     ["x≤π", "x\\le\\pi"],
     ["ℯ^(2*x)", "e^{2\\cdot x}"],
     ["abs(x)", "\\left|x\\right|"],
+    // A doubled quote inside a string is one quote in it.
+    ['"a""b"', "\\text{``a\"b''}"],
   ])("%s → %s", (input, tex) => expect(rowToLatex(row(input))).toBe(tex));
 
   it("writes a several-letter name as one italic name", () => {

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { mapAst, parse, sym, type Ast } from "../math/ast";
 import { isConstant } from "./format";
+import { styled } from "./number-style";
 import { giacName, toGiac, type Ctx } from "./translate";
 
 /**
@@ -92,6 +93,15 @@ function divide(a: Dec, b: Dec): Dec | null {
 export function decimalText(d: Dec, digits: number): string {
   if (d.c === 0n) return "0.";
   const p0 = magnitude(d);
+  // Fix n and Scientific or Engineering form, for what's shown (more than 12 digits is what's held).
+  if (digits <= 12) {
+    const round = (sig: number) => {
+      const r = rounded(d, sig);
+      return { s: (r.c < 0n ? -r.c : r.c).toString().padEnd(sig, "0"), p: magnitude(r) };
+    };
+    const t = styled(round, p0, digits);
+    if (t !== null) return `${d.c < 0n ? "-" : ""}${t}`;
+  }
   const r = rounded(d, p0 < 0 && p0 >= -digits ? digits + p0 + 1 : digits);
   if (r.c === 0n) return "0.";
   const sign = r.c < 0n ? "-" : "";
@@ -101,6 +111,27 @@ export function decimalText(d: Dec, digits: number): string {
   if (r.e >= 0) return `${sign}${s}${"0".repeat(r.e)}.`;
   const point = s.length + r.e;
   return point > 0 ? `${sign}${s.slice(0, point)}.${s.slice(point)}` : `${sign}0.${"0".repeat(-point)}${s}`;
+}
+
+/**
+ * Decimal degrees split into degrees, minutes and seconds (▶DMS), each step
+ * held to 14 digits as the handheld works: the whole degrees, the whole
+ * minutes of what's left, and the seconds in Float n. A part that comes to 0
+ * at the end is left off (−0.25 is −0°15'), the degrees never are (0°0'20.6265").
+ */
+export function dmsDecimal(text: string, digits: number): { sign: string; d: string; m?: string; s?: string } | null {
+  const x = parseDecimal(text);
+  if (!x) return null;
+  const sign = x.c < 0n ? "-" : "";
+  const abs = rounded({ c: x.c < 0n ? -x.c : x.c, e: x.e });
+  const whole = (v: Dec): bigint => (v.e >= 0 ? v.c * pow10(v.e) : v.c / pow10(-v.e));
+  const less = (v: Dec, n: bigint): Dec => add(v, { c: -n, e: 0 });
+  const d = whole(abs);
+  const minutes = times(less(abs, d), { c: 60n, e: 0 });
+  const m = whole(minutes);
+  const s = times(less(minutes, m), { c: 60n, e: 0 });
+  if (s.c !== 0n) return { sign, d: String(d), m: String(m), s: decimalText(s, digits) };
+  return m !== 0n ? { sign, d: String(d), m: String(m) } : { sign, d: String(d) };
 }
 
 /** As Giac reads it at 50 digits: 10000000001e-10. */

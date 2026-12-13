@@ -27,12 +27,14 @@ const P = c("Probability");
 const S = c("Statistics");
 const F = c("Finance");
 const D = c("Define & variables");
+const U = c("Units");
 
 export const CASES: Case[] = [
   // Algebra
   A("solve", "solve(x^2-5x+6=0,x)", "x=2 or x=3"),
   A("solve (system)", "solve(x+y=5 and x-y=1,{x,y})", "x=3 and y=2"),
   A("solve (inequality)", "solve(2x-3>5,x)", "x>4"),
+  A("solve (fractions in the root)", "solve(x/m+n=x/n+m,x)", "x=-m*n"),
   A("solve (trig, general)", "solve(sin(x)=1/2,x)", /x=/),
   A("factor", "factor(x^3-8)", "(x-2)*(x^2+2*x+4)"),
   A("factor (two variables)", "factor(x^2-y^2)", ["(x-y)*(x+y)", "(x+y)*(x-y)"]),
@@ -41,6 +43,9 @@ export const CASES: Case[] = [
   A("zeros", "zeros(x^2-4,x)", "{-2,2}"),
   A("completeSquare", "completeSquare(x^2+6x+5,x)", "(x+3)^2-4"),
   A("nSolve", "nSolve(x^3=2x+1,x)", /^(x=)?(-0\.618|1\.618|-1\.?)/),
+  // The root nearest 0, a tie going to the positive one, as on the handheld.
+  A("nSolve (tie)", "nSolve(x^2=4,x)", "2."),
+  A("nSolve (tie, irrational)", "nSolve(x^4=8.2,x)", "1.69221"),
   A("polyRoots", "polyRoots(x^3-6x^2+11x-6,x)", "{1,2,3}"),
   A("cPolyRoots", "cPolyRoots(x^2+1,x)", ["{-i,i}", "{i,-i}"]),
   A("polyRemainder", "polyRemainder(x^3+1,x+2,x)", "-7"),
@@ -69,6 +74,19 @@ export const CASES: Case[] = [
   A("domain (no reals)", "domain(ln(x)+ln(-x),x)", "false"),
   A("solve (exponential, one log each side)", "solve(10^x=20,x)", "x=ln(20)/(ln(10))"),
   A("solve (with a condition joined by and)", "solve(x^2=4 and x>0,x)", "x=2"),
+  // ≠, checked on a real CX II CAS: kept with a variable left in it, as = and < are.
+  A("≠ with x unset", "x≠2", "x≠2"),
+  A("≠ of numbers", "2≠2", "false"),
+  A("≠ with x stored", "x≠2", "true", { before: ["3→x"] }),
+  A("≠ a constant apart", "x+1≠x", "true"),
+  A("≠ of lists", "{1,2}≠{1,3}", "{false,true}"),
+  A("≠ to 14 digits", "√(2)≠1.4142135623731", "false"),
+  A("≠ in a when", "when(x≠2,1,0)", "piecewise(1,x≠2,0,x=2)"),
+  A("not of =", "not x=2", "x≠2"),
+  A("solve with ≠", "solve(x^2≠4,x)", "x≠-2 and x≠2"),
+  A("≠ with a constraint", "x≠2|x>0", "x>0 and x≠2"),
+  A("zeros with |≠", "zeros(x^2-4,x)|x≠2", "{-2}"),
+  A("< kept as typed", "x+1<3", "x+1<3"),
   A("product order", "d(a*x^2+b*x,x)", "2*a*x+b"),
   A("power of a product", "(2x)^3", "8*x^3"),
 
@@ -284,6 +302,11 @@ export const CASES: Case[] = [
   D("store with :=", "b*2", "14", { before: ["b:=7"] }),
   D("piecewise", "g(-2)", "4", { before: ["Define g(x)=piecewise(x^2,x<0,x,x≥0)"] }),
   D("with operator |", "x^2+1|x=3", "10"),
+  // & joins strings and nothing else, checked on a real CX II CAS.
+  D("& joins strings", "\"x=\"&string(3)", "\"x=3\""),
+  D("& with a stored string", "s&\"x\"", "\"hix\"", { before: ["\"hi\"→s"] }),
+  D("& before =", "\"a\"&\"b\"=\"ab\"", "true"),
+  D("& with a number", "\"ab\"&3", undefined, { error: true }),
   D("DelVar", "c", "c", { before: ["c:=4", "DelVar c"] }),
   D("Func with For", "s(100)", "5050", { before: ["Define s(n)=Func:Local k,t:t:=0:For k,1,n:t:=t+k:EndFor:Return t:EndFunc"] }),
   D("Func with If…ElseIf…Else", "f(2)+f(3)*10+f(1)*100", "12", { before: ["Define f(x)=Func:If x^2>4 Then:Return 1:ElseIf x^2=4 Then:Return 2:Else:Return 0:EndIf:EndFunc"] }),
@@ -291,4 +314,32 @@ export const CASES: Case[] = [
   D("Prgm stores a result", "res", "6", { before: ["Define p(n)=Prgm:Local k:For k,1,n:Disp k:EndFor:n*2→res:EndPrgm", "p(3)"] }),
   D("Lock", "a:=6", undefined, { before: ["a:=5", "Lock a"], error: true }),
   D("getLockInfo", "getLockInfo(a)", "1", { before: ["a:=5", "Lock a"] }),
+  // A variable holding a value, checked on the handheld: the solvers keep it as their own, the rest put its value in.
+  D("solve, x holding a list", "solve(f(x)=-4,x)", "x=5", { before: ["{1,2}→x", "6-2x→f(x)"] }),
+  D("zeros, x holding a list", "zeros(f(x)+4,x)", "{5}", { before: ["{1,2}→x", "6-2x→f(x)"] }),
+  D("fMin, x holding a value", "fMin(x^2-2x,x)", "x=1", { before: ["3→x"] }),
+  D("nSolve, x holding a value", "nSolve(x^2=4,x)", "2.", { before: ["3→x"] }),
+  D("factor, x holding a value", "factor(x^2-4,x)", "5", { before: ["3→x"] }),
+  D("tangentLine, x holding a value", "tangentLine(x^2,x,1)", "5", { before: ["3→x"] }),
+  D("taylor, x holding a value", "taylor(sin(x),x,3)", "-3/2", { before: ["3→x"] }),
+  // Units (SI, the default Unit System; Eng/US is checked in units.test.ts and settings.e2e.ts)
+  U("unit", "1_ft", "0.3048*_m"),
+  U("unit (area)", "2_ft*3_ft", "0.557418*_m^2"),
+  U("unit (prefix)", "1_km", "1000.*_m"),
+  U("unit (volume)", "1_gal", "0.003785*_m^3"),
+  U("unit (time)", "1_hr+30_min", "5400.*_s"),
+  U("unit (speed)", "1_mph", "0.44704*_m/_s"),
+  U("unit (named)", "1_lbf", "4.44822*_N"),
+  U("unit (mass)", "1_lb", "0.453592*_kg"),
+  U("unit (constant)", "1_c", "2.99792E8*_m/_s"),
+  U("unit (any case)", "1_L", "0.001*_m^3"),
+  U("unit with a variable", "2_m*x", "2.*x*_m"),
+  U("unit ▶", "1_m▶_ft", "3.28084*_ft"),
+  U("unit ▶ (speed)", "60_mph▶_kph", "96.5606*_kph"),
+  U("unit ▶ (area)", "2_m*3_m▶_ft^2", "64.5835*_ft^2"),
+  U("unit ▶ (temperature)", "100_°C▶_°F", "212.*_°F"),
+  U("tmpCnv", "tmpCnv(100_°C,_°F)", "212.*_°F"),
+  U("ΔtmpCnv", "ΔtmpCnv(10_°C,_°F)", "18.*_°F"),
+  U("units that don't add", "1_m+1_s", undefined, { error: true }),
+  U("unit ▶ wrong dimension", "1_m▶_s", undefined, { error: true }),
 ];

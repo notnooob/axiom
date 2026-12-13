@@ -5,7 +5,8 @@
  * changes whenever any of them does. finishPrecache writes dist/precache.json
  * and stamps the version into dist/sw.js, so each deploy installs as an update.
  * Add-ons' own files (features/cas/addons/<id>/addon.tsx and what only it reaches,
- * read from Vite's manifest) are listed apart, kept only once installed.
+ * read from Vite's manifest) are listed apart, kept only once installed, and so
+ * is Pyodide (pyodide/), as "python", kept only once Python is turned on.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -103,6 +104,12 @@ export function finishPrecache(dir, chunks = {}) {
     m.addons = Object.fromEntries(
       Object.entries(split.addons).map(([id, files]) => [id, { files, size: files.reduce((n, f) => n + statSync(join(dir, f)).size, 0) }]),
     );
+  }
+  // Python (Pyodide, ~13 MB) is kept like an add-on: only once the student turns it on (python/enable.ts).
+  const py = m.files.filter((f) => f.startsWith("pyodide/"));
+  if (py.length) {
+    m.files = m.files.filter((f) => !f.startsWith("pyodide/"));
+    m.addons = { ...m.addons, python: { files: py, size: py.reduce((n, f) => n + statSync(join(dir, f)).size, 0) } };
   }
   writeFileSync(join(dir, "precache.json"), JSON.stringify(m));
   const sw = join(dir, "sw.js");

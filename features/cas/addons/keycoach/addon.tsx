@@ -16,6 +16,7 @@ import { NumberTicker } from "@/components/motion/number-ticker";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/motion/select";
 import { cn } from "@/lib/utils";
 import { calculatorMenu } from "../../menus/calculator-menu";
+import type { Menu } from "../../menus/types";
 import { commandOf, itemAt, menuCommands } from "../../menus/menu-paths";
 import { pref, setPref } from "../../state/persist";
 import { cue } from "../../sound";
@@ -23,7 +24,9 @@ import type { AddonProps, MenuEvent } from "../api";
 import { AddonPanel } from "../kit/panel";
 import { grade, next, nextDue, onTrack, pathKeys, TOP_BOX, type Deck } from "./deck";
 
-const TINT = "from-lime-400 via-green-500 to-emerald-600";
+/** Whether a menu the shell shows is the Calculator's: its items in its order (anything after them is Packs). */
+const isCalculatorMenu = (menu: Menu) => calculatorMenu.every((item, i) => menu[i]?.label === item.label);
+
 const ALL = "All";
 type Saved = { deck: Deck; topic: string };
 
@@ -82,7 +85,9 @@ export default function KeyCoach({ surface, setSurface, watchMenu }: AddonProps)
       setAt(null);
       return false;
     }
-    if (e.menu !== calculatorMenu) {
+    // The shell shows a copy (with the handheld's menu icons, and Packs after the last item), so it's
+    // the Calculator menu when its items are the same, not when it's the same array.
+    if (!isCalculatorMenu(e.menu)) {
       if (e.picked && card && !result) setSaid("That's another menu. Key Coach drills the menu of a Calculator page.");
       return false;
     }
@@ -118,7 +123,7 @@ export default function KeyCoach({ surface, setSurface, watchMenu }: AddonProps)
   const trail = picked ? { opened: picked, at: null } : at ? { opened: pathKeys(at.slice(0, -1)), at: pathKeys(at).at(-1)! } : null;
 
   return (
-    <AddonPanel open={surface === "panel"} title="Key Coach" subtitle={`${saved.topic === ALL ? "Every menu" : saved.topic} · ${inTopic.length} commands`} icon={Keyboard} tint={TINT} maxWidth={560} onClose={() => setSurface("off")}>
+    <AddonPanel open={surface === "panel"} title="Key Coach" subtitle={`${saved.topic === ALL ? "Every menu" : saved.topic} · ${inTopic.length} commands`} addon="keycoach" maxWidth={560} onClose={() => setSurface("off")}>
       <div className="grid grid-cols-1 gap-3 p-3">
         <Select
           value={saved.topic}

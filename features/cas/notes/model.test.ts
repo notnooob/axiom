@@ -25,7 +25,8 @@ describe("notes", () => {
     const x = notesFmtxt(page);
     expect(x.match(/<node name="1para">/g)).toHaveLength(3);
     expect(x).toContain('fst="1"');
-    expect(x).toContain("<full>x=-2 or x=2</full>");
+    // In TI's characters, as a Calculator row: the negation is −.
+    expect(x).toContain("<full>x=−2 or x=2</full>");
     expect(x).toContain('pp0="14">solve(x^2=4,x)</leaf>');
   });
 });

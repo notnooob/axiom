@@ -9,22 +9,37 @@
  * the one touched last sits in front, and Minimise shrinks it into the
  * shell's tab for it along the bottom (PanelWindow).
  */
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
-import { AnimatePresence, animate, motion, useDragControls, useMotionValue } from "motion/react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, animate, motion, useDragControls, useMotionValue, useReducedMotion, type PanInfo } from "motion/react";
 import { MinusIcon, XIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/motion/button/base";
 import { Tooltip } from "@/components/motion/tooltip";
 import { cn } from "@/lib/utils";
 import { cue } from "../../sound";
+import { AddonIcon } from "../addon-icon";
 import { pref, setPref } from "../../state/persist";
 
 /**
  * Given by the shell around each add-on: whether its panel is minimised to a
- * tab, how to minimise it, and dock: how far in from the window's right edge
- * the panel reaches while it's still in its place there (0 once it's dragged
- * away), so the calculator can make room for it.
+ * tab, how to minimise it, and dock: how far in from the window's edge the
+ * panel reaches while it's against one (the right, where it opens, or the left,
+ * where it can be dragged), and which edge; 0 once it's dragged away from both,
+ * so the calculator can make room for it on that side.
  */
-export const PanelWindow = createContext({ minimized: false, minimize: () => {}, dock: (_px: number) => {} });
+export const PanelWindow = createContext<{
+  minimized: boolean;
+  minimize: () => void;
+  dock: (px: number, side?: "left" | "right") => void;
+  /**
+   * A place in the page for the panel instead of a window (a layout's, screen/layouts.tsx):
+   * "fill" takes the slot's whole box (the keypad's place, a pane), "sheet" rises from the slot's
+   * foot and is dragged down to put it away (a phone). shown: whether this one is the slot's front one.
+   * enter: where a fill's panel comes from: below (up), the left (a column sliding out from behind what's
+   * beside it), or the element `anchor` selects (Dock's icon), growing out of it. tone: light for Paper.
+   */
+  slot?: { el: HTMLElement; kind: "fill" | "sheet"; shown: boolean; enter?: "up" | "left" | "anchor"; anchor?: string; tone?: "dark" | "light" } | null;
+}>({ minimized: false, minimize: () => {}, dock: (_px: number) => {} });
 
 /** Minimise this add-on's panel (for its header's button). */
 export function useMinimize() {
@@ -44,6 +59,9 @@ const raise = (id: string) => {
 };
 
 const MIN_W = 300;
+/** The gap a panel keeps from the window's edges (inset-3), and how near one it must be let go to dock there. */
+const EDGE = 12;
+const SNAP = 48;
 const MIN_H = 160;
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 // The resize grips: which way each edge or corner grows the panel (x, y).
@@ -91,16 +109,36 @@ export function FloatingPanel({
   const [offset, setOffset] = useState(0);
   const [origin, setOrigin] = useState("100% 100%");
   const atFront = useSyncExternalStore(subscribe, () => front === id);
-  const { minimized, dock } = useContext(PanelWindow);
-  // In its place: not dragged sideways (up and down along the edge keeps it there). Measured without the drag's transform.
+  const { minimized, dock, slot, minimize } = useContext(PanelWindow);
+  // Against an edge: in its place on the right (not dragged sideways; up and down along the edge keeps it there),
+  // or dragged all the way to the left. The side it last docked on also decides which way it slides in and out.
+  const side = useRef<"left" | "right">("right");
   const report = () => {
     const r = box.current?.getBoundingClientRect();
-    dock(r && Math.abs(x.get()) < 1 ? Math.round(innerWidth - r.left + x.get()) : 0);
+    if (r && Math.abs(x.get()) < 1) {
+      side.current = "right";
+      return dock(Math.round(innerWidth - r.left + x.get()), "right");
+    }
+    if (r && Math.abs(r.left - EDGE) < 1) {
+      side.current = "left";
+      return dock(Math.round(r.right), "left");
+    }
+    dock(0);
   };
+  // Docked on the left, it stays against that edge as the window's width changes (it hangs from the right).
+  useEffect(() => {
+    if (!open) return;
+    const keep = () => {
+      const r = box.current?.getBoundingClientRect();
+      if (side.current === "left" && r && Math.abs(x.get()) >= 1) x.set(x.get() + EDGE - r.left);
+    };
+    addEventListener("resize", keep);
+    return () => removeEventListener("resize", keep);
+  }, [open, x]);
   useLayoutEffect(() => {
-    if (open) report();
+    if (open && !slot) report();
     else dock(0);
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, Boolean(slot)]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open) return;
     setOffset(live++ * 32);
@@ -138,6 +176,8 @@ export function FloatingPanel({
     addEventListener("pointerup", up);
   };
 
+  if (slot) return <SlotPanel open={open && slot.shown && !minimized} slot={slot} label={label} onEscape={onEscape} onPutAway={minimize}>{children}</SlotPanel>;
+
   return (
     <>
       <div ref={bounds} aria-hidden className="pointer-events-none fixed inset-3" />
@@ -152,9 +192,12 @@ export function FloatingPanel({
             dragElastic={0}
             dragConstraints={bounds}
             onPointerDownCapture={() => raise(id)}
-            // Let go near the right edge and it settles back into its place there.
+            // Let go near the right edge and it settles back into its place there; near the left, against that one.
             onDragEnd={() => {
-              if (Math.abs(x.get()) < 48) animate(x, 0, { type: "spring", duration: 0.3, bounce: 0 }).then(report);
+              const r = box.current?.getBoundingClientRect();
+              const snap = { type: "spring", duration: 0.3, bounce: 0 } as const;
+              if (Math.abs(x.get()) < SNAP) animate(x, 0, snap).then(report);
+              else if (r && r.left - EDGE < SNAP) animate(x, x.get() + EDGE - r.left, snap).then(report);
               else report();
             }}
             onPointerDown={(e) => {
@@ -172,13 +215,13 @@ export function FloatingPanel({
               aria-label={label}
               // A drawer from the right edge, on a spring so a quick open-and-close reverses from where it is.
               // Opacity runs quicker beside it, and is what's left when the system asks for reduced motion.
-              initial={{ opacity: 0, x: 424 }}
+              initial={{ opacity: 0, x: side.current === "left" ? -424 : 424 }}
               animate={
                 minimized
                   ? { opacity: 0, x: 0, scale: 0.1, transition: { scale: { type: "spring", duration: 0.4, bounce: 0 }, opacity: { duration: 0.3, ease: "easeIn" } }, transitionEnd: { visibility: "hidden" } }
                   : { opacity: 1, x: 0, scale: 1, visibility: "visible", transition: { x: { type: "spring", duration: 0.5, bounce: 0 }, scale: { type: "spring", duration: 0.45, bounce: 0.12 }, opacity: { duration: 0.2, ease: "easeOut" } } }
               }
-              exit={{ opacity: 0, x: 424, transition: { x: { type: "spring", duration: 0.35, bounce: 0 }, opacity: { duration: 0.3, ease: "easeOut" } } }}
+              exit={{ opacity: 0, x: side.current === "left" ? -424 : 424, transition: { x: { type: "spring", duration: 0.35, bounce: 0 }, opacity: { duration: 0.3, ease: "easeOut" } } }}
               onKeyDown={(e) => {
                 if (e.key === "Escape" && !e.defaultPrevented) onEscape(e);
               }}
@@ -193,6 +236,103 @@ export function FloatingPanel({
       </AnimatePresence>
     </>
   );
+}
+
+/**
+ * A panel in a slot the layout gives it (PanelWindow's slot), not a window: no dragging or resizing,
+ * and it takes the slot's box. A "fill" slot's panel rises into it from below as what was there
+ * (the keypad) drops away; a "sheet" is a phone's, with a grip, dragged down to put away. Both move
+ * on transform and opacity only, on the same spring, so opening and closing never shift the page.
+ */
+function SlotPanel({
+  open,
+  slot,
+  label,
+  onEscape,
+  onPutAway,
+  children,
+}: {
+  open: boolean;
+  slot: { el: HTMLElement; kind: "fill" | "sheet"; enter?: "up" | "left" | "anchor"; anchor?: string; tone?: "dark" | "light" };
+  label: string;
+  onEscape: (e: KeyboardEvent) => void;
+  onPutAway: () => void;
+  children: ReactNode;
+}) {
+  const reduce = useReducedMotion();
+  const sheet = slot.kind === "sheet";
+  const spring = { type: "spring", duration: 0.45, bounce: 0 } as const;
+  const off = reduce ? { opacity: 0 } : sheet ? { opacity: 0, y: "100%" } : from(slot);
+  const end = (_: unknown, info: PanInfo) => {
+    if (info.offset.y > 96 || info.velocity.y > 600) {
+      cue("close");
+      onPutAway();
+    }
+  };
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.aside
+          aria-label={label}
+          initial={off}
+          animate={{ opacity: 1, x: 0, y: 0, scale: 1, transition: { default: spring, opacity: { duration: 0.18, ease: "easeOut" } } }}
+          exit={{ ...off, transition: { default: { ...spring, duration: 0.35 }, opacity: { duration: 0.2, ease: "easeIn" } } }}
+          {...(sheet ? { drag: "y" as const, dragConstraints: { top: 0, bottom: 0 }, dragElastic: { top: 0, bottom: 0.6 }, onDragEnd: end } : {})}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.defaultPrevented) onEscape(e);
+          }}
+          style={slot.tone === "light" ? LIGHT : undefined}
+          className={cn(
+            "pointer-events-auto absolute inset-0 flex min-h-0 flex-col overflow-hidden border font-sans text-foreground",
+            slot.tone === "light" ? "border-border bg-background shadow-[0_24px_60px_-30px_rgba(70,52,24,0.5)]" : "dark border-white/[0.08] bg-[#141414]",
+            sheet ? "rounded-t-3xl border-b-0 shadow-[0_-16px_48px_rgba(0,0,0,0.5)]" : "rounded-2xl",
+          )}
+        >
+          {sheet && (
+            <div aria-hidden className="flex shrink-0 cursor-grab justify-center pt-2 pb-1 active:cursor-grabbing">
+              <span className="h-1 w-9 rounded-full bg-white/25" />
+            </div>
+          )}
+          {children}
+        </motion.aside>
+      )}
+    </AnimatePresence>,
+    slot.el,
+  );
+}
+
+/** A light slot's palette (Paper's cream and ink), as the variables the panel's components are drawn from. */
+export const LIGHT = {
+  "--background": "#fbf7ee",
+  "--foreground": "#241f19",
+  "--card": "#fffdf8",
+  "--card-foreground": "#241f19",
+  "--popover": "#fffdf8",
+  "--popover-foreground": "#241f19",
+  "--primary": "#241f19",
+  "--primary-foreground": "#fffdf8",
+  "--secondary": "#efe8da",
+  "--secondary-foreground": "#241f19",
+  "--muted": "#efe8da",
+  "--muted-foreground": "#6f6455",
+  "--accent": "#efe8da",
+  "--accent-foreground": "#241f19",
+  "--border": "#d8cdb9",
+  "--input": "#d8cdb9",
+  "--ring": "#9d622b",
+} as CSSProperties;
+
+/**
+ * Where a fill slot's panel starts and ends: just below, just left, or shrunk onto its anchor (Dock's icon),
+ * measured as it opens or closes, so it always goes back where it came from.
+ */
+function from(slot: { el: HTMLElement; enter?: "up" | "left" | "anchor"; anchor?: string }) {
+  if (slot.enter === "left") return { opacity: 0, x: -96 };
+  const icon = slot.enter === "anchor" && slot.anchor ? document.querySelector(slot.anchor) : null;
+  if (!icon) return { opacity: 0, y: 48 };
+  const a = icon.getBoundingClientRect();
+  const b = slot.el.getBoundingClientRect();
+  return { opacity: 0, scale: 0.12, x: a.left + a.width / 2 - (b.left + b.width / 2), y: a.top + a.height / 2 - (b.top + b.height / 2) };
 }
 
 /**
@@ -258,8 +398,7 @@ export function AddonPanel({
   open,
   title,
   subtitle,
-  icon: Icon,
-  tint,
+  addon,
   onClose,
   actions,
   maxWidth,
@@ -268,9 +407,8 @@ export function AddonPanel({
   open: boolean;
   title: string;
   subtitle?: ReactNode;
-  icon: LucideIcon;
-  /** The add-on's tile colours (registry.ts). */
-  tint: string;
+  /** The add-on's id, for its icon (marks.ts). */
+  addon: string;
   onClose: () => void;
   actions?: ReactNode;
   /** How wide the panel may be resized, when wider is no use to what's in it. */
@@ -285,9 +423,7 @@ export function AddonPanel({
   return (
     <FloatingPanel open={open} label={title} onEscape={close} {...(maxWidth ? { maxWidth } : {})}>
       <header className="flex items-center gap-2.5 border-b border-white/[0.06] py-2.5 pr-2 pl-3">
-        <span aria-hidden className={cn("grid size-8 shrink-0 place-items-center rounded-[0.6rem] bg-linear-to-br text-white", tint)}>
-          <Icon size={16} strokeWidth={1.9} />
-        </span>
+        <AddonIcon id={addon} size={32} />
         <div className="mr-auto min-w-0">
           <h2 className="text-sm font-semibold tracking-[-0.01em]">{title}</h2>
           {subtitle && <div className="truncate text-xs text-muted-foreground">{subtitle}</div>}

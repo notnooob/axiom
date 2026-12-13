@@ -21,7 +21,6 @@ import { fileName, printHtml, saveFile } from "../kit/files";
 import { AddonPanel, PanelHint } from "../kit/panel";
 import { APP_NAMES, printable, sections, toHtml, toLatex, toMarkdown, toNotebook, type Options } from "./build";
 
-const TINT = "from-slate-400 via-sky-500 to-blue-600";
 const FORMATS = {
   md: [toMarkdown, "text/markdown"],
   tex: [toLatex, "application/x-tex"],
@@ -54,7 +53,7 @@ export default function WorksheetExport({ surface, setSurface, host }: AddonProp
   };
 
   return (
-    <AddonPanel open={surface === "panel"} title="Worksheet Export" subtitle="Print, PDF, Markdown, LaTeX or Jupyter" icon={FileDown} tint={TINT} onClose={() => setSurface("off")}>
+    <AddonPanel open={surface === "panel"} title="Worksheet Export" subtitle="Print, PDF, Markdown, LaTeX or Jupyter" addon="worksheet" onClose={() => setSurface("off")}>
       <div className="grid grid-cols-1 gap-4 p-3">
         {!onDoc && (
           <PanelHint id="worksheet.open-doc" icon={FileDown}>

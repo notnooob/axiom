@@ -2,8 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { newPage, type ListsPage } from "../state/document";
 import { rowText } from "../math/editor";
+import { rowToLinear } from "../math/tree";
 import { listsContextMenu } from "./lists-menu";
-import { blockCells, cellLine, columnRefs, columnsUsed, deleteCell, setStatColumns, shiftRefs, startFill, startMove, startResize, widthOf, copyCells, pasteCells, displayRow, editingFormula, formulaConflicts, insertCell, listsKey, resolveConflicts, recalc, splitList, withRefs, fillRange, heightOf, startRange, startRowResize, startTableResize, tableResizeKey, maximizeTableColumn, fitTableColumn, type Evaluate } from "./sheet";
+import { blockCells, cellLine, columnRefs, setCellColour, styleAt, columnsUsed, deleteCell, setStatColumns, shiftRefs, startFill, startMove, startResize, widthOf, copyCells, pasteCells, displayRow, editingFormula, formulaConflicts, insertCell, listsKey, resolveConflicts, recalc, splitList, withRefs, fillRange, heightOf, typedNumberShown, startRange, startRowResize, type Evaluate } from "./sheet";
 
 const page = () => newPage("lists") as ListsPage;
 const type = (p: ListsPage, s: string) => [...s].reduce((q, c) => listsKey(q, { k: "char", c }).page, p);
@@ -120,6 +121,19 @@ describe("formulas and the cell line", () => {
     expect(p.cols[0]!.formula).toBe("=log(x)");
     expect(cellLine({ ...p, sel: { row: 1, col: 0 } }).ref).toBe("A");
     expect(cellLine({ ...p, sel: { row: 4, col: 1 } }).ref).toBe("B3");
+  });
+  it("takes an = typed first on the formula row as the one already there, never ==", () => {
+    const typed = type({ ...page(), sel: { row: 1, col: 0 } }, "=xs*2");
+    expect(rowText(typed.edit!)).toBe("=xs*2");
+    expect(listsKey(typed, { k: "enter" }).page.cols[0]!.formula).toBe("=xs*2");
+    // Pasted into a named column's formula row.
+    const pasted = listsKey({ ...page(), cols: [{ name: "ys", cells: [] }], sel: { row: 1, col: 0 } }, { k: "paste", text: "=xs*2" }).page;
+    expect(rowText(pasted.edit!)).toBe("ys:=xs*2");
+    // Typed after the = already in the edit: still one.
+    let p = type({ ...page(), sel: { row: 1, col: 0 } }, "2");
+    p = type(listsKey(p, { k: "left" }).page, "=");
+    expect(rowText(p.edit!)).toBe("==2");
+    expect(listsKey(p, { k: "enter" }).page.cols[0]!.formula).toBe("=2");
   });
   it("shows log typed with one argument as log base 10 once entered", () => {
     const p = { ...page(), cols: [{ name: "b", formula: "=log(x)", cells: [] }] };
@@ -241,6 +255,39 @@ describe("select formula range, row height and column modes", () => {
     expect(withRefs("sum(a1:a3)", v)).toBe("sum({02,03,04})");
     expect(withRefs("b2:a1", v)).toBe("[[02,12],[03,13]]");
   });
+  it("shows a typed number as the engine gives it in the document's mode, and keeps what was typed", async () => {
+    const seen: string[] = [];
+    // The engine in Approximate mode.
+    const run: Evaluate = async (text) => (seen.push(text), text === "{1,1/2,−3}" ? { ok: true, text: "{1.,0.5,−3.}", definitions: [] } : fake(text));
+    const p: ListsPage = { ...page(), cols: [{ cells: ["1", "1/2", "2+3", "π", "−3"] }] };
+    const r = await recalc(p, run);
+    expect(seen).toContain("{1,1/2,−3}");
+    expect(r.page.cols[0]!.values).toEqual(["1.", "0.5", "2+3", "π", "−3."]);
+    expect(r.page.cols[0]!.cells).toEqual(["1", "1/2", "2+3", "π", "−3"]);
+  });
+  it("works out what a typed number shows in each mode without the engine, as the handheld shows it", () => {
+    const s = { mode: "approx" as const, digits: 6 };
+    expect(["1", "1/2", "2/4", "−3", "1.5", "1/3", "2+3", "π"].map((t) => typedNumberShown(t, s))).toEqual(["1.", "0.5", "0.5", "-3.", "1.5", "0.333333", null, null]);
+    expect(["1", "1/2", "2/4", "−3", "1.5"].map((t) => typedNumberShown(t, { ...s, mode: "exact" }))).toEqual(["1", "1/2", "1/2", "-3", "3/2"]);
+    expect(["1", "1/2", "2/4", "−3", "1.5", "1.50"].map((t) => typedNumberShown(t, { ...s, mode: "auto" }))).toEqual(["1", "1/2", "1/2", "-3", "1.5", "1.5"]);
+    expect(typedNumberShown("1/0", s)).toBeNull();
+  });
+  it("defines a named column's list from what was typed, not what Approximate shows", async () => {
+    const p: ListsPage = { ...page(), cols: [{ name: "aa", cells: ["1", "1/2"] }] };
+    const run: Evaluate = async (text) => (text === "{1,1/2}" ? { ok: true, text: "{1.,0.5}", definitions: [] } : fake(text));
+    const r = await recalc(p, run);
+    expect(r.page.cols[0]!.values).toEqual(["1.", "0.5"]);
+    expect(r.definitions).toContain("aa:={1,1/2}");
+  });
+  it("never works a Data Capture column out again, and shows its formula on the formula row, the variable quoted", async () => {
+    const seen: string[] = [];
+    const run: Evaluate = async (text) => (seen.push(text), fake(text));
+    const p: ListsPage = { ...page(), cols: [{ capture: "=capture(w,0)", cells: ["=4"] }] };
+    const r = await recalc(p, run);
+    expect(seen.some((t) => t.includes("capture"))).toBe(false);
+    expect(rowToLinear(displayRow(p, 1, 0))).toBe("=capture('w,0)");
+    expect(r.page.cols[0]!.values).toEqual([""]);
+  });
   it("works a column's formulas out exactly or approximately when Data ▸ says so", async () => {
     const seen: string[] = [];
     const run: Evaluate = async (text) => (seen.push(text), { ok: true, text: "1", definitions: [] });
@@ -248,25 +295,6 @@ describe("select formula range, row height and column modes", () => {
     await recalc(p, run);
     expect(seen).toContain("approx(1/3)");
     expect(seen).toContain("exact(1/3)");
-  });
-});
-
-describe("function table resize", () => {
-  const table = (): ListsPage => ({ ...page(), table: { start: 0, step: 1, col: 1 } });
-  it("widens the picked column with ► and puts it back with Esc", () => {
-    let p = startTableResize(table());
-    p = tableResizeKey(p, { k: "right" }, 2)!;
-    expect(p.table!.widths![1]).toBeCloseTo(97 / 3 + 2);
-    const kept = tableResizeKey(p, { k: "enter" }, 2)!;
-    expect(kept.table!.resize).toBeUndefined();
-    expect(kept.table!.widths![1]).toBeCloseTo(97 / 3 + 2);
-    const back = tableResizeKey(p, { k: "esc" }, 2)!;
-    expect(back.table!.widths![1]).toBeUndefined();
-  });
-  it("maximizes and fits a column", () => {
-    expect(maximizeTableColumn(table()).table!.widths![1]).toBe(88);
-    expect(fitTableColumn(table(), 0, 4).table!.widths![0]).toBe(23);
-    expect(tableResizeKey(table(), { k: "right" }, 2)).toBeNull();
   });
 });
 
@@ -299,5 +327,60 @@ describe("a block of cells", () => {
     const p = pasteCells({ ...grid(), sel: { row: 4, col: 1 }, block: { row: 3, col: 0 } }, [["9"]]);
     expect(p.cols[0]!.cells[1]).toBe("9");
     expect(p.block).toBeUndefined();
+  });
+});
+
+describe("Color ▸ Fill Color and Text Color", () => {
+  const RED = "#ff0000";
+  const BLUE = "#0000ff";
+  const YELLOW = "#ffff00";
+  const at = (p: ListsPage, row: number, col: number) => styleAt(p, row, col);
+  const colour = (p: ListsPage, sel: { row: number; col: number }, pick: ListsPage["pick"], kind: "fill" | "text", c: string) =>
+    setCellColour({ ...p, sel, pick, block: undefined }, kind, c);
+
+  it("colours a picked column all the way down, but not its name or formula cell", () => {
+    const p = colour(page(), { row: 0, col: 2 }, "col", "fill", YELLOW);
+    expect([at(p, 2, 2)?.fill, at(p, 500, 2)?.fill, at(p, 0, 2), at(p, 1, 2), at(p, 2, 1)]).toEqual([YELLOW, YELLOW, undefined, undefined, undefined]);
+  });
+
+  it("puts a cell's own colour over its row's, and its row's over its column's", () => {
+    let p = colour(page(), { row: 0, col: 2 }, "col", "fill", YELLOW);
+    p = colour(p, { row: 4, col: 0 }, "row", "fill", RED);
+    p = colour(p, { row: 4, col: 1 }, undefined, "fill", BLUE);
+    expect([at(p, 4, 0)?.fill, at(p, 4, 1)?.fill, at(p, 4, 2)?.fill, at(p, 5, 2)?.fill]).toEqual([RED, BLUE, RED, YELLOW]);
+  });
+
+  it("takes a column coloured after a row out of the row, and its colour off the column's cells", () => {
+    let p = colour(page(), { row: 4, col: 0 }, "row", "fill", RED);
+    p = colour(p, { row: 6, col: 2 }, undefined, "fill", BLUE);
+    p = colour(p, { row: 6, col: 2 }, undefined, "text", RED);
+    p = colour(p, { row: 0, col: 2 }, "col", "fill", YELLOW);
+    expect([at(p, 4, 2)?.fill, at(p, 4, 3)?.fill, at(p, 6, 2)]).toEqual([YELLOW, RED, { fill: YELLOW, text: RED }]);
+    expect(p.rowStyles?.[4]?.fillOff).toEqual([2]);
+    // Taking the column's colour off leaves that cell of the row plain too, as on the handheld.
+    p = colour(p, { row: 0, col: 2 }, "col", "fill", "");
+    expect([at(p, 4, 2), at(p, 4, 0)?.fill]).toEqual([undefined, RED]);
+  });
+
+  it("takes a row's colour off the cells of that row", () => {
+    let p = colour(page(), { row: 5, col: 1 }, undefined, "fill", BLUE);
+    p = colour(p, { row: 5, col: 0 }, "row", "fill", RED);
+    expect(at(p, 5, 1)?.fill).toBe(RED);
+    expect(p.styles?.["1:5"]).toBeUndefined();
+  });
+
+  it("makes None White on a cell its row or column would still fill, and plain elsewhere", () => {
+    let p = colour(page(), { row: 0, col: 2 }, "col", "fill", YELLOW);
+    p = colour(p, { row: 3, col: 2 }, undefined, "fill", "");
+    p = colour(p, { row: 2, col: 0 }, undefined, "fill", RED);
+    p = colour(p, { row: 2, col: 0 }, undefined, "fill", "");
+    expect([at(p, 3, 2)?.fill, at(p, 2, 0), p.styles?.["0:2"]]).toEqual(["#ffffff", undefined, undefined]);
+  });
+
+  it("colours every cell of a block, and nothing from the name or formula row", () => {
+    const block = setCellColour({ ...page(), sel: { row: 2, col: 0 }, block: { row: 3, col: 1 } }, "text", BLUE);
+    expect(["0:2", "1:2", "0:3", "1:3"].map((k) => block.styles?.[k]?.text)).toEqual([BLUE, BLUE, BLUE, BLUE]);
+    const header = colour(page(), { row: 0, col: 0 }, undefined, "fill", RED);
+    expect(header.styles ?? {}).toEqual({});
   });
 });

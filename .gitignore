@@ -5,6 +5,7 @@ public/cas/giac/1.9.0/
 # Agent skill packs installed locally (tooling for coding agents, not part of Axiom)
 .agents/
 .claude/
+.claude-plugin/
 skills-lock.json
 
 # The assistant eval's reports (scripts/ai-eval.mjs)

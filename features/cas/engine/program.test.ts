@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 import { print } from "../math/print";
-import { compileFunc, compileProgram, definedSources, definitionText, encodeSource, parseBlock, readDefinition, runProgram, splitLines } from "./program";
+import { compileFunc, compileProgram, definedSources, definitionText, encodeSource, parseBlock, readDefinition, readLibraryLine, runProgram, sourceText, splitLines } from "./program";
 
 describe("lines and blocks", () => {
   it("split at : but not :=, quotes or brackets", () => {
     expect(splitLines('a:=1:Disp "x:y",f(1,2):b:=a')).toEqual(["a:=1", 'Disp "x:y",f(1,2)', "b:=a"]);
+  });
+  it("end a comment at its line's end, colons and all, in text of several lines", () => {
+    // As a library from a real CX II CAS keeps it: ©gcd(a,b): u,v is one comment.
+    expect(splitLines("©gcd(a,b): u,v\nLocal a\n  a:=1")).toEqual(["Local a", "a:=1"]);
+    // Typed on one line, a colon still ends it.
+    expect(splitLines("©note:Return 1")).toEqual(["Return 1"]);
+    expect(splitLines("©gcd(a,b): u,v\n  a:=1", true)).toEqual(["©gcd(a,b): u,v", "  a:=1"]);
   });
   it("read If…ElseIf…Else, For and a one-line If", () => {
     const b = parseBlock(splitLines("If x>1 Then:a:=1:ElseIf x=1 Then:a:=2:Else:a:=3:EndIf:For k,1,3:If k=2:Cycle:EndFor"));
@@ -28,6 +35,18 @@ describe("Define", () => {
     const src = (t: string) => `src_${readDefinition(t)!.name}_:="${encodeSource(t)}"`;
     const defs = [src("Define a()=Prgm:Disp 1:EndPrgm"), src("Define b(x)=Func:x:EndFunc"), "purge(src_a_)"];
     expect([...definedSources(defs).keys()]).toEqual(["b"]);
+  });
+  it("keeps a block's comments and indents in its source, on one line as Recall Definition writes it", () => {
+    const typed = "Define LibPub roots(a,b,c)=\nFunc\n©roots of a*x^2+b*x+c\nLocal k\n  k:=b^2-4*a*c\n\nReturn k\nEndFunc";
+    const kept = sourceText(readDefinition(typed)!, typed);
+    expect(kept).toBe("Define LibPub roots(a,b,c)=Func:©roots of a*x^2+b*x+c:Local k:  k:=b^2-4*a*c:Return k:EndFunc");
+    expect(readDefinition(kept)!.lines).toEqual(readDefinition(typed)!.lines);
+    const one = "Define f(x)=Func:©twice x:Return 2*x:EndFunc";
+    expect(sourceText(readDefinition(one)!, one)).toBe(one);
+  });
+  it("keeps the text as typed when one line would read differently", () => {
+    const typed = "Define g(a,b)=Func\n©gcd(a,b): u,v\nIf a=0:Return b\nReturn a\nEndFunc";
+    expect(sourceText(readDefinition(typed)!, typed)).toBe(typed);
   });
 });
 
@@ -88,5 +107,22 @@ describe("programs run step by step", () => {
     };
     const r = await runProgram(compileProgram(splitLines("Try:boom:Disp 1:Else:Disp 2:EndTry")), [], [], host);
     expect(r.display).toEqual([["2"]]);
+  });
+});
+
+describe("a one-line library function (Define LibPub area(r)=…)", () => {
+  it("is a Func returning the expression, with its access", () => {
+    expect(readLibraryLine("Define LibPub area(r)=π*r^2")).toEqual({ access: "LibPub", name: "area", params: ["r"], kind: "Func", lines: ["Return π*r^2"] });
+    expect(readLibraryLine("Define libpriv Half(X)=X/2")).toMatchObject({ access: "LibPriv", name: "half", params: ["x"] });
+  });
+
+  it("leaves ordinary Defines and blocks to the usual paths", () => {
+    expect(readLibraryLine("Define f(x)=x^2")).toBeNull();
+    expect(readLibraryLine("Define LibPub f(x)=Func\nReturn x\nEndFunc")).toBeNull();
+  });
+
+  it("is found again from its source, so its access reaches the file", () => {
+    const defs = [`src_area_:="${encodeSource("Define LibPub area(r)=π*r^2")}"`];
+    expect(definedSources(defs).get("area")).toMatchObject({ access: "LibPub", kind: "Func", source: "Define LibPub area(r)=π*r^2" });
   });
 });

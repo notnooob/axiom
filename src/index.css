@@ -7,6 +7,8 @@
   ---break---
 */
 @custom-variant dark (&:is(.dark *));
+/* A phone on its side: too short for the screen over the keypad, so they sit side by side (cas-app.tsx). */
+@custom-variant sideways (@media (orientation: landscape) and (max-height: 499.98px) and (max-width: 1023.98px));
 
 @theme {
   --color-bg: #121212;
@@ -303,13 +305,6 @@ body {
   }
 }
 
-/* A panel against the right edge on a wide window: the calculator moves left and narrows to the room beside it, never under it (--dock: how far in from the right the panel reaches, set in cas-app.tsx). */
-@media (min-width: 1100px) {
-  .ai-open {
-    margin-right: var(--dock);
-    max-width: min(calc(100vw - var(--dock) - 3rem), calc(var(--cas-kp) + var(--cas-h) * 4 / 3 + var(--cas-pad, 2.5rem)));
-  }
-}
 /*
   ---break---
 */
@@ -526,19 +521,75 @@ body {
   min-width: 0.6em;
   outline: none;
 }
-.nb-math [data-in],
-.nb-math [data-out] {
-  font-family: var(--font-casmath);
+/*
+  A maths box is drawn in 2D by the page (data-view, data-view-out), as the handheld draws one: no frame
+  until the caret is in it, then a dotted red one. Its linear text (data-in) holds the caret unseen.
+*/
+.nb-math {
+  align-items: center;
+  vertical-align: middle;
+  gap: 0;
+  margin: 0;
+  padding: 0.05em 0.1em;
+  border: 1px dotted transparent;
+  border-radius: 0;
 }
-.nb-math [data-out]:not(:empty)::before {
-  content: "▸ ";
-  color: #5c5c5c;
+.nb-math:focus-within {
+  border-color: transparent;
 }
-.nb-math [data-out][data-error] {
-  color: #c62828;
+.nb-math[data-editing] {
+  border-color: #e0201b;
 }
-.nb-math[data-hide-in] [data-in],
-.nb-math[data-hide-out] [data-out] {
+/* In the line but taking no room, so copied text reads the box's input where it stands. */
+.nb-math > [data-in] {
+  display: inline-block;
+  width: 0;
+  min-width: 0;
+  height: 1em;
+  overflow: hidden;
+  opacity: 0;
+  white-space: pre;
+  caret-color: transparent;
+}
+.nb-math > [data-out] {
+  display: none;
+}
+.nb-math > [data-view],
+.nb-math > [data-view-out] {
+  display: inline-flex;
+  align-items: center;
+  user-select: none;
+}
+.nb-math > [data-view] {
+  cursor: text;
+}
+.nb-math > [data-view-out] {
+  margin-left: 0.4em;
+}
+.nb-math > [data-view-out]:empty {
+  display: none;
+}
+/* A fraction's bar and a root's sign take the box's colour (blue input, green result) like its digits. */
+.nb-math > [data-view] .bg-casInk,
+.nb-math > [data-view-out] .bg-casInk {
+  background-color: currentColor;
+}
+.nb-math > [data-view] .border-casInk,
+.nb-math > [data-view-out] .border-casInk {
+  border-color: currentColor;
+}
+/* The handheld's small green ▸ between the input and the result. */
+.nb-math > [data-view-out]:not(:empty)::before {
+  content: "▸";
+  margin-right: 0.4em;
+  font-size: 0.6em;
+  color: #008000;
+}
+.nb-math[data-hide-in] > [data-view],
+.nb-math[data-hide-out] > [data-view-out] {
+  display: none;
+}
+.nb-math[data-hide-in] > [data-view-out]::before {
   display: none;
 }
 /* Deactivate: the box keeps its result and is drawn faded, as the handheld shows an inactive box. */
@@ -546,7 +597,7 @@ body {
   opacity: 0.55;
 }
 /* A result that came with a warning: the handheld's ⚠ before it (Show Warning Info tells what it says). */
-.nb-math[data-warn] [data-out]:not(:empty)::after {
+.nb-math[data-warn] > [data-view-out]:not(:empty)::after {
   content: " ⚠";
   color: #b26a00;
 }

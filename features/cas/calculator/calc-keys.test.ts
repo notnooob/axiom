@@ -15,6 +15,12 @@ describe("Calculator keys", () => {
     expect(calcKey(p, { k: "enter" }).effect).toEqual({ evaluate: "exact" });
     expect(calcKey(p, { k: "approx" }).effect).toEqual({ evaluate: "approx" });
   });
+  it("a leading operator or subtraction works on ans; the negation key starts a negative number", () => {
+    expect(rowText(typed("-x").edit)).toBe("ans-x");
+    expect(rowText(typed("*2").edit)).toBe("ans*2");
+    expect(rowText(calcKey(page(), { k: "char", c: "-", neg: true }).page.edit)).toBe("-");
+    expect(rowText(typed("2-x").edit)).toBe("2-x");
+  });
   it("up selects the last answer, and enter pastes it into the entry line", () => {
     const p = page();
     p.history.push({ id: 1, input: [], inputText: "2+3", output: [], outputText: "5" });

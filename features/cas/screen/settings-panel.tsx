@@ -296,6 +296,11 @@ export function SettingsPanel({
             )}
           </Section>
 
+          {/* Compact or the handheld's own, where the keypad goes under the screen. */}
+          <Section title="Keypad style on a phone">
+            {(id) => <Choice labelId={id} value={setup.keypadStyle} options={SETUP_OPTIONS.keypadStyle} onChange={(v) => set("keypadStyle", v)} />}
+          </Section>
+
           <KeepDocuments />
 
           <details className="group">

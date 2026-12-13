@@ -9,7 +9,7 @@
 import { Alert, AlertAction, AlertClose, AlertContent, AlertDescription, AlertTitle } from "@/components/motion/alert";
 import { Button } from "@/components/motion/button/base";
 import { cue } from "../sound";
-import { Tile } from "./addons-panel";
+import { AddonIcon } from "./addon-icon";
 import type { AddonEntry } from "./registry";
 
 export function AddonLinkBanner({ a, open, onOpen, onDismiss }: { a: AddonEntry; open: boolean; onOpen: () => void; onDismiss: () => void }) {
@@ -23,7 +23,7 @@ export function AddonLinkBanner({ a, open, onOpen, onDismiss }: { a: AddonEntry;
         variant="info"
         className="pointer-events-auto w-full max-w-lg border border-white/10 bg-[#1d1d1d]/95 p-3 text-neutral-200 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.8)] backdrop-blur-md"
       >
-        <Tile a={a} className="size-10 rounded-xl" iconSize={20} />
+        <AddonIcon id={a.id} size={40} />
         <AlertContent>
           <AlertTitle>This link opens in {a.name}</AlertTitle>
           <AlertDescription className="text-neutral-400">It's an add-on. Install it and the link starts by itself.</AlertDescription>

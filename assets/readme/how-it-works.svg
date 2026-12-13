@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-labelledby="title desc">
   <title id="title">How Axiom runs</title>
-  <desc id="desc">Everything runs inside your browser tab. The Axiom page talks to Giac, a computer algebra system compiled to WebAssembly, in a worker; to Python through Pyodide in a second worker; to installed packs in a QuickJS sandbox in a third; and to My Documents and the offline copy, kept in the browser. Outside the tab: a static host serves the files once; an AI provider is reached only by the optional Assistant add-on with your own key; GitHub is asked for packs and the release notes; a TI-Nspire can be connected by USB cable. A share link carries the document in the part of the address after #, which is never sent to a server.</desc>
+  <desc id="desc">Everything runs inside your browser tab. The Axiom page talks to Giac, a computer algebra system compiled to WebAssembly, in a worker; to Python through Pyodide in a second worker, downloaded only once Python is turned on; to installed packs in a QuickJS sandbox in a third; and to My Documents and the offline copy, kept in the browser. Outside the tab: a static host serves the files once; an AI provider is reached only by the optional Assistant add-on with your own key; GitHub is asked for packs and the release notes; a TI-Nspire can be connected by USB cable. A share link carries the document in the part of the address after #, which is never sent to a server.</desc>
 
   <rect width="1200" height="520" rx="28" fill="#121212"/>
   <rect x="0.5" y="0.5" width="1199" height="519" rx="27.5" fill="none" stroke="#ffffff" stroke-opacity="0.07"/>
@@ -73,7 +73,7 @@
       <g transform="translate(380 159)">
         <rect width="430" height="70" rx="14" fill="#1b1b1d" stroke="#ffffff" stroke-opacity="0.12"/>
         <text x="24" y="31" font-size="22" font-weight="600" fill="#f0f0f0">Python</text>
-        <text x="24" y="56" font-size="17" fill="#a3a3a3">Pyodide, in a worker</text>
+        <text x="24" y="56" font-size="17" fill="#a3a3a3">Pyodide, in a worker, only if on</text>
       </g>
       <g transform="translate(380 249)">
         <rect width="430" height="70" rx="14" fill="#1b1b1d" stroke="#ffffff" stroke-opacity="0.12"/>

@@ -26,7 +26,8 @@ export const constantsPanel: Panel = {
   cols: 5,
 };
 
-/** ?!▸: punctuation (its grid isn't known yet, so a list). */
+/** ?!▸: punctuation, in the handheld's grid of six (checked on a real CX II CAS; & and @ are in ctrl catalog's symbols). */
 export const punctuationPanel: Panel = {
-  items: ["?", "!", "$", "%", "'", '"', ":", ";", "_", "#", "&", "@", "\\"].map((c) => ins(c, c)),
+  items: ["?", "!", "$", "°", "'", "%", '"', ":", ";", "_", "\\"].map((c) => ins(c, c)),
+  cols: 6,
 };

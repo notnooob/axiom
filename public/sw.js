@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * Axiom's service worker: keeps the core of the build (Giac and Pyodide
- * included) and the add-ons the student installed, so the calculator works
- * offline, and adds the cross-origin
+ * Axiom's service worker: keeps the core of the build (Giac included), the
+ * add-ons the student installed and, once it's turned on, Python (Pyodide, kept
+ * as the "python" add-on), so the calculator works offline, and adds the cross-origin
  * isolation headers Python's shared memory needs on hosts that can't send
  * them (GitHub Pages). Only same-origin GETs are touched: the assistant's
  * calls to the student's AI provider go straight to the network.
  *
  * First visit: it takes over at once (as coi-serviceworker did) and the page
  * asks it to fill the cache in the background ("precache" message), so
- * nothing waits on 32 MB. An update: the new version fills its own cache
+ * nothing waits on 19 MB. An update: the new version fills its own cache
  * while installing, then waits until the page says "skip-waiting".
  *
  * Add-ons (features/cas/addons/): precache.json lists each one's own files
@@ -56,12 +56,26 @@ async function precache(ids, progress, only) {
   const missing = [];
   for (const f of wanted) if (!(await cache.match(new URL(f, scope()).href, ANY))) missing.push(f);
   let added = 0;
+  // An add-on's fill counts bytes against its size, so one big file (Pyodide's wasm) doesn't stall the bar.
+  const size = only ? addons[only]?.size : 0;
+  let bytes = 0;
   for (const f of missing) {
     const url = new URL(f, scope()).href;
-    const res = await fetch(url, { cache: "reload" });
+    let res = await fetch(url, { cache: "reload" });
     if (!res.ok) throw new Error(`${f}: ${res.status}`);
+    if (progress && size && res.body) {
+      const count = new TransformStream({
+        transform(chunk, out) {
+          bytes += chunk.byteLength;
+          progress(Math.min(bytes, size), size);
+          out.enqueue(chunk);
+        },
+      });
+      res = new Response(res.body.pipeThrough(count), res);
+    }
     await cache.put(url, res);
-    progress?.(++added, missing.length);
+    added++;
+    if (!size) progress?.(added, missing.length);
   }
   return added;
 }

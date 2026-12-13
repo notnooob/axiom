@@ -174,7 +174,7 @@ export async function copyVar(input: Extract<Ast, { k: "call" }>, giac: Giac, se
     return { ok: false, input, error: "Error: Not available here yet" };
   const store = await loadStats(giac);
   if (!store?.regEqn) return { ok: false, input, error: "Error: Undefined variable" };
-  const def = await evaluate(`Define ${to.name}(x)=${store.regEqn}`, giac, { settings });
+  const def = await evaluate(`Define ${to.name}(x)=${store.regEqn}`, giac, { settings, nested: true });
   if (!def.ok) return { ...def, input };
   const n = /^f(\d+)$/.exec(to.name);
   const output = sym("Done");

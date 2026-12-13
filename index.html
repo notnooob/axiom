@@ -36,7 +36,7 @@
     <div id="root"><div id="boot" role="status" aria-label="Loading Axiom"><img src="icon.svg" alt="" /><span class="name">Axiom</span><span class="track"></span></div></div>
     <script type="module">
       // ?simcalc puts a simulated calculator on the cable, for looking at the handheld's
-      // screens without one (scripts/shots-handheld.mjs). Development builds only.
+      // screens without one (scripts/make-addon-shots.mjs). Development builds only.
       if (import.meta.env.DEV && location.search.includes("simcalc")) {
         import("/features/cas/link/sim.ts")
           .catch((e) => console.error("simcalc", e))

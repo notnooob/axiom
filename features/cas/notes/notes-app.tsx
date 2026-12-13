@@ -6,16 +6,20 @@
  * with Enter (Ctrl+Enter for a decimal), with the problem's variables, and
  * what it defines (a:=5) is defined for the problem.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import { SliderMenu } from "../graphs/graphs-app";
 import { SliderView } from "../graphs/sliders";
-import type { Key } from "../keys";
-import { templateNode } from "../math/editor";
+import { keyFromEvent, type Key } from "../keys";
+import type { Cursor } from "../math/cursor";
+import { editorKey, insertRow, insertTemplate, insertText, keyOnSelection, moveLeft, moveVertical, selectBetween, selection, selectionText, type EditState } from "../math/editor";
 import { MATH_FAMILIES } from "../math/font";
+import { MathView } from "../math/render";
 import { rowToLinear } from "../math/tree";
+import type { TemplateId } from "../menus/types";
 import type { NotesMath, NotesPage, NotesRun, Slider, UnsupportedPage } from "../state/document";
 import { BUTTONS, FormatPanel, formatPanelKey, openFormatPanel, type FormatButton, type FormatChoice, type FormatPanelState } from "./format-panel";
+import { shownInput, shownOutput, templateOf, typedRow } from "./math-row";
 import { chemBoxHtml, chemHtml, commentHtml, mathBoxHtml, notesHtml, readNotes, sliderHtml } from "./model";
 
 export type NotesApi = {
@@ -25,6 +29,8 @@ export type NotesApi = {
   action(id: string): void;
   /** Text into the current maths box, or a new one: the Calculations menu, a wizard's command. */
   insertMath(text: string): void;
+  /** A template from the palette into the current maths box, or a new one, the caret in its first slot. */
+  template(id: TemplateId): void;
   /** Insert ▸ Slider: the slider's place at the caret (after the box the caret is in), or `old`'s place renamed. */
   placeSlider(name: string, old?: string): void;
   /** A deleted slider's place taken out of the text. */
@@ -32,15 +38,21 @@ export type NotesApi = {
   /** Format text…'s panel is open: Esc closes it rather than leaving the page. */
   panelOpen(): boolean;
   /** Where the caret is, for the ctrl menu: in a maths box (and what it holds), and whether text is selected. */
-  context(): { inBox: boolean; selection: boolean; warning: boolean; inactive: boolean };
+  context(): { inBox: boolean; selection: boolean; warning: boolean; inactive: boolean; error: boolean; selected: string; math: string };
+  /** ctrl menu ▸ Math Actions: the command in place of the box's input (or of the selected part of it), not yet evaluated, as the handheld writes it. */
+  replaceMath(command: string): void;
   /** The assistant's pointing: the caret into maths box `box` (from 1), or `text` selected; an error, or null. */
   select(where: { box?: number; text?: string }): string | null;
   /** The current maths box's attributes, for the Math Box Attributes dialog (null outside a box). */
   attrs(): NotesMath | null;
   setAttrs(a: { hideIn: boolean; hideOut: boolean }): void;
+  /** Edit ▸ Cut or Copy (and the ctrl menu's): the selected text to the clipboard, taken out of the page for a cut. */
+  clip(op: "cut" | "copy"): void;
 };
 
 type Evaluate = (text: string, approx: boolean) => Promise<{ ok: boolean; text: string; warn?: string }>;
+
+const ZW = /\u200b/g;
 
 export function NotesApp({
   page,
@@ -72,16 +84,49 @@ export function NotesApp({
   const [choice, setChoice] = useState<FormatChoice>({ font: "TI-Nspire Sans", size: "11", on: Object.fromEntries(BUTTONS.map((b) => [b, false])) as FormatChoice["on"] });
   /** The places in the text the sliders are drawn into, found again whenever the text's elements change. */
   const [holes, setHoles] = useState<HTMLElement[]>([]);
+  /** The maths boxes, each drawn in 2D into its own places; `drawn` counts changes to their text, to draw them again. */
+  const [boxes, setBoxes] = useState<HTMLElement[]>([]);
+  const [, setDrawn] = useState(0);
+  const redraw = () => setDrawn((n) => n + 1);
+  /** The maths box the caret is in, edited in 2D, and its row and cursor while it is (the Calculator's entry line editor). */
+  const [active, setActive] = useState<HTMLElement | null>(null);
+  const activeRef = useRef<HTMLElement | null>(null);
+  const edits = useRef(new Map<HTMLElement, EditState>());
+  const goTo = (box: HTMLElement | null) => {
+    if (activeRef.current && activeRef.current !== box) edits.current.delete(activeRef.current);
+    activeRef.current = box;
+    setActive(box);
+  };
+  /** A key for each box's drawing that stays with the box as others come and go. */
+  const ids = useRef(new WeakMap<HTMLElement, number>());
+  const lastId = useRef(0);
+  const keyOf = (b: HTMLElement) => {
+    let k = ids.current.get(b);
+    if (k === undefined) ids.current.set(b, (k = ++lastId.current));
+    return k;
+  };
+  const scan = useRef(() => {});
+  scan.current = () => {
+    const root = el.current;
+    if (!root) return;
+    const same = (was: HTMLElement[], found: HTMLElement[]) => (was.length === found.length && was.every((h, i) => h === found[i]) ? was : found);
+    const sliders = Array.from(root.querySelectorAll<HTMLElement>("[data-slider]"));
+    const maths = Array.from(root.querySelectorAll<HTMLElement>("[data-math]"));
+    setHoles((was) => same(was, sliders));
+    setBoxes((was) => same(was, maths));
+  };
   useEffect(() => {
     const root = el.current;
     if (!root) return;
-    const scan = () => {
-      const found = Array.from(root.querySelectorAll<HTMLElement>("[data-slider]"));
-      setHoles((was) => (was.length === found.length && was.every((h, i) => h === found[i]) ? was : found));
-    };
-    scan();
-    const mo = new MutationObserver(scan);
-    mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-slider"] });
+    scan.current();
+    const mo = new MutationObserver((records) => {
+      // What the page itself draws into a box doesn't count; a box's text, results and settings do.
+      const mine = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closest("[data-view],[data-view-out]");
+      if (records.every((r) => mine(r.target))) return;
+      scan.current();
+      redraw();
+    });
+    mo.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-slider", "data-error", "data-hide-in", "data-hide-out"] });
     return () => mo.disconnect();
   }, []);
   useEffect(() => {
@@ -102,7 +147,16 @@ export function NotesApp({
     el.current.innerHTML = notesHtml(page.paras);
     emitted.current = page.paras;
     range.current = null;
+    edits.current.clear();
+    goTo(null);
+    // The boxes are drawn before the page is painted, so new text never shows without its maths.
+    scan.current();
   }, [page.paras, page.id]);
+
+  // The box being edited has the handheld's dotted frame.
+  useLayoutEffect(() => {
+    for (const b of boxes) b.toggleAttribute("data-editing", b === active);
+  }, [boxes, active]);
 
   // Hide Answer (Q&A): each paragraph that starts with a bold "Answer:" is an answer, hidden after its label while the page asks.
   useLayoutEffect(() => {
@@ -119,7 +173,12 @@ export function NotesApp({
     document.execCommand("defaultParagraphSeparator", false, "div");
     const keep = () => {
       const sel = document.getSelection();
-      if (sel?.rangeCount && el.current?.contains(sel.anchorNode)) range.current = sel.getRangeAt(0).cloneRange();
+      if (sel?.rangeCount && el.current?.contains(sel.anchorNode)) {
+        range.current = sel.getRangeAt(0).cloneRange();
+        // The caret into a maths box starts editing it; out of one, the box is drawn as it shows and starts afresh next time.
+        const n = sel.anchorNode;
+        goTo((n instanceof HTMLElement ? n : n?.parentElement)?.closest<HTMLElement>("[data-math]") ?? null);
+      }
     };
     document.addEventListener("selectionchange", keep);
     return () => document.removeEventListener("selectionchange", keep);
@@ -235,6 +294,146 @@ export function NotesApp({
     sel.addRange(r);
   };
 
+  /** The selected text as plain text: a maths box as its input, as typed (the page's drawing of it left out). */
+  const selectedText = () => {
+    const sel = document.getSelection();
+    if (!sel?.rangeCount || !el.current?.contains(sel.anchorNode)) return "";
+    const holder = document.createElement("div");
+    holder.appendChild(sel.getRangeAt(0).cloneContents());
+    for (const b of Array.from(holder.querySelectorAll("[data-math]"))) b.replaceWith(b.querySelector("[data-in]")?.textContent ?? "");
+    const paras = Array.from(holder.querySelectorAll("[data-p]"));
+    return (paras.length ? paras.map((p) => p.textContent ?? "").join("\n") : (holder.textContent ?? "")).replace(ZW, "");
+  };
+
+  /** A box's input text, where the caret sits (unseen) while the box is edited. */
+  const inputOf = (box: HTMLElement) => box.querySelector<HTMLElement>(":scope > [data-in]");
+  const evaluated = (box: HTMLElement) => {
+    const out = box.querySelector<HTMLElement>(":scope > [data-out]");
+    return Boolean(out?.textContent?.replace(ZW, "")) && out?.dataset.error === undefined;
+  };
+
+  /** A box's row and cursor: as it's being edited, or as it shows, with the cursor at its end. */
+  const editOf = (box: HTMLElement): EditState => {
+    const kept = edits.current.get(box);
+    if (kept) return kept;
+    const row = shownInput((inputOf(box)?.textContent ?? "").replace(ZW, ""), evaluated(box));
+    return { row, cursor: { path: [], index: row.length } };
+  };
+
+  /** The caret into the box's input text, so typing, the keypad and the menus act on the box. */
+  const caretIn = (box: HTMLElement) => {
+    const input = inputOf(box);
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.selectNodeContents(input);
+    r.collapse(false);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    range.current = r.cloneRange();
+  };
+
+  /** A box edited: its text written back (what's saved and evaluated) when it changed, and drawn again. */
+  const setEdit = (box: HTMLElement, s: EditState) => {
+    const was = rowToLinear(editOf(box).row);
+    const now = rowToLinear(s.row);
+    edits.current.set(box, s);
+    const input = inputOf(box);
+    if (input && now !== was) input.textContent = now;
+    caretIn(box);
+    goTo(box);
+    if (now !== was) emit();
+    redraw();
+  };
+
+  /** Into a box, as the handheld goes in: at its start or end (the arrows), or where it was clicked. */
+  const enterBox = (box: HTMLElement, where: "start" | "end" | Cursor) => {
+    edits.current.delete(box);
+    const s = editOf(box);
+    setEdit(box, { row: s.row, cursor: where === "start" ? { path: [], index: 0 } : where === "end" ? { path: [], index: s.row.length } : where });
+  };
+
+  /** Out of a box into the text either side of it. */
+  const leaveBox = (box: HTMLElement, side: "before" | "after") => {
+    edits.current.delete(box);
+    if (side === "after") return after(box);
+    el.current?.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.setStartBefore(box);
+    r.collapse(true);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+  };
+
+  /** The maths box right beside the caret in the text, the way an arrow goes, if there's one. */
+  const boxBeside = (dir: "forward" | "backward"): HTMLElement | null => {
+    const sel = document.getSelection();
+    if (!sel?.rangeCount || !sel.isCollapsed || !sel.anchorNode || !el.current?.contains(sel.anchorNode)) return null;
+    const n = sel.anchorNode;
+    const o = sel.anchorOffset;
+    let c: Node | null | undefined;
+    if (n.nodeType === Node.TEXT_NODE) {
+      const t = n.textContent ?? "";
+      if ((dir === "forward" ? t.slice(o) : t.slice(0, o)).replace(ZW, "")) return null;
+      c = dir === "forward" ? n.nextSibling : n.previousSibling;
+    } else c = dir === "forward" ? n.childNodes[o] : n.childNodes[o - 1];
+    return c instanceof HTMLElement && c.dataset.math !== undefined ? c : null;
+  };
+
+  /**
+   * A key in the box being edited, worked by the Calculator's entry line
+   * editor: templates, slots and brackets as on the handheld. The arrows step
+   * out at either end, and del in an empty box takes it away. False when it
+   * isn't an editing key (enter, esc, the menus …).
+   */
+  const boxKey = (box: HTMLElement, k: Key): boolean => {
+    const s = editOf(box);
+    const top = !s.cursor.path.length && s.anchor === undefined;
+    switch (k.k) {
+      case "left":
+        if (top && s.cursor.index === 0) {
+          leaveBox(box, "before");
+          return true;
+        }
+        break;
+      case "right":
+        if (top && s.cursor.index === s.row.length) {
+          leaveBox(box, "after");
+          return true;
+        }
+        break;
+      case "up":
+      case "down": {
+        const next = moveVertical(s, k.k);
+        if (next) setEdit(box, next);
+        else {
+          leaveBox(box, k.k === "up" ? "before" : "after");
+          document.getSelection()?.modify("move", k.k === "up" ? "backward" : "forward", "line");
+        }
+        return true;
+      }
+      case "selectUp":
+      case "selectDown":
+        return true;
+      case "backspace":
+        if (!s.row.length) {
+          leaveBox(box, "before");
+          removeBox(box);
+          emit();
+          return true;
+        }
+        break;
+      default:
+        break;
+    }
+    const next = editorKey(s, k);
+    if (!next) return false;
+    setEdit(box, next);
+    return true;
+  };
+
   /**
    * Insert HTML at the caret; a box marked data-new gets the caret inside it.
    * Through the Range API: Chrome's insertHTML puts a non-editable box after the paragraph, not in it.
@@ -330,11 +529,24 @@ export function NotesApp({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sliderKey]);
 
+  /**
+   * Out of a box once it's worked out: just after it, or, when nothing follows it on its line,
+   * into a new maths box on a new line, as the handheld goes on (checked on a real CX II CAS).
+   */
+  const stepOut = (box: HTMLElement) => {
+    after(box);
+    for (let n = box.nextSibling; n; n = n.nextSibling) if (n.nodeName !== "BR" && (n.textContent ?? "").replace(ZW, "")) return;
+    document.execCommand("insertParagraph");
+    const sel = document.getSelection();
+    if (sel?.rangeCount) range.current = sel.getRangeAt(0).cloneRange();
+    insertHtml(mathBoxHtml({ math: "" }, true));
+  };
+
   const evaluateHere = (approx: boolean) => {
     restore();
     const box = boxAtCaret();
     if (box) {
-      void work(box, approx).then(() => after(box));
+      void work(box, approx).then(() => stepOut(box));
       return true;
     }
     return false;
@@ -346,23 +558,62 @@ export function NotesApp({
     emit();
   };
 
-  const move = (dir: "backward" | "forward", by: "character" | "line" | "lineboundary") => {
+  const move = (dir: "backward" | "forward", by: "character" | "line" | "lineboundary", how: "move" | "extend" = "move") => {
     restore();
-    document.getSelection()?.modify("move", dir, by);
+    document.getSelection()?.modify(how, dir, by);
+  };
+
+  /** The current maths box, or a new one at the caret. */
+  const mathHere = () => {
+    restore();
+    if (!boxAtCaret()) insertHtml(mathBoxHtml({ math: "" }, true));
+    return boxAtCaret();
   };
 
   /** Into the current maths box (or a new one), with the caret in the first empty slot: d(▮,x). */
   const insertMath = (text: string) => {
-    restore();
-    if (boxAtCaret()) exec("insertText", text);
-    else insertHtml(mathBoxHtml({ math: text }, true));
+    const id = templateOf(text);
+    if (id) return template(id);
+    const box = mathHere();
+    if (!box) return;
+    let s = insertText(editOf(box), text);
     const slot = /\((?=[,)])/.exec(text);
-    if (slot) for (let i = text.length - slot.index - 1; i > 0; i--) document.getSelection()?.modify("move", "backward", "character");
+    if (slot) for (let i = [...text].length - [...text.slice(0, slot.index)].length - 1; i > 0; i--) s = moveLeft(s);
+    setEdit(box, s);
+  };
+
+  /** A template into the current maths box (or a new one), the caret in its first slot. */
+  const template = (id: TemplateId) => {
+    const box = mathHere();
+    if (box) setEdit(box, insertTemplate(editOf(box), id));
   };
 
   apiRef.current = {
+    clip(op) {
+      restore();
+      // Part of a box selected (shift+arrows in it): that part, as text.
+      const box = boxAtCaret();
+      const s = box ? edits.current.get(box) : undefined;
+      if (box && s && selection(s)) {
+        void navigator.clipboard?.writeText(selectionText(s)).catch(() => undefined);
+        if (op === "cut") setEdit(box, keyOnSelection(s, { k: "backspace" }).edit);
+        return;
+      }
+      const text = selectedText();
+      if (!text) return;
+      void navigator.clipboard?.writeText(text).catch(() => undefined);
+      if (op === "cut") exec("delete");
+    },
     key(k) {
       if (panel) return panelKey(k);
+      // In a maths box, the 2D editor takes the editing keys; beside one, an arrow goes in.
+      if (k.k !== "enter" && k.k !== "approx") {
+        restore();
+        const box = boxAtCaret();
+        if (box && boxKey(box, k)) return;
+        const beside = !box && (k.k === "left" || k.k === "right") ? boxBeside(k.k === "right" ? "forward" : "backward") : null;
+        if (beside) return enterBox(beside, k.k === "right" ? "start" : "end");
+      }
       switch (k.k) {
         case "char":
           return exec("insertText", k.c);
@@ -370,7 +621,7 @@ export function NotesApp({
         case "paste":
           return exec("insertText", k.text);
         case "template":
-          return insertMath(rowToLinear([templateNode(k.id)]));
+          return template(k.id);
         case "enter":
           if (!evaluateHere(false)) exec("insertParagraph");
           return;
@@ -385,6 +636,11 @@ export function NotesApp({
           return move("backward", "character");
         case "right":
           return move("forward", "character");
+        // shift+arrows select, as on the handheld (ctrl menu's Cut, Copy and Convert to Math Box act on it).
+        case "selectLeft":
+          return move("backward", "character", "extend");
+        case "selectRight":
+          return move("forward", "character", "extend");
         case "up":
           return move("backward", "line");
         case "down":
@@ -418,6 +674,9 @@ export function NotesApp({
         }
         case "math":
           return insertHtml(mathBoxHtml({ math: "" }, true));
+        case "convert":
+          // ctrl menu ▸ Convert to Math Box: the selected text becomes a maths box's input, as on the handheld.
+          return insertHtml(mathBoxHtml({ math: (range.current?.toString() ?? "").replace(/​/g, "").trim() }, true));
         case "chem":
           return insertHtml(chemBoxHtml("", true));
         case "comment":
@@ -447,6 +706,7 @@ export function NotesApp({
             if (!input || !out || out.dataset.error !== undefined || !out.textContent) return;
             input.textContent = out.textContent;
             out.textContent = "";
+            edits.current.delete(box);
             emit();
             after(box);
           });
@@ -501,6 +761,7 @@ export function NotesApp({
       }
     },
     insertMath,
+    template,
     placeSlider(name, old) {
       const root = el.current;
       if (!root) return;
@@ -532,7 +793,8 @@ export function NotesApp({
         // The text may run across formatting (bold, colour), so it's found in the page's text as a whole.
         const nodes: Text[] = [];
         const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        while (walk.nextNode()) nodes.push(walk.currentNode as Text);
+        // Not the maths the page draws in a box (its text is the box's own).
+        while (walk.nextNode()) if (!walk.currentNode.parentElement?.closest("[data-view],[data-view-out]")) nodes.push(walk.currentNode as Text);
         const all = nodes.map((n) => n.data).join("");
         const at = all.indexOf(text);
         if (at < 0) return `"${text}" isn't on the page.`;
@@ -559,7 +821,17 @@ export function NotesApp({
       const n = r?.startContainer;
       const at = n instanceof HTMLElement ? n : n?.parentElement;
       const box = at?.closest<HTMLElement>("[data-math]") ?? null;
-      return { inBox: Boolean(box), selection: Boolean(r && !r.collapsed), warning: Boolean(box?.dataset.warn), inactive: box?.dataset.inactive !== undefined };
+      const error = box?.querySelector<HTMLElement>("[data-out]")?.dataset.error !== undefined;
+      const selected = r && !r.collapsed ? r.toString().replace(/​/g, "") : "";
+      return { inBox: Boolean(box), selection: Boolean(r && !r.collapsed), warning: Boolean(box?.dataset.warn), inactive: box?.dataset.inactive !== undefined, error: Boolean(box) && error, selected, math: box ? rowToLinear(editOf(box).row) : "" };
+    },
+    replaceMath(command) {
+      restore();
+      const box = boxAtCaret();
+      if (!box) return;
+      const s = editOf(box);
+      const row = shownInput(command, false);
+      setEdit(box, selection(s) ? insertRow(keyOnSelection(s, { k: "backspace" }).edit, row) : { row, cursor: { path: [], index: row.length } });
     },
     removeSlider(name) {
       const hole = el.current?.querySelector<HTMLElement>(`[data-slider="${CSS.escape(name)}"]`);
@@ -576,6 +848,7 @@ export function NotesApp({
         math: box.querySelector("[data-in]")?.textContent ?? "",
         hideIn: box.dataset.hideIn !== undefined,
         hideOut: box.dataset.hideOut !== undefined,
+        inactive: box.dataset.inactive !== undefined,
       };
     },
     setAttrs({ hideIn, hideOut }) {
@@ -624,7 +897,16 @@ export function NotesApp({
         aria-label="Notes"
         spellCheck={false}
         className="nb-editor min-h-full px-[3cqw] py-[2cqw] font-casui text-[calc(4cqw*var(--axiom-text,1))] leading-normal break-words whitespace-pre-wrap text-casInk outline-hidden"
-        onInput={emit}
+        onInput={() => {
+          // Typed into a box some other way (a phone's keyboard, an input method): the box holds its text as it is now.
+          const box = boxAtCaret();
+          if (box) {
+            const row = typedRow((inputOf(box)?.textContent ?? "").replace(ZW, ""));
+            edits.current.set(box, { row, cursor: { path: [], index: row.length } });
+            redraw();
+          }
+          emit();
+        }}
         onKeyDown={(e) => {
           // While Format Text is open, its controls take the arrows, Tab, Enter and Esc.
           if (panel) {
@@ -637,13 +919,41 @@ export function NotesApp({
               return;
             }
           }
+          const inMath = e.key !== "Enter" ? boxAtCaret() : null;
+          if (inMath) {
+            // The box takes the editing keys; the shell keeps its own (the menus, Esc, the pages).
+            const k = keyFromEvent(e);
+            const ctrl = e.ctrlKey || e.metaKey;
+            if (k && !e.altKey && (!ctrl || k.k === "template" || k.k === "selectAll") && boxKey(inMath, k)) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+            return;
+          }
+          // A template key in the text (Ctrl+/, Ctrl+R) starts a maths box with it, as the keypad's does.
+          const tk = (e.ctrlKey || e.metaKey) && !e.altKey ? keyFromEvent(e) : null;
+          if (tk?.k === "template" && !boxAtCaret("any")) {
+            e.preventDefault();
+            e.stopPropagation();
+            template(tk.id);
+            return;
+          }
+          if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+            const beside = boxBeside(e.key === "ArrowRight" ? "forward" : "backward");
+            if (beside) {
+              e.preventDefault();
+              e.stopPropagation();
+              enterBox(beside, e.key === "ArrowRight" ? "start" : "end");
+              return;
+            }
+          }
           if (e.key !== "Enter") return;
           const box = boxAtCaret("any");
           if (!box) return;
           // Enter in a box works it out (Ctrl+Enter for a decimal) and steps out of it; it never splits the box.
           e.preventDefault();
           e.stopPropagation();
-          if (box.dataset.math !== undefined) void work(box, e.ctrlKey || e.metaKey).then(() => after(box));
+          if (box.dataset.math !== undefined) void work(box, e.ctrlKey || e.metaKey).then(() => stepOut(box));
           else after(box);
         }}
         onBlur={(e) => {
@@ -652,13 +962,66 @@ export function NotesApp({
           const input = chem?.querySelector("[data-in]");
           if (input) input.innerHTML = chemHtml((input.textContent ?? "").replace(/​/g, ""));
         }}
+        onCopy={(e) => {
+          // Copied text has each maths box as its input, as typed.
+          const text = selectedText();
+          if (!text) return;
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", text);
+        }}
+        onCut={(e) => {
+          const text = selectedText();
+          if (!text) return;
+          e.preventDefault();
+          e.clipboardData.setData("text/plain", text);
+          exec("delete");
+        }}
         onPaste={(e) => {
-          // Pasted text arrives as text, not someone else's formatting.
+          // Pasted text arrives as text, not someone else's formatting; into a box, as typed maths.
           e.preventDefault();
           e.stopPropagation();
-          document.execCommand("insertText", false, e.clipboardData.getData("text"));
+          const text = e.clipboardData.getData("text");
+          const box = boxAtCaret();
+          if (box) setEdit(box, insertText(editOf(box), text.replace(/\s*\n\s*/g, " ")));
+          else document.execCommand("insertText", false, text);
         }}
       />
+      {/*
+        Each maths box drawn in 2D, as the handheld draws it: its input as typed (laid out again once it's
+        evaluated, in blue) and its result after a small ▸ (in green); the box the caret is in with the
+        entry line's caret, and a click puts the caret where it lands.
+      */}
+      {boxes.map((box) => {
+        const view = box.querySelector<HTMLElement>(":scope > [data-view]");
+        const viewOut = box.querySelector<HTMLElement>(":scope > [data-view-out]");
+        if (!view || !viewOut) return null;
+        const outEl = box.querySelector<HTMLElement>(":scope > [data-out]");
+        const out = (outEl?.textContent ?? "").replace(ZW, "");
+        const error = outEl?.dataset.error !== undefined;
+        const done = Boolean(out) && !error;
+        const editing = box === active ? editOf(box) : undefined;
+        const row = editing?.row ?? shownInput((inputOf(box)?.textContent ?? "").replace(ZW, ""), done);
+        return (
+          <Fragment key={keyOf(box)}>
+            {createPortal(
+              <>
+                <MathView
+                  row={row}
+                  cursor={editing?.cursor}
+                  selection={editing ? selection(editing) : null}
+                  speak
+                  className={done ? "text-[#0000fe]" : undefined}
+                  onPick={(c) => enterBox(box, c)}
+                  onSelect={(a, b) => setEdit(box, selectBetween({ row, cursor: a }, a, b))}
+                />
+                {!row.length && <span aria-hidden className="inline-block h-[0.8em] w-[0.55em] self-center border border-dotted border-casDim" />}
+              </>,
+              view,
+            )}
+            {createPortal(out ? error ? <span className="text-[#c62828]">{out}</span> : <MathView row={shownOutput(out)} speak className="text-[#008000]" /> : null, viewOut)}
+          </Fragment>
+        );
+      })}
       {/* Insert ▸ Slider's sliders, each drawn where it was put in the text, as the handheld places them. */}
       {holes.map((hole) => {
         const i = page.sliders?.findIndex((sl) => sl.name === hole.dataset.slider) ?? -1;

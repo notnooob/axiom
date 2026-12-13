@@ -2,59 +2,62 @@
   <img src="./public/icon.svg" width="72" alt="">
   <h1>Axiom</h1>
   <p><strong>A free TI-Nspire™ CX II CAS-style calculator that runs entirely in your browser.</strong><br>
-  The same Home screen, menus, keys and answers, and it opens your <code>.tns</code> files.</p>
+  The same Home screen, menus, keys and answers, on a laptop or a phone, and it opens and saves your <code>.tns</code> files.</p>
   <p><a href="https://useaxiom.app"><strong>Open Axiom</strong></a> · <a href="CHANGELOG.md">What's new</a> · <a href="PRIVACY.md">Privacy</a> · <a href="LICENSE">GPL-3.0-or-later</a></p>
 </div>
 
-<img src="./assets/readme/calculator.png" width="100%" alt="Axiom in a browser window: the keypad on the left and the calculator screen on the right, page 1.1 of a document called Worked examples. Four entries with exact answers: solve x² − 5x + 6 = 0 gives x = 2 or x = 3; the derivative of x³·sin(x) gives x³·cos(x) + 3x²·sin(x); the limit of sin(x)/x as x → 0 gives 1; and factor x³ − 6x² + 11x − 6 gives (x − 3)(x − 2)(x − 1). The header holds Handheld, Add-ons, Profiles, Settings and an Engine ready light.">
+<img src="./assets/readme/calculator.png" width="100%" alt="Axiom in a browser window, with a phone in front of its corner. In the window, the keypad sits beside the calculator screen, on page 1.1 of a document called Worked examples: solve x² − 5x + 6 = 0 gives x = 2 or x = 3; the derivative of x³·sin(x) gives x³·cos(x) + 3x²·sin(x); the limit of sin(x)/x as x → 0 gives 1; and factor x³ − 6x² + 11x − 6 gives (x − 3)(x − 2)(x − 1). On the phone, the same document's Graphs page shows f1(x) = x² − 5x + 6 and f2(x) = 2·sin(x) + 1, with the compact keypad and QWERTY letters under the screen.">
 
 Axiom is a computer algebra system (CAS) for students who use a TI-Nspire CX II CAS in class. It puts the handheld's documents, pages, menus and keys in a browser tab: no account and no install, and once loaded it works offline. Its maths is done by [Giac](https://www-fourier.univ-grenoble-alpes.fr/~parisse/giac.html), compiled to WebAssembly. It grew from [VCE Hub's open-source CAS](https://github.com/vcehub/cas).
 
-**Status:** early and in active development (v0.3.0; see [What's new](CHANGELOG.md)). The Calculator, Graphs, Geometry, Lists, Data & Statistics, Notes and Python work today. Writing `.tns` files is experimental. Read [Limits](#limits) before you rely on it.
+**Status:** early and in active development (see [What's new](CHANGELOG.md)). The Calculator, Graphs, 3D Graphing, Geometry, Lists, Data & Statistics, Notes and Python work today. Read [Limits](#limits) before you rely on it.
 
 ## Why Axiom
 
-- **It works like the handheld your class uses.** Menus, key sequences and wording follow the CX II CAS, so "menu 3 1" means the same thing here. Every one of the Calculator's 346 menu items is built, and 237 of 237 commands typed as a student would type them give the handheld's answer ([benchmark](docs/cas-benchmark.md), regenerated on every deploy).
-- **Your files come with you.** `.tns` documents open here: Calculator history, Graphs, Geometry, Lists, Notes, Python, programs and variables. A TI-Nspire on a USB cable shows up in Chrome or Edge, so you can open a document from the handheld and save it back.
+- **It works like the handheld your class uses.** Menus, key sequences, dialogs and wording follow the CX II CAS, so "menu 3 1" means the same thing here. Every one of the Calculator's 346 menu items is built, and 282 of 282 commands typed as a student would type them give the handheld's answer ([benchmark](docs/cas-benchmark.md), regenerated on every deploy).
+- **Your files come with you, both ways.** `.tns` documents open here, and save back as the handheld's own: Calculator history, Graphs, Geometry, Lists, Data & Statistics, Notes, Python, programs, variables and Document Settings, each checked on a real CX II CAS. A TI-Nspire on a USB cable shows up in Chrome or Edge, so you can open a document from the handheld and save it back.
 - **Nothing to sign up for, nothing sent away.** There's no account, no analytics and no server holding your work. Documents stay in your browser. The only optional connections are the ones you turn on yourself ([how it works](#how-it-works)).
-- **It works offline and installs as an app.** After the first visit, the whole calculator, Python included, runs with no connection. Installed, it opens `.tns` and `.py` files from your computer.
+- **It works offline, installs as an app and fits a phone.** After the first visit, the whole calculator runs with no connection (Python too, once you turn it on). Installed, it opens `.tns` and `.py` files from your computer. On a phone, a compact keypad fits under the screen.
 
-**Use something else when:** you're sitting an exam (Axiom isn't an approved device, so use your handheld), you need Lua programs (they don't run), or a `.tns` file you write here *must* open in TI's software (export hasn't been checked against it).
+**Use something else when:** you're sitting an exam (Axiom isn't an approved device, so use your handheld), you need Lua programs (they don't run), or a `.tns` you save here must carry 3D graphs, sequences or differential equations (they can't be written yet).
 
 ## What's in it
 
 Everything the handheld does lives in the core:
 
-<img src="./assets/readme/apps.png" width="100%" alt="Six screens from one document. Graphs: f1(x) = x² − 5x + 6 and f2(x) = 2·sin(x) + 1. Geometry: triangle ABC with its perpendicular bisectors meeting at O, its circumcircle, angle A of 48.6° and area 21.3 cm². Lists & Spreadsheet: columns hours and score. Data & Statistics: a scatter plot of score against hours with the line y = 3.534x + 48.49 and r² = 0.9686. Notes: a ball's height h(t) = 20t − 5t² with maths boxes giving t = 0 or t = 4, the maximum at t = 2 and h(2) = 20. Python: Pascal's triangle printed in the Shell.">
+<img src="./assets/readme/apps.png" width="100%" alt="Nine screens from one document. Graphs: f1(x) = x² − 5x + 6 and f2(x) = 2·sin(x) + 1, with Graph Trace stopped at the parabola's minimum, (2.5, −0.25). 3D Graphing: the saddle z1(x,y) = (x² − y²)/4 in its box. Geometry: triangle ABC with its perpendicular bisectors meeting at O, its circumcircle, angle A of 47.45° and area 64 cm². Lists & Spreadsheet: columns hours and score. Data & Statistics: a scatter plot of score against hours with a regression line. Notes: a ball's height h(t) = 20t − 5t², with maths boxes in 2D giving t = 0 or t = 4 and an average speed of 10 m/s. Python: Pascal's triangle printed in the Shell. Calculator: 60 mph converted to 96.5606 kph, 100 °C to 212 °F, 70 kg times 9.8 m/s² as 686 N, and 4 ft times 3 ft as 1.11484 m². Calculator: the ctrl menu's Math Actions on x² − 6x + 5, offering Try to Factor, Complete the Square, Find Roots of Polynomial and Find Zeros.">
 
 | App | What it does |
 |---|---|
-| **Calculator** | Exact and decimal answers, `solve`, calculus, matrices, probability, statistics, finance and `Define`. All 346 Calculator menu items are built. |
-| **Graphs** | Functions, relations, inequalities, parametric curves and differential equations. Sliders, trace, Analyze Graph, scatter plots of lists, and curves you can drag into shape. |
+| **Calculator** | Exact and decimal answers, `solve`, calculus, matrices, probability, statistics, finance, units of measure and `Define`. Math Actions (ctrl+menu) factors, solves or completes the square for you. All 346 Calculator menu items are built, and every Document Setting works. |
+| **Graphs** | Functions, relations, inequalities, parametric curves and differential equations. Sliders, Graph Trace that stops at zeros and extrema, Analyze Graph, the function table, scatter plots of lists, and curves you can drag into shape. |
+| **3D Graphing** | Surfaces z(x,y) and parametric surfaces, with rotation, views, z Trace and sliders. |
 | **Geometry** | Points, lines, circles and polygons, built from one another, plus constructions and transformations. Measurements follow when you drag a point, and can be stored as variables. |
-| **Lists & Spreadsheet** | Named columns become lists for the whole problem. Cell and column formulas, and fill down. |
-| **Data & Statistics** | Dot, box, histogram, normal probability, scatter and XY-line plots, with regressions, r², a movable line and a picture behind the plot. |
-| **Notes** | Text with maths boxes that work out and define variables. |
-| **Python** | An editor and Shell on [Pyodide](https://pyodide.org), with `ti_system`, `ti_draw`, `ti_plotlib` and `ti_image`. |
+| **Lists & Spreadsheet** | Named columns become lists for the whole problem. Cell and column formulas, fill down, cells stored as variables, Data Capture and colours. |
+| **Data & Statistics** | Dot, box, histogram (split by category too), normal probability, scatter and XY-line plots, with regressions, r², a movable line and a picture behind the plot. |
+| **Notes** | Text with maths boxes, drawn in 2D, that work out and define variables. |
+| **Python** | An editor and Shell on [Pyodide](https://pyodide.org), with `ti_system`, `ti_draw`, `ti_plotlib` and `ti_image`. It downloads once you turn it on. |
 | **Program Editor** | TI-Basic functions and programs, stored with `Define`. |
 | **Home and files** | Scratchpad, My Documents with folders, Recent, drag-and-drop upload, and Back Up Everything as a zip. |
 | **Press-to-Test** | Home ▸ Settings ▸ Press-to-Test: separate storage, chosen commands switched off, add-ons off, and a lock on the screen. |
 
 The keys are the handheld's: <kbd>Ctrl</kbd>+<kbd>M</kbd> for the menu, <kbd>Ctrl</kbd>+<kbd>K</kbd> for the document menu, <kbd>Ctrl</kbd>+<kbd>I</kbd> to add a page and <kbd>Esc</kbd> to step back. Settings ▸ Keyboard shortcuts lists the rest. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens a command palette that reaches every menu command, page, variable and setting. You can give a command your own alias or shortcut, or hide it.
 
-The **Share** panel under the screen puts the whole document in a link. The document sits after the `#`, the part of an address browsers never send to a server. You can share it by copying the link, through the share sheet or email, or as a QR code. The same panel saves the document as `.axiom` (lossless) or `.tns`.
+**Share** puts the whole document in a link. The document sits after the `#`, the part of an address browsers never send to a server. You can share it by copying the link, through the share sheet or email, or as a QR code. The same panel saves the document as `.axiom` (lossless) or `.tns`, for the handheld and TI's software.
 
 ### Make it yours
 
-<img src="./assets/readme/themes.png" width="100%" alt="The same Worked examples page in four of Axiom's nine themes: Paper (a cream page with a warm keypad), Graphite (a dark blue-grey device), Dock (the keypad and screen on a dark page with the controls in a dock under the screen) and Split (keypad and screen as two panels).">
+<img src="./assets/readme/themes.png" width="100%" alt="The same Worked examples page in four of Axiom's nine themes: Paper (a white calculator on a cream page, with words for its controls), Island (a dark device under one small island at the top that opens into every control), Deck (the keypad under the screen, where an add-on opens in the keypad's place) and Graphite (an activity bar down the left, beside a dark blue-grey device).">
 
-The gear opens Settings, where you can pick one of nine themes (each lays out the keypad, screen and controls differently) and one of four maths typefaces: Libertinus, STIX Two, Source Serif or Literata. **Profiles** in the header save your Document Settings together with a look, so swapping between, say, Methods and General Maths takes one click. Interaction sounds are made in the browser and can be turned off in Handheld Setup.
+The gear opens Settings, where you can pick one of nine themes and one of four maths typefaces: Libertinus, STIX Two, Source Serif or Literata. Each theme places the keypad, screen and controls its own way, and opens add-ons its own way too: Paper pulls them out like index tabs, Island gathers every control into one island, and Deck opens them in the keypad's place. **Profiles** save your Document Settings together with a look, so swapping between, say, Methods and General Maths takes one click. Interaction sounds are made in the browser and can be turned off in Handheld Setup.
+
+On a phone, the first visit asks which keypad you'd like: the compact one, which fits under the screen, or the handheld's own, with ABC or QWERTY letters. The ⌨ key brings up the phone's keyboard to type straight into the calculator.
 
 ## Add-ons
 
-<img src="./assets/readme/addons.png" width="100%" alt="The Add-ons store: shelves down the side (Discover, Installed, Liked, Packs, then the categories AI, Study, Teaching, Accessibility, Export & share and Hardware), a search box, a Featured banner for the Assistant, and the AI shelf.">
+<img src="./assets/readme/addons.png" width="100%" alt="The Add-ons store: shelves down the side (Discover, Installed, Liked, Packs, then the categories AI, Study, Teaching, Accessibility, Export & share and Hardware), a search box, and the Featured spotlight: the Assistant's banner, its key on graph paper beside a calculator entry it has ringed and its reply, then its name, tagline and Install button, with tabs for Assistant, Practice and Presenter.">
 
-Anything the handheld doesn't do is an add-on. **Add-ons** (the puzzle in the header) is a store, and an add-on downloads only when you install it. After that it works offline. Each add-on's page lists what it may do in plain words, and removing one can delete what it kept. Add-ons never change the handheld's menus, keys or answers, and Press-to-Test switches them off.
+Anything the handheld doesn't do is an add-on. **Browse add-ons** (the **+** after your add-on icons) opens a store, and an add-on downloads only when you install it. After that it works offline. Each add-on's page lists what it may do in plain words, and removing one can delete what it kept. Add-ons never change the handheld's menus, keys or answers, and Press-to-Test switches them off.
 
 | Add-on | What it does |
 |---|---|
@@ -74,7 +77,7 @@ Anything the handheld doesn't do is an add-on. **Add-ons** (the puzzle in the he
 
 ## The assistant
 
-<img src="./features/cas/addons/ai/screenshots/1.png" width="100%" alt="The Assistant panel beside the calculator. Asked to graph y = x² − 5x + 6 and find where it crosses the x-axis, it worked on the calculator in 9 steps: it started a document with Graphs and added a Calculator page. The graph shows the parabola with (2,0) and (3,0) marked, and the reply cites solve and factor from page 1.2 as evidence.">
+<img src="./features/cas/addons/ai/screenshots/1.webp" width="100%" alt="It works the calculator with you: the Assistant panel beside a Graphs page. Asked to sketch y = x³ − 6x² + 9x and find its turning points exactly, it worked on the calculator in 7 steps, starting a document with Graphs and adding a Calculator page. The graph marks the local maximum (1,4) and local minimum (3,0), and the reply cites the solve entry on page 1.2 that found x = 1 or x = 3.">
 
 The Assistant is an optional add-on that works the calculator the way you would. It makes the pages, types the entries, plots the graphs, and cites the calculator entries its answer came from. You choose how much it does with four modes:
 
@@ -91,11 +94,11 @@ Bring your own key for Anthropic, OpenAI, Google, OpenRouter or any OpenAI-compa
 
 <img src="./assets/readme/how-it-works.svg" width="100%" alt="Diagram. Inside your browser tab, the Axiom page talks to Giac (WebAssembly, in a worker), Python (Pyodide, in a worker), Packs (a QuickJS sandbox in a worker, only if switched on) and My Documents (IndexedDB plus the offline copy). Outside the tab: a static host that serves the files once; and, dashed because each is optional, an AI provider used by the Assistant with your key, GitHub for packs and What's new, and a TI-Nspire on a USB cable. Share links carry the document after the #, which no server sees.">
 
-Axiom is a static site. Each entry goes from the page (React and TypeScript) to Giac in a Web Worker, and Python goes to Pyodide in another. Documents live in IndexedDB, and a service worker keeps every file for offline use. `.tns` files are read and written in the page itself: the ZIP container, TI's encryption and its compressed XML, ported from [TnsTools](https://github.com/MaksimirKurtov/TnsTools). The handheld link speaks TI's USB protocol over WebUSB, ported from [libnspire](https://github.com/Vogtinator/libnspire). [PRIVACY.md](PRIVACY.md) lists every case in which anything leaves your device.
+Axiom is a static site. Each entry goes from the page (React and TypeScript) to Giac in a Web Worker, and Python goes to Pyodide in another. Documents live in IndexedDB, and a service worker keeps the calculator, your add-ons and (once it's on) Python for offline use. `.tns` files are read and written in the page itself: the ZIP container, TI's encryption and its compressed XML, ported from [TnsTools](https://github.com/MaksimirKurtov/TnsTools). The handheld link speaks TI's USB protocol over WebUSB, ported from [libnspire](https://github.com/Vogtinator/libnspire). [PRIVACY.md](PRIVACY.md) lists every case in which anything leaves your device.
 
 ## Limits
 
-- **Writing `.tns` is experimental.** Files read back here, but only TI's software or a handheld can confirm they open there. Graphs and Geometry pages made in Axiom aren't written to `.tns` yet.
+- **Some things can't be written to `.tns` yet:** sequences, differential equations, 3D graphs and custom plots on Graphs pages, and coordinates and sliders on Geometry pages. Saving names anything it leaves out.
 - Graphs and Geometry objects that the importer can't follow are left out of an imported page, and you're told how many.
 - Lua programs (most handheld games) don't run. They keep their page and data.
 - Ndless programs can be stored and downloaded, but never run (they're ARM code for the handheld).

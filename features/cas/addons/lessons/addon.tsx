@@ -14,6 +14,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, Reorder, useDragControls, useReducedMotion } from "motion/react";
+import { AddonIcon } from "../addon-icon";
 import {
   ArrowDown,
   ArrowUp,
@@ -49,7 +50,6 @@ import { AddonBar, AddonGlow } from "../kit/bar";
 import { capName, LINK, lessonLink, menuClosed, menuPicked, migrate, newStep, PAGE_NAMES, readLessonLink, record, startRec, tidy, writeCaption, type Lesson, type Rec, type Step, type Where } from "./lesson";
 import { startText, usePlayer, type Player } from "./player";
 
-const TINT = "from-sky-400 via-blue-500 to-blue-600";
 
 /** Where the next key will land, read just before the calculator takes it. */
 function whereNow(h: AgentHost): Where {
@@ -193,7 +193,7 @@ export default function Lessons({ surface, setSurface, host, watchKeys, watchMen
 
   return (
     <>
-      <AddonPanel open={surface === "panel"} title="Lessons" subtitle={subtitle} icon={Clapperboard} tint={TINT} onClose={() => setSurface("off")}>
+      <AddonPanel open={surface === "panel"} title="Lessons" subtitle={subtitle} addon="lessons" onClose={() => setSurface("off")}>
         <div className="grid grid-cols-1 gap-3 p-3">
           {view.kind === "list" && (
             <>
@@ -433,9 +433,7 @@ function LessonBar({ player }: { player: Player }) {
       {st && l && (
         <div className="flex flex-col gap-2.5 p-3">
           <div className="flex items-center gap-2.5">
-            <span aria-hidden className={cn("grid size-8 shrink-0 place-items-center rounded-[0.6rem] bg-linear-to-br text-white", TINT)}>
-              <Clapperboard size={16} strokeWidth={1.9} />
-            </span>
+            <AddonIcon id="lessons" size={32} />
             <div className="mr-auto min-w-0">
               {st.shared && fresh && <p className="text-[12px] font-medium text-sky-300">You've been sent a lesson</p>}
               <p className="truncate text-sm font-semibold tracking-[-0.01em]">{l.title}</p>

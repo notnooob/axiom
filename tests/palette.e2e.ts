@@ -155,7 +155,7 @@ describe("command palette", () => {
     await screen.getByRole("button", "New Calculator document").waitFor();
     // The engine compiling Giac blocks the main thread, which can leave the
     // palette's key listener to be attached after the Home screen has painted.
-    await screen.getByText("Engine ready").waitFor();
+    await screen.getByText("Engine ready").first().waitFor();
     const calculator = screen.getByRole("application", "CAS calculator");
 
     await calculator.press("Control+Shift+K");

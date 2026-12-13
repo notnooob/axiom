@@ -38,3 +38,36 @@ describe("parse and print", () => {
     expect(() => parse(s)).toThrow(msg);
   });
 });
+
+describe("quotes inside a string", () => {
+  // Two quotes in a string are one quote, as the handheld reads "a""b" and as Giac writes one back.
+  it("reads a doubled quote as one", () => {
+    expect(parse('"hello"""')).toEqual({ k: "str", v: 'hello"' });
+    expect(parse('"a""b"')).toEqual({ k: "str", v: 'a"b' });
+    expect(parse('""""')).toEqual({ k: "str", v: '"' });
+    expect(parse('""')).toEqual({ k: "str", v: "" });
+  });
+  it("writes a quote twice again", () => {
+    for (const s of ['"hello"""', '"a""b"', '""""', 'len("say ""hi""")']) expect(print(parse(s))).toBe(s);
+  });
+  it("still ends a string at a single quote", () => expect(print(parse('"a"+"b"'))).toBe('"a"+"b"'));
+});
+
+describe("& between strings", () => {
+  // Checked on a real CX II CAS: & binds tighter than × and negation, looser than ^, and before =.
+  const tree = (s: string) => JSON.stringify(parse(s));
+  it("joins tighter than × and negation, looser than ^", () => {
+    expect(tree('"a"&"b"*2')).toBe(tree('("a"&"b")*2'));
+    expect(tree('-"a"&"b"')).toBe(tree('-("a"&"b")'));
+    expect(tree('"a"&"b"^2')).toBe(tree('"a"&("b"^2)'));
+    expect(tree('"a"&"b"="ab"')).toBe(tree('("a"&"b")="ab"'));
+  });
+  it("prints with the handheld's brackets and reads back the same", () => {
+    expect(print(parse('-"a"&"b"'))).toBe('-("a"&"b")');
+    expect(print(parse('("a"&"b")*x'))).toBe('("a"&"b")*x');
+    expect(print(parse('"a"&("b"&"c")'))).toBe('"a"&"b"&"c"');
+    expect(print(parse('"x="&string(3)'))).toBe('"x="&string(3)');
+    for (const s of ['"a"&("b"+"c")', '"a"&"b"="ab"', '("a"&"b")^2']) expect(print(parse(print(parse(s))))).toBe(print(parse(s)));
+    expect(print(parse('"a"&("b"+"c")'))).toBe('"a"&("b"+"c")');
+  });
+});

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { COMMAND_WORDS, type Ast } from "./ast";
-import { precOf } from "./print";
+import { ampOperandBracketed, postPrec, precOf } from "./print";
 
 /**
  * The 2D expression tree: what the entry line edits and what history rows
@@ -57,7 +57,8 @@ export function astToRow(a: Ast): Row {
     case "sym":
       return chars(a.name);
     case "str":
-      return chars(`"${a.v}"`);
+      // A quote in the string shows twice, as the handheld shows it, so the row reads back the same.
+      return chars(`"${a.v.replace(/"/g, '""')}"`);
     case "list":
       return [group("{", joined(a.items.map(r)))];
     case "mat":
@@ -69,7 +70,7 @@ export function astToRow(a: Ast): Row {
     case "not":
       return [...chars("not "), ...wrapped(a.a, precOf(a.a) < 5)];
     case "post":
-      return [...wrapped(a.a, precOf(a.a) < 11), ...chars(a.op)];
+      return [...wrapped(a.a, precOf(a.a) < postPrec(a.op)), ...chars(a.op)];
     case "define":
       return [...chars("Define "), ...r(a.lhs), ...chars("="), ...r(a.rhs)];
     case "call":
@@ -85,6 +86,7 @@ export function astToRow(a: Ast): Row {
           precOf(a.a) <= 10 || a.a.k === "bin" || (a.a.k === "call" && (a.a.f === "√" || a.a.f === "root"));
         return [...wrapped(a.a, baseNeedsGroup), { t: "sup", exp: r(a.b) }];
       }
+      if (a.op === "&") return [...wrapped(a.a, ampOperandBracketed(a.a)), ...chars("&"), ...wrapped(a.b, ampOperandBracketed(a.b))];
       const prec = precOf(a);
       const rightTight = a.op === "-" || prec === 6;
       // In 2D a fraction groups itself, so a·(b/c) needs no brackets.

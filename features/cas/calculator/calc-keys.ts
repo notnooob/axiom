@@ -17,11 +17,11 @@ export type CalcEffect = { evaluate: "exact" | "approx" } | null;
  * on the last answer: the handheld writes ans in front of it. The operator
  * keys do it (5, Enter, then +1 reads ans+1 and gives 6; Enter on the empty
  * line after it repeats ans+1, stepping a recurrence), and so does a conversion
- * such as ▶Decimal from a menu or the catalog. The minus sign is left out: from a computer keyboard
- * a leading - is a negative number, and the keypad's subtraction and
- * negation keys both type it here.
+ * such as ▶Decimal from a menu or the catalog. Subtraction does too, from the
+ * keypad or a computer keyboard (x+1, Enter, then -x reads ans-x, as in the
+ * handheld's computer software); only the negation key (−) starts a negative number.
  */
-const NEEDS_LEFT = /^[+*/^×÷·▶►]/;
+const NEEDS_LEFT = /^[-+*/^×÷·▶►]/;
 const onAns = (s: E.EditState, typed: string) => (!s.row.length && NEEDS_LEFT.test(typed) ? E.insertText(s, "ans") : s);
 
 export function calcKey(
@@ -86,7 +86,7 @@ export function calcKey(
     case "selectRight":
       return edit((s) => E.extendSelection(s, "right"));
     case "char":
-      return edit((s) => E.typeChar(onAns(s, key.c), key.c));
+      return edit((s) => E.typeChar(key.neg ? s : onAns(s, key.c), key.c));
     case "text":
       return edit((s) => E.insertText(onAns(s, key.text), key.text));
     case "paste":
@@ -132,6 +132,9 @@ export function calcKey(
       return done({});
   }
 }
+
+/** A Math Action's command in the entry line, in place of what was there, the cursor at its end, as the handheld writes it. */
+export const mathActionEdit = (command: string): E.EditState => E.setRow(textRow(command));
 
 /** Entry text as a row for the entry line. */
 function textRow(text: string) {

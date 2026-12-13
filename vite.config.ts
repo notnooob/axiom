@@ -31,6 +31,27 @@ const precache = (): Plugin => {
   };
 };
 
+/**
+ * index.html imports the app from an inline script (for ?simcalc), so the browser only finds the
+ * app's code once that has run: a round trip lost on every first visit. Preload it from the HTML.
+ */
+const preloadApp = (): Plugin => ({
+  name: "axiom-preload-app",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler(_html, ctx) {
+      const app = Object.values(ctx.bundle ?? {}).find((c) => c.type === "chunk" && c.moduleIds.some((id) => id.replace(/\\/g, "/").endsWith("/src/main.tsx")));
+      if (app?.type !== "chunk") return;
+      return [
+        { tag: "link", attrs: { rel: "modulepreload", crossorigin: true, href: `./${app.fileName}` }, injectTo: "head" },
+        // A preload, not a stylesheet: the boot screen paints without waiting for it.
+        ...[...(app.viteMetadata?.importedCss ?? [])].map((f) => ({ tag: "link", attrs: { rel: "preload", as: "style", crossorigin: true, href: `./${f}` }, injectTo: "head" as const })),
+      ];
+    },
+  },
+});
+
 /** package.json's version, shown under the screen (screen/dialogs.tsx, Legal). */
 const version: string = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
 
@@ -55,6 +76,6 @@ export default defineConfig({
   // Packs' sandbox (features/cas/addons/packs/vm.ts) loads only once Packs is on; listed so the dev server
   // doesn't discover it then and reload the page mid-way through turning it on.
   optimizeDeps: { include: ["quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"] },
-  plugins: [react(), tailwindcss(), precache()],
+  plugins: [react(), tailwindcss(), precache(), preloadApp()],
   resolve: { alias: { "@": fileURLToPath(new URL(".", import.meta.url)) } },
 });

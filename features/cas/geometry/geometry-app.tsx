@@ -9,12 +9,13 @@ import { conditionColour, dashPattern, NAMED_COLOURS, weightFactor } from "../gr
 import { SliderMenu } from "../graphs/graphs-app";
 import { recogniseShape } from "../graphs/mathdraw";
 import { SliderView } from "../graphs/sliders";
-import type { GeoMode, GeometryPage } from "../state/document";
+import type { GeoMode, GeometryPage, GraphsPage } from "../state/document";
+import type { GeoUnder } from "./geometry-menu";
 import { click, labelNewPoints, nextId, prompt, redefinable, redefinePoint, remove, resolve, TOOL_NAMES, type GeoObj, type GeoTool, type Pt, type Shape } from "./model";
 import { evalNumber, freeNames } from "./numeric";
 
-/** What a page shows until it's panned or zoomed: 20 cm across, centred on the origin. */
-export const VIEW = { x: 0, y: 0, w: 20 };
+/** A new page's plane: 32 cm across, 1 cm to 10 of the handheld's 320 pixels (a 5 cm circle is 100 pixels across; checked on a real CX II CAS). */
+export const VIEW = { x: 0, y: 0, w: 32 };
 /** One zoom step (the + and − keys, and the menu). */
 const ZOOM = 1.25;
 /** The pointer picks what's within this many pixels. */
@@ -29,7 +30,32 @@ export function zoomed(p: GeometryPage, f: number, about?: Pt): GeometryPage {
   return { ...p, view: { x: c.x - (c.x - v.x) * (w / v.w), y: c.y - (c.y - v.y) * (w / v.w), w } };
 }
 
-/** The grid's spacing for a view w cm across: the smallest 1, 2 or 5 × 10ⁿ cm giving at most 25 squares (1 cm at the standard 20). */
+/**
+ * View ▸ Show Analytic Window: the page as Graphs in its Plane Geometry view, the analytic window showing
+ * Window Settings' range and the entry line open, its construction, texts and sliders kept. From then on
+ * its menu is Graphs', as the handheld's is (checked on a real CX II CAS). g is a new Graphs page.
+ */
+export function withAnalyticWindow(page: GeometryPage, g: GraphsPage): GraphsPage {
+  return {
+    ...g,
+    id: page.id,
+    problem: page.problem,
+    view: "plane",
+    axes: true,
+    grid: page.gsettings?.grid ?? "none",
+    ...(page.window ? { window: page.window, userWindow: page.window } : {}),
+    hideAnalytic: false,
+    geo: { objects: page.objects, tool: null, sel: null, ...(page.traced ? { traced: page.traced } : {}), ...(page.pinned ? { pinned: page.pinned } : {}) },
+    ...(page.texts ? { texts: page.texts } : {}),
+    ...(page.sliders ? { sliders: page.sliders } : {}),
+    ...(page.gsettings ? { gsettings: page.gsettings } : {}),
+    ...(page.pathSeconds ? { pathSeconds: page.pathSeconds } : {}),
+    ...(page.hideScale ? { hideScale: true } : {}),
+    ...(page.hideGuides ? { hideGuides: true } : {}),
+  };
+}
+
+/** The grid's spacing for a view w cm across: the smallest 1, 2 or 5 × 10ⁿ cm giving at most 25 squares (2 cm at the standard 32). */
 export function gridStep(w: number): number {
   for (let n = -2; n < 4; n++) for (const m of [1, 2, 5]) if (m * 10 ** n >= w / 25) return m * 10 ** n;
   return 10000;
@@ -86,7 +112,13 @@ export function selectionAction(p: GeometryPage, id: string): GeometryPage {
     // geoColour:line|fill:<hex> from Color ▸ (empty: back to the usual).
     const [what, hex = ""] = id.slice(10).split(":");
     const key = what === "fill" ? "fill" : "colour";
-    return { ...p, objects: p.objects.map((o) => (o.id === p.sel ? { ...o, attrs: { ...o.attrs, [key]: hex || undefined } } : o)) };
+    return { ...p, objects: p.objects.map((o) => (ids.includes(o.id) ? { ...o, attrs: { ...o.attrs, [key]: hex || undefined } } : o)) };
+  }
+  // Pin with several selected pins them all (or, all pinned already, lets them all go).
+  if (id === "geoPin" && ids.length > 1) {
+    const all = ids.every((t) => p.pinned?.includes(t));
+    const pinned = all ? (p.pinned ?? []).filter((t) => !ids.includes(t)) : [...new Set([...(p.pinned ?? []), ...ids])];
+    return { ...p, pinned };
   }
   const sel = p.sel;
   if (!sel) return p;
@@ -125,6 +157,8 @@ function modePrompt(m: GeoMode): string {
       return m.id ? "Click where the point goes: on a point, an object, or anywhere" : "Select a point to redefine";
     case "conditions":
       return "Select an object";
+    case "trace":
+      return "Select an object to trace";
     case "mathdraw":
       return "Draw a point, a line, a circle, a triangle or a rectangle";
     case "region":
@@ -140,6 +174,7 @@ const MODE_NAMES: Record<GeoMode["kind"], string> = {
   calculate: "Calculate",
   redefine: "Redefine",
   conditions: "Set Conditions",
+  trace: "Geometry Trace",
   mathdraw: "MathDraw",
   region: "Select Region",
   zoombox: "Zoom – Box",
@@ -193,7 +228,13 @@ export function GeometryApp({
   onSlider,
   onSliderTyped,
   onSliderAction,
+  pointer,
+  onCtxMenu,
 }: {
+  /** Kept up to date with what the pointer is over (unset once it leaves the page), for the ctrl menu, as the handheld's is for what's under its pointer. */
+  pointer?: { current: GeoUnder | undefined };
+  /** A right-click: the ctrl menu for what's under the pointer. */
+  onCtxMenu?: () => void;
   /** The problem's variables the page's Calculate results and conditions use, as the shell last read them. */
   env?: Record<string, number>;
   /** Set Conditions picked an object: the shell opens Conditional Attributes for it. */
@@ -358,6 +399,46 @@ export function GeometryApp({
     return null;
   };
 
+  /** An object's label under the pointer (a point's name, or a line's or shape's label), roughly by the box its text takes. */
+  const labelAt2 = (at: Pt): string | null => {
+    const list = [...shapes];
+    for (const [id, s] of list) {
+      if (s.t === "value") continue;
+      const text = s.t === "pt" ? nameOf(id) : byId.get(id)?.label;
+      if (text === undefined) continue;
+      const half = (text.length * fs * 0.55) / 2 + 2;
+      let cx: number;
+      let cy: number;
+      if (s.t === "pt") {
+        const placed = byId.get(id)?.label !== undefined ? byId.get(id)?.labelAt : undefined;
+        if (placed) [cx, cy] = [X(s.p.x + placed.x), Y(s.p.y + placed.y)];
+        else {
+          const n = nameSpot(s.p, list);
+          const ax = X(s.p.x) + n.dx * fs * 0.55;
+          const ay = Y(s.p.y) - n.dy * fs * 0.55;
+          cx = n.anchor === "start" ? ax + half : n.anchor === "end" ? ax - half : ax;
+          cy = n.baseline === "auto" ? ay - fs * 0.35 : n.baseline === "hanging" ? ay + fs * 0.35 : ay;
+        }
+      } else {
+        const q = labelSpot(s);
+        [cx, cy] = [X(q.x) + half, Y(q.y) - fs * 0.35];
+      }
+      if (Math.abs(X(at.x) - cx) <= half && Math.abs(Y(at.y) - cy) <= fs * 0.55) return id;
+    }
+    return null;
+  };
+  /** What's under the pointer, for the ctrl menu: a text, then an object (a point right under it first), then a label, else nothing. */
+  const underAt = (at: Pt): GeoUnder => {
+    const t = textAt(at);
+    if (t !== null) return { text: t };
+    const hit = hitAt(at);
+    const sh = hit ? shapes.get(hit) : undefined;
+    if (hit && sh?.t === "pt" && Math.hypot(X(sh.p.x) - X(at.x), Y(sh.p.y) - Y(at.y)) <= 6) return { obj: hit };
+    const label = labelAt2(at);
+    if (label) return { label };
+    return hit ? { obj: hit } : { none: true };
+  };
+
   const drag = useRef<{ point: string } | { value: string; from: Pt; at: Pt } | { pan: { x: number; y: number }; from: typeof view } | { box: true } | { stroke: [number, number][] } | null>(null);
   // MathDraw's stroke as it's drawn, and where Calculate's result will go.
   const [stroke, setStroke] = useState<[number, number][] | null>(null);
@@ -500,7 +581,17 @@ export function GeometryApp({
           // Over a graph with no tool chosen, only the construction's own objects take the pointer; the graph gets the rest.
           className={overlay && !tool ? "pointer-events-none absolute inset-0 select-none [&>*]:pointer-events-auto" : "absolute inset-0 touch-none select-none"}
           style={{ cursor: tool || mode ? "crosshair" : drag.current && "pan" in drag.current ? "grabbing" : hoverObj ? "pointer" : "default" }}
-          onPointerLeave={() => setHoverObj(null)}
+          onPointerLeave={() => {
+            setHoverObj(null);
+            if (pointer) pointer.current = undefined;
+          }}
+          onContextMenu={(e) => {
+            // A right-click is ctrl menu for what's under the pointer, as on the handheld.
+            if (!onCtxMenu) return;
+            e.preventDefault();
+            if (pointer) pointer.current = tool || mode ? undefined : underAt(toWorld(e as unknown as ReactPointerEvent));
+            onCtxMenu();
+          }}
           role="img"
           aria-label={`Geometry: ${page.objects.length} objects${shapes.size < all.size ? ` (${all.size - shapes.size} hidden)` : ""}${tool ? `; ${TOOL_NAMES[tool.name]} tool` : ""}`}
           onPointerDown={(e) => {
@@ -526,6 +617,11 @@ export function GeometryApp({
             }
             if (mode?.kind === "conditions") {
               if (hit) onConditions?.(hit);
+              return;
+            }
+            if (mode?.kind === "trace") {
+              // Geometry Trace as a tool: each object clicked starts leaving a trace (again stops it), as the handheld's does.
+              if (hit) onChange((p) => ({ ...p, traced: toggled(p.traced, hit) }));
               return;
             }
             if (mode?.kind === "redefine") {
@@ -580,9 +676,11 @@ export function GeometryApp({
             const o = hit ? byId.get(hit) : undefined;
             // A pinned point stays where it is.
             if (hit && !page.pinned?.includes(hit) && o?.kind === "point") drag.current = { point: hit };
-            else if (hit && !page.pinned?.includes(hit) && (o?.kind === "calc" || (o?.kind === "measure" && o.at))) {
-              // A result, or a detached measurement, moves where it's dragged.
-              drag.current = { value: hit, from: raw, at: o.at! };
+            else if (hit && !page.pinned?.includes(hit) && (o?.kind === "calc" || o?.kind === "measure")) {
+              // A result or a measurement moves where it's dragged; one still beside what it measures starts from where it's drawn.
+              const s = shapes.get(hit);
+              const from = o.at ?? (s?.t === "value" ? s.at : raw);
+              drag.current = { value: hit, from: raw, at: from };
             } else if (!hit) drag.current = { pan: { x: e.clientX, y: e.clientY }, from: view };
             if (drag.current) capture();
           }}
@@ -600,6 +698,7 @@ export function GeometryApp({
             if (!d) {
               const id = tool || mode ? null : hitAt(raw);
               setHoverObj(id ? { id, x: X(raw.x), y: Y(raw.y) } : null);
+              if (pointer) pointer.current = tool || mode ? undefined : underAt(raw);
               return;
             }
             if (hoverObj) setHoverObj(null);
@@ -725,7 +824,8 @@ export function GeometryApp({
               <polygon
                 key={id}
                 points={s.pts.map((p) => `${X(p.x)},${Y(p.y)}`).join(" ")}
-                fill={fillOf(id, "rgba(120,150,200,0.12)")}
+                // Unfilled until the student gives it a fill, as on the handheld; transparent, not none, so a click inside still picks it.
+                fill={fillOf(id, "transparent")}
                 fillOpacity={(conds.get(id)?.fill || attrsOf.get(id)?.fill) && !marked.has(id) ? 0.55 : undefined}
                 stroke={ink(id)}
                 strokeWidth={width(id)}
@@ -774,11 +874,15 @@ export function GeometryApp({
             if (s.t !== "pt") return null;
             const free = page.objects.some((o) => o.id === id && o.kind === "point");
             const name = nameSpot(s.p, all);
+            const placed = byId.get(id)?.label !== undefined ? byId.get(id)?.labelAt : undefined;
             return (
               <g key={id}>
                 <circle cx={X(s.p.x)} cy={Y(s.p.y)} r={marked.has(id) ? 5 : 3.5 * weightFactor(attrsOf.get(id)?.weight)} fill={marked.has(id) || free ? ink(id) : "#fff"} stroke={ink(id)} strokeWidth={1.3} />
                 {nameOf(id) !== undefined && !(mode?.kind === "label" && mode.id === id) && (
-                  <text x={X(s.p.x) + name.dx * fs * 0.55} y={Y(s.p.y) - name.dy * fs * 0.55} textAnchor={name.anchor} dominantBaseline={name.baseline} fontSize={fs} fontStyle="italic" fontFamily={mathStack()} fill={palette.casInk} paintOrder="stroke" stroke={palette.casScreen} strokeWidth={3}>
+                  // A label a file placed is drawn about its middle, beside the point as the handheld drew it.
+                  <text
+                    {...(placed ? { x: X(s.p.x + placed.x), y: Y(s.p.y + placed.y), textAnchor: "middle", dominantBaseline: "central" } : { x: X(s.p.x) + name.dx * fs * 0.55, y: Y(s.p.y) - name.dy * fs * 0.55, textAnchor: name.anchor, dominantBaseline: name.baseline })}
+                    fontSize={fs} fontStyle="italic" fontFamily={mathStack()} fill={palette.casInk} paintOrder="stroke" stroke={palette.casScreen} strokeWidth={3}>
                     {nameOf(id)!.replace(/'/g, "′")}
                   </text>
                 )}

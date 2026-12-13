@@ -4,7 +4,9 @@ import { emptyEdit, type EditState } from "../math/editor";
 import type { Row } from "../math/tree";
 import { STANDARD, type GraphWindow, type Mark, type Tool } from "../graphs/model";
 import type { GeoObj, GeoTool } from "../geometry/model";
+import type { Look3D, View3D } from "../graphs/view3d";
 import type { PageGroup } from "./layout";
+import type { FnTableState } from "../table/fn-table";
 
 /**
  * One document of problems, each with any number of pages (1.1, 1.2, 2.1 …).
@@ -32,6 +34,13 @@ export type HistoryEntry = {
   warning?: string[];
   /** What a program showed (Disp), a line per entry, each its parts: a string in quotes is plain text, anything else maths. */
   display?: string[][];
+  /**
+   * An entry read from a .tns file: its row as the file wrote it (the XML
+   * inside <sp:erow>), written back unchanged, so the handheld gets its own
+   * entry again: the mode it was worked out in, the text as typed (Ans, its
+   * templates), a program's output and the answer in its own form.
+   */
+  tns?: string;
 };
 
 /** A selected history item: up-arrow from the entry line walks these. */
@@ -50,6 +59,12 @@ export type CalculatorPage = {
   history: HistoryEntry[];
   edit: EditState;
   sel: HistorySelection | null;
+  /**
+   * A page read from a .tns: its mFlags and its entry line (<sp:auth>) as the
+   * file wrote them, and the entry line's text then (typed), so an entry line
+   * left as it came goes back unchanged.
+   */
+  tns?: { mFlags?: string; auth?: string; typed: string };
 };
 
 export type GraphFunction = {
@@ -69,7 +84,8 @@ export type GraphText = { x: number; y: number; text: string };
 
 /** A relation in x and y: x²+y²=4 draws a curve, y<x+1 shades a region. */
 export type RelationOp = "=" | "<" | ">" | "≤" | "≥" | "≠";
-export type GraphRelation = { n: number; text: string; row: Row; op: RelationOp; hidden?: boolean };
+/** colour: its own (a palette name or hex), as a file from the handheld gives each curve; unset follows its place after the functions. */
+export type GraphRelation = { n: number; text: string; row: Row; op: RelationOp; hidden?: boolean; colour?: string };
 
 /** A parametric curve: x(t) and y(t) for t from tmin to tmax in steps of tstep. */
 export type GraphParametric = {
@@ -84,6 +100,8 @@ export type GraphParametric = {
   hidden?: boolean;
   /** A polar curve r(θ): `x` holds r and `y` is unused; it's drawn as r·cos θ, r·sin θ, with t standing for θ. */
   polar?: boolean;
+  /** Its own colour (a palette name or hex), as a file from the handheld gives it; unset follows its place after the relations. */
+  colour?: string;
 };
 
 /**
@@ -149,6 +167,8 @@ export type GraphsPage = {
   hideScale?: boolean;
   /** The imported card, written back unchanged on export while the page is unedited. */
   xml?: string;
+  /** A picture behind the graph, as a .tns brings it: a data URL, and its box as fractions of the page's width (x, w) and height (y, h). */
+  image?: { src: string; x: number; y: number; w: number; h: number };
   functions: GraphFunction[];
   /** Missing on documents saved before relations existed. */
   relations?: GraphRelation[];
@@ -160,14 +180,17 @@ export type GraphsPage = {
   sliders?: Slider[];
   scatters?: ScatterPlot[];
   /** The parametric entry line's five fields (x, y, tmin, tmax, tstep), or a Diff Eq's three (f, x0, y0), while it's open; `field` is the one being edited. */
-  parDraft?: { field: number; rows: Row[]; fresh?: boolean; polar?: boolean };
+  parDraft?: { field: number; rows: Row[]; fresh?: boolean; polar?: boolean; range?: string[] };
   window: GraphWindow;
   /** Trace Step: how far one arrow press moves a trace along x; unset is Auto (a hundredth of the window). */
   traceStep?: number;
   /** The window last set in Window Settings, which Zoom – User goes back to. */
   userWindow?: GraphWindow;
-  /** Zoom – Box (and Select ▸ Region): the crosshair, and the first corner once it's set. */
-  zoomBox?: { x: number; y: number; first?: { x: number; y: number }; select?: boolean };
+  /**
+   * Zoom – Box (and Select ▸ Region): the crosshair, and the first corner once it's set.
+   * With factor, Zoom – In (½) or Zoom – Out (2): each click zooms about the pointer by it.
+   */
+  zoomBox?: { x: number; y: number; first?: { x: number; y: number }; select?: boolean; factor?: number };
   /** Texts placed with Actions ▸ Text and Calculate. */
   texts?: GraphText[];
   /** What Select ▸ Region picked: marks and texts by index, which del deletes. */
@@ -176,13 +199,31 @@ export type GraphsPage = {
   pick?: number;
   /** The context menu's Pin: the view stays where it is. */
   pinAll?: boolean;
+  /**
+   * Objects pinned in place with their own Pin (graphs/targets.ts keys: f1, rel1, label:f1, text:0):
+   * a pinned graph can't be dragged into a new shape, a pinned text can't be moved.
+   */
+  pinned?: string[];
+  /** The axes' own Pin, apart from the page's. */
+  pinAxes?: boolean;
+  /** The axes' Color ▸ Line Color (a hex), unset for the usual ink. */
+  axesColour?: string;
+  /** Objects selected by clicking them, one per click (graphs/targets.ts keys); a click on empty graph paper lets them go. */
+  picked?: string[];
+  /** Graphs' labels hidden or deleted on their own (label:f1 …): the graph stays. */
+  hiddenLabels?: string[];
+  /** The pointer the arrows move over the graph (fractions of its width and height, from the top left), once they have. */
+  ptr?: { x: number; y: number };
   /** MathDraw: a stroke drawn on the graph becomes the line or circle it looks like. */
   mathDraw?: boolean;
   /** View: Graphing (unset), Plane Geometry (no axes) or 3D Graphing. */
   view?: "plane" | "3d";
   /** 3D Graphing's surfaces z1(x, y) …, and how the view is turned. */
-  surfaces?: { n: number; text: string; row: Row; hidden?: boolean }[];
-  view3d?: { yaw: number; pitch: number };
+  surfaces?: { n: number; text: string; row: Row; hidden?: boolean; look?: Look3D }[];
+  /** 3D Graphing's parametric surfaces xp1(t, u), yp1, zp1 …, drawn over range: tmin, tmax, umin, umax (3D Plot Parameters). */
+  psurfaces?: { n: number; texts: string[]; rows: Row[]; range: number[]; hidden?: boolean; look?: Look3D }[];
+  /** 3D Graphing's eye, ranges, View toggles and running tool (graphs/view3d.ts). */
+  view3d?: View3D;
   /** View ▸ Hide Analytic Window, Hide Axes End Values and Hide Object Selection Guides. */
   hideAnalytic?: boolean;
   hideEndValues?: boolean;
@@ -190,7 +231,7 @@ export type GraphsPage = {
   /** Graphs & Geometry Settings, as the dialog's fields left them. */
   gsettings?: GeoSettings;
   /** Path Plot: a point running along a graph, drawing it as it goes. */
-  pathPlot?: { kind: "fn" | "par"; n: number; started: number };
+  pathPlot?: { kind: "fn" | "par"; n: number; polar?: boolean; started: number };
   /** Path Setup: how long a Path Plot takes, in seconds. */
   pathSeconds?: number;
   /** Geometry ▸ tools on the graph: a construction drawn over it, in its coordinates. */
@@ -210,12 +251,16 @@ export type GraphsPage = {
   traceErased?: number;
   /** The entry line: which f (or rel) it's editing, or null when hidden. */
   editing: number | null;
-  /** "rel", "par" or "de" while the entry line edits a relation, a parametric or a Diff Eq, else a function. */
-  entryKind?: "rel" | "par" | "de" | "seq" | "z";
+  /** "rel", "par" or "de" while the entry line edits a relation, a parametric or a Diff Eq ("scatter": a scatter plot's x and y lists), else a function. */
+  entryKind?: "rel" | "par" | "de" | "seq" | "z" | "zp" | "scatter";
   edit: EditState;
   tool: Tool | null;
   marks: Mark[];
   table: boolean;
+  /** The split-screen table has the keys (and the menu is the table's), as it does once Ctrl+T opens it on the handheld. */
+  tableFocus?: boolean;
+  /** The split-screen table (table/fn-table.ts): its columns, cursor and Table Settings, while it shows; Remove Table forgets them, as on the handheld. */
+  tableState?: FnTableState;
   grid: "none" | "dot" | "line";
   axes: boolean;
 };
@@ -226,7 +271,19 @@ export type GraphsPage = {
  * cells as typed ("=" starts a cell formula). `values` holds what each cell
  * shows after the last recalculation.
  */
-export type ListsColumn = { name?: string; formula?: string; cells: string[]; values?: string[] };
+export type ListsColumn = {
+  name?: string;
+  formula?: string;
+  cells: string[];
+  values?: string[];
+  /**
+   * A .tns's Data Capture column: its =capture(…) formula, written back on
+   * export. Axiom can't capture, so its cells hold what was captured, typed.
+   */
+  capture?: string;
+  /** The width a .tns gave the column besides its native one (TI's columnWidth), written back while the width is unchanged. */
+  tiWidth?: [native: number, width: number];
+};
 /** row: 0 is the name row, 1 the ◆ formula row, 2… the cells (cell index row − 2). */
 export type ListsSel = { row: number; col: number };
 export type ListsPage = {
@@ -246,22 +303,18 @@ export type ListsPage = {
   /** The cell being edited, or null. */
   edit: EditState | null;
   /**
-   * Table ▸ Switch to Table: the page shows the problem's functions as a
-   * table, x from start in steps of step. `fns`: the functions shown, by
-   * number, in column order (all of them when unset); `col`: the selected column.
+   * Table ▸ Switch to Table: the page shows a function table
+   * (table/fn-table.ts) instead of its cells, until it's switched back.
    */
-  table?: {
-    start: number;
-    step: number;
-    fns?: number[];
-    col?: number;
-    /** Function columns' widths set with Actions ▸ Resize, in cqw, by column; unset columns share what's left evenly. */
-    widths?: Record<number, number>;
-    /** Resize Column Width under way on the picked column: ◄ ► change it, Enter keeps it, Esc puts back `from`. */
-    resize?: { from?: number };
-  };
+  table?: FnTableState;
+  /** The function table while the cells show: switching to it again brings it back as it was, as on the handheld. */
+  tableKept?: FnTableState;
   /** Column widths set with Resize, in cqw, by column; unset is the standard width. */
   widths?: Record<number, number>;
+  /** What a .tns's colour block (TI's <tb:color>) held besides the colours Axiom reads into `styles`, written back as it came. */
+  tiColor?: string;
+  /** The sheet's id as a .tns brought it (TI's tb:guid), written back as it came. */
+  tiGuid?: string;
   /**
    * A mode the arrows drive until Enter or Esc, as on the handheld: Move
    * Column (to: the gap it goes into), Resize Column Width (from: the width
@@ -279,9 +332,18 @@ export type ListsPage = {
   heights?: Record<number, number>;
   /** Data ▸ Auto, Exact or Approximate for a column's formulas, in place of the document's setting. */
   colModes?: Record<number, "auto" | "exact" | "approx">;
-  /** Color ▸ Fill Color and Text Color, by cell ("col:row" in the selection's rows). */
-  styles?: Record<string, { fill?: string; text?: string }>;
+  /**
+   * Color ▸ Fill Color and Text Color, by cell ("col:row" in the selection's
+   * rows), by picked column and by picked row. A cell shows its own colour,
+   * else its row's (unless a column coloured later took that column out of
+   * the row: `fillOff`, `textOff`), else its column's, as on the handheld.
+   */
+  styles?: Record<string, ListsCellStyle>;
+  colStyles?: Record<number, ListsCellStyle>;
+  rowStyles?: Record<number, ListsRowStyle>;
 };
+export type ListsCellStyle = { fill?: string; text?: string };
+export type ListsRowStyle = ListsCellStyle & { fillOff?: number[]; textOff?: number[] };
 
 /**
  * Data & Statistics: a plot of a list (x) or two lists (x against y), by
@@ -311,6 +373,8 @@ export type DataStatsPage = {
   regression?: string;
   /** The movable line: y = m·x + b, or with one list a vertical line at x = vx, as the handheld draws it then. */
   movable?: { m: number; b: number; lock?: boolean; vx?: number };
+  /** What Analyze added last, which Remove names and takes away first, as the handheld's selection does. */
+  lastAdded?: "regression" | "movable" | "functions" | "values";
   /** Analyze ▸ Residuals: squares from each point to the curve, and a plot of the residuals under the data. */
   residualSquares?: boolean;
   residualPlot?: boolean;
@@ -328,7 +392,7 @@ export type DataStatsPage = {
   ySummary?: string;
   /** Show All Labels: counts on every bar and slice. */
   labels?: boolean;
-  /** Unset is list order. */
+  /** Unset is Alpha Order, the handheld's own until another is picked. */
   sort?: CategoryOrder;
   /** Add X Summary List: the frequencies for a y list plotted up the y-axis. */
   xSummary?: string;
@@ -337,8 +401,12 @@ export type DataStatsPage = {
   /** Force Numeric or Force Categorical for each list. */
   forceX?: "num" | "cat";
   forceY?: "num" | "cat";
+  /** Set Caption: the list whose values the page scatters before a variable is added (unset: the problem's first list; empty: none, "Caption: <none>"). */
+  caption?: string;
   /** Split Categories by Variable: a categorical list that splits a numeric plot into one band per category. */
   split?: string;
+  /** Hide Legend (ctrl menu on a split chart): the split list's key put away. */
+  hideLegend?: boolean;
   /** Insert Text: notes on the plot, placed as fractions of its width and height. */
   texts?: { text: string; x: number; y: number }[];
   /**
@@ -365,7 +433,19 @@ export type DataStatsPage = {
 };
 
 /** A Python program in the editor: one file per page, as on the handheld. */
-export type PythonPage = { kind: "python"; id: number; problem?: number; file: string; source: string };
+export type PythonPage = {
+  kind: "python";
+  id: number;
+  problem?: number;
+  file: string;
+  source: string;
+  /**
+   * A .tns's program with editor text never stored (TI's .pyt beside its .py, dirf
+   * -10000000): its name, dirf and a hash of the text as it came. While the text and
+   * name are unchanged, export writes back what the file had, unstored text and all.
+   */
+  tns?: { file: string; dirf: string; hash: string };
+};
 /** The Python Shell: what's been printed and typed, and the line being typed. */
 export type ShellLine = { kind: "in" | "out" | "err"; text: string };
 export type PyShellPage = { kind: "pyshell"; id: number; problem?: number; lines: ShellLine[]; input: string };
@@ -391,7 +471,8 @@ export type NotesPage = { kind: "notes"; id: number; problem?: number; paras: No
  * far), the selected object, and whether the axes and grid show.
  */
 /** Graphs & Geometry Settings, as the dialog's fields left them (one dialog for both apps, as on the handheld). */
-export type GeoSettings = { digits?: string; graphAngle?: string; geoAngle?: string; hideLabels?: boolean; tooltips?: boolean; poi?: boolean; intAngles?: boolean; labelPoints?: boolean; analyticInPlane?: boolean };
+/** grid: a Geometry page's Settings ▸ Grid, kept for its analytic window (Plane Geometry draws none). */
+export type GeoSettings = { digits?: string; graphAngle?: string; geoAngle?: string; hideLabels?: boolean; tooltips?: boolean; poi?: boolean; intAngles?: boolean; labelPoints?: boolean; analyticInPlane?: boolean; grid?: "dot" | "line" };
 
 type GeoPt = { x: number; y: number };
 /**
@@ -406,6 +487,8 @@ export type GeoMode =
   | { kind: "calculate"; text?: number; expr?: string; names?: string[]; vars?: Record<string, string>; place?: GeoPt }
   | { kind: "redefine"; id?: string }
   | { kind: "conditions" }
+  /** Trace ▸ Geometry Trace with nothing selected: each object clicked starts (or stops) leaving a trace. */
+  | { kind: "trace" }
   | { kind: "mathdraw" }
   | { kind: "region" | "zoombox"; from?: GeoPt; to?: GeoPt }
   | { kind: "label"; id: string; text: string };
@@ -421,7 +504,7 @@ export type GeometryPage = {
   grid?: boolean;
   /** View ▸ Show Analytic Window: a framed window around the origin with numbered axes, where coordinates are read. */
   analytic?: boolean;
-  /** What's shown: the centre (cm) and the width across; unset is (0, 0) and 20 cm. */
+  /** What's shown: the centre (cm) and the width across; unset is (0, 0) and 32 cm. */
   view?: { x: number; y: number; w: number };
   /** Texts placed with Actions ▸ Text, at a point of the plane (cm). */
   texts?: GraphText[];
@@ -445,8 +528,13 @@ export type GeometryPage = {
   /** Insert Slider: variables the page's Calculate and conditions can use, shared with the problem. */
   sliders?: Slider[];
   gsettings?: GeoSettings;
-  /** Window Settings' view, for Zoom – User. */
+  /** Window Settings' view, for Zoom – User (pages from before Window Settings set the analytic window). */
   userView?: { x: number; y: number; w: number };
+  /**
+   * Window Settings: the analytic window's range, in its own units (unset: −10 to 10 across), which Show
+   * Analytic Window graphs in. The plane itself isn't moved by it, as on the handheld.
+   */
+  window?: GraphWindow;
   /** The imported card, written back unchanged on export while the page is unedited. */
   xml?: string;
 };
@@ -478,6 +566,24 @@ export type CasDocument = {
   problemNames?: Record<string, string>;
   /** Pages sharing one screen (doc ▸ Page Layout), state/layout.ts. */
   groups?: PageGroup[];
+  /**
+   * An opened .tns's entries no page reads (a Notes page's picture, a Python
+   * library's compiled module), base64 by entry name: written back into the
+   * .tns as they came, so the pages kept as TI wrote them still find them.
+   */
+  tnsFiles?: Record<string, string>;
+  /**
+   * An opened .tns's problem parts no page reads, by problem number, written
+   * back as they came: sym, the variables no statement here can carry
+   * (stat.results, a data set's run1.temperature); extra, what the problem
+   * holds besides its variables and pages (a Vernier DataQuest page's data);
+   * attrs, each variable's flags and colour (its entry's f and c) where they
+   * aren't 0, as TI wrote them (a library's LibPriv data, a graphed function's colour);
+   * consts, the arbitrary constants (c5, n1) its variables held as TI's own characters.
+   */
+  tnsProblems?: Record<string, { sym?: string; extra?: string; attrs?: Record<string, [f: number, c: number]>; consts?: string[] }>;
+  /** An opened .tns's Document.xml: its settings Axiom doesn't have (a read-only lock, Graphs & Geometry's) and its rights go back as they came. */
+  tnsDocument?: string;
 };
 
 let nextId = 1;
@@ -569,13 +675,28 @@ export function pageLabel(doc: CasDocument, i: number): string {
   return `${n}.${within}`;
 }
 
-/** A new problem after the active one's last page: one Calculator page, active. */
+/**
+ * A new problem after the active one's last page: one Calculator page, active.
+ * It takes the next number and the problems after it move up one, as the
+ * handheld numbers them (checked on a real CX II CAS: inserted after 1.1, the
+ * old 2.1 becomes 3.1), with everything kept by problem number.
+ */
 export function insertProblem(doc: CasDocument): CasDocument {
   const current = problemOf(doc.pages[doc.active]);
-  const next = Math.max(...doc.pages.map(problemOf)) + 1;
+  const next = current + 1;
   let at = doc.active;
   while (at + 1 < doc.pages.length && problemOf(doc.pages[at + 1]) === current) at++;
-  const pages = doc.pages.slice();
+  const pages = doc.pages.map((p) => (problemOf(p) > current ? { ...p, problem: problemOf(p) + 1 } : p));
   pages.splice(at + 1, 0, newPage("calculator", next));
-  return { ...doc, pages, active: at + 1 };
+  const up = <T>(map: Record<string, T> | undefined) =>
+    map && Object.fromEntries(Object.entries(map).map(([k, v]) => [String(Number(k) > current ? Number(k) + 1 : Number(k)), v]));
+  return {
+    ...doc,
+    pages,
+    active: at + 1,
+    ...(doc.problems ? { problems: up(doc.problems) } : {}),
+    ...(doc.pendingSym ? { pendingSym: up(doc.pendingSym) } : {}),
+    ...(doc.problemNames ? { problemNames: up(doc.problemNames) } : {}),
+    ...(doc.tnsProblems ? { tnsProblems: up(doc.tnsProblems) } : {}),
+  };
 }

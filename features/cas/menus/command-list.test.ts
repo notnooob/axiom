@@ -30,10 +30,11 @@ describe("paletteCommands", () => {
     expect(new Set(list.map((c) => c.id)).size).toBe(list.length);
   });
 
-  it("lists the Home settings menu once, beside the doc menu's copies", () => {
+  it("lists the settings once: the doc menu's Settings & Status before Home's copies", () => {
     const status = list.find((c) => c.label === "Status")!;
-    expect(status.group).toBe("Home");
-    expect(status.keys).toBe("home 5 4");
+    expect(status.group).toBe("Document");
+    expect(status.keys).toBe("doc 7 4");
+    expect(list.filter((c) => c.label === "Status")).toHaveLength(1);
     expect(list.filter((c) => c.label === "Document Settings")).toHaveLength(1);
     expect(list.filter((c) => c.label === "Handheld Setup")).toHaveLength(1);
   });

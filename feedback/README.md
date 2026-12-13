@@ -42,7 +42,7 @@ Then `npm run feedback:dev`. It applies the migrations to a local database and s
 
 Everything below happens in the dashboard (dash.cloudflare.com); you never run wrangler yourself. Cloudflare builds the board from GitHub and redeploys it on every push to the production branch. Turnstile's server-side check is a `fetch` from the same Worker, so it needs no second Worker.
 
-**Before you start:** the board's code must be on the branch Cloudflare will deploy. Production deploys come from `main`, so merge `dev` into `main` first (or pick `dev` as the production branch in step 5 while you try it out).
+**Before you start:** the board's code must be on the branch Cloudflare will deploy. Production deploys come from `release`, so merge `main` into `release` first (or pick `main` as the production branch in step 5 while you try it out).
 
 ### 1. Turn on R2 and make the bucket
 
@@ -77,10 +77,10 @@ If Cloudflare can't already see your repos: **Workers & Pages → Create → Imp
 | Field | Value |
 |---|---|
 | **Project name** | `axiom-feedback`. It must match `name` in `feedback/wrangler.jsonc`. |
-| **Production branch** | `main` |
+| **Production branch** | `release` |
 | **Build command** | `cd .. && npm ci && npm run feedback:build` |
 | **Deploy command** | `cd .. && npx wrangler d1 migrations apply DB --remote -c feedback/wrangler.jsonc && npx wrangler deploy -c feedback/dist/axiom_feedback/wrangler.json` |
-| **Non-production branch deploy command** | `cd .. && npx wrangler versions upload -c feedback/dist/axiom_feedback/wrangler.json`, or switch non-production builds off. Either way `dev` never goes live. |
+| **Non-production branch deploy command** | `cd .. && npx wrangler versions upload -c feedback/dist/axiom_feedback/wrangler.json`, or switch non-production builds off. Either way `main` never goes live. |
 | **Advanced settings → Path** (root directory) | `feedback` |
 | **Advanced settings → Build variables** | `NODE_VERSION` = `22` |
 | **API token** | Let it create one. |
@@ -123,7 +123,7 @@ If something fails, `axiom-feedback` → **Observability → Logs** shows the Wo
 
 ### From then on
 
-- **Pushing to `main`** rebuilds and redeploys the board, applying any new migration before the new code goes live.
+- **Pushing to `release`** rebuilds and redeploys the board, applying any new migration before the new code goes live.
 - **Changing the database:** add `feedback/migrations/0002_….sql` (never edit `0001`), try it locally, and push.
 - **Changing a secret:** Settings → Variables and Secrets. It takes effect on the next request, with no redeploy.
 - **Looking at the data:** D1 → `axiom-feedback` → **Console** runs SQL on the live database (`SELECT * FROM posts`), and R2 → `axiom-feedback-files` lists the attachments.

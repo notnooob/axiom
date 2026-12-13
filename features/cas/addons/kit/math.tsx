@@ -6,10 +6,14 @@ import { MathView } from "../../math/render";
 import { astToRow, chars, type Row } from "../../math/tree";
 import { rowToLatex, rowToMathML } from "../../math/latex";
 
-/** The row for linear text; text the parser can't read is shown as typed. */
-export function rowOf(text: string): Row {
+/**
+ * The row for linear text; text the parser can't read is shown as typed.
+ * keepCase: names as written (Δ, A, F), for reference maths; otherwise they
+ * fold to lower case, as the handheld shows what a student typed.
+ */
+export function rowOf(text: string, keepCase = false): Row {
   try {
-    return astToRow(parse(text));
+    return astToRow(parse(text, { asTyped: keepCase }));
   } catch {
     return chars(text);
   }
@@ -19,7 +23,7 @@ export const latexOf = (text: string) => rowToLatex(rowOf(text));
 export const mathmlOf = (text: string, display = false) => rowToMathML(rowOf(text), display);
 
 /** Screen readers hear it as MathML (speak), so fractions and powers read as such. */
-export function LinearMath({ text, className }: { text: string; className?: string }) {
-  const row = useMemo(() => rowOf(text), [text]);
+export function LinearMath({ text, className, keepCase = false }: { text: string; className?: string; keepCase?: boolean }) {
+  const row = useMemo(() => rowOf(text, keepCase), [text, keepCase]);
   return <MathView row={row} className={className} speak />;
 }

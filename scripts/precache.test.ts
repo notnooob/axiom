@@ -65,4 +65,12 @@ describe("add-ons in the precache", () => {
     expect(m.files).toEqual(["assets/app.js", "index.html"]);
     expect(m.addons).toEqual({ ai: { files: ["assets/addon.js"], size: 5 } });
   });
+  it("keeps Pyodide out of the core, as the python entry", () => {
+    const d = dist();
+    mkdirSync(join(d, "pyodide"));
+    writeFileSync(join(d, "pyodide", "pyodide.asm.wasm"), "123");
+    const m = finishPrecache(d);
+    expect(m.files).not.toContain("pyodide/pyodide.asm.wasm");
+    expect(m.addons).toEqual({ python: { files: ["pyodide/pyodide.asm.wasm"], size: 3 } });
+  });
 });

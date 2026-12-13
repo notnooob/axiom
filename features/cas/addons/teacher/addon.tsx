@@ -29,14 +29,13 @@ import { pref, setPref } from "../../state/persist";
 import { cue } from "../../sound";
 import { toast } from "../../toast";
 import type { AddonProps } from "../api";
-import { sameAnswer } from "../kit/check";
+import { engineUp, sameAnswer } from "../kit/check";
 import { escapeHtml, printHtml } from "../kit/files";
 import { LinearMath, mathmlOf } from "../kit/math";
 import { AddonPanel } from "../kit/panel";
 import { fingerprint, isMathsAnswer, migrateQuiz, optionText, quizLink, readReport, type Item, type Kind, type Quiz, type Report, type Work } from "./quiz";
 import { StudentQuiz } from "./student";
 
-const TINT = "from-teal-400 via-cyan-500 to-sky-600";
 const START: Quiz = { title: "Quiz", items: [{ id: 1, kind: "answer", q: "", a: "" }] };
 const KINDS: { kind: Kind; label: string; hint: string }[] = [
   { kind: "answer", label: "Answer", hint: "Typed or from the calculator. The engine marks maths that means the same; anything else is yours to mark." },
@@ -146,7 +145,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
       // Maths that means the same is marked here; anything typed as prose is
       // left for the teacher, with a badge saying so.
       else if (item.kind === "answer" && given.v.trim() && item.a?.trim() && isMathsAnswer(given.v) && isMathsAnswer(item.a)) {
-        if (!h || h.snapshot().engine !== "ready") {
+        if (!h || !engineUp(h.snapshot().engine)) {
           cue("error");
           toast("The calculator's engine is still starting. Try again in a moment.");
           setAdding("idle");
@@ -187,7 +186,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
   };
 
   return (
-    <AddonPanel open={surface === "panel"} title="Teacher Kit" subtitle="Write a quiz, send it, collect the codes" icon={Presentation} tint={TINT} onClose={() => setSurface("off")}>
+    <AddonPanel open={surface === "panel"} title="Teacher Kit" subtitle="Write a quiz, send it, collect the codes" addon="teacher" onClose={() => setSurface("off")}>
       <div className="grid grid-cols-1 gap-3 p-3">
         <Tabs
           value={tab}

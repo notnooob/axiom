@@ -590,6 +590,9 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
     triggerRef,
     measureRef,
     portalReady,
+    // Axiom: measured again each time it opens, as a trigger can move without changing size (a header
+    // sliding aside for a docked panel, a bar that grew), which the size observer never sees.
+    open,
   );
 
   useEffect(() => setPortalReady(true), []);

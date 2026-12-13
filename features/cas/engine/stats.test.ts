@@ -31,4 +31,23 @@ describe("Median-Median line", () => {
     expect(row(r.rows, "m")).toBeCloseTo(1, 12);
     expect(row(r.rows, "b")).toBeCloseTo(1, 12);
   });
+  it("keeps points with the same x in one group, as the handheld groups them", () => {
+    // Checked on a real CX II CAS: y = 1.11765·x+2.19608 (groups of 3, 3 and 2, the two 8s together).
+    const r = regression("MedMed", [1, 2, 4, 7, 8, 8, 9, 12], [3, 5, 6, 9, 11, 10, 14, 15]);
+    expect(row(r.rows, "m")).toBeCloseTo(1.117647, 5);
+    expect(row(r.rows, "b")).toBeCloseTo(2.196078, 5);
+  });
+  // Each checked on a real CX II CAS: [x, y, m, b].
+  it.each([
+    // An even split goes to the outer group when the sizes are equal (n = 9) or the outer one is smaller (n = 10).
+    [[1, 2, 3, 4, 5, 6, 6, 8, 9], [3, 1, 4, 1.5, 9, 2.6, 5.3, 5.8, 9.7], 0.51, 2.305],
+    [[1, 2, 3, 3, 4, 5, 6, 6, 7, 8], [1, 3, 2, 5, 4, 6, 8, 7, 9, 10], 1.5, -1.41667],
+    // An uneven split goes to the side holding more of the run.
+    [[1, 2, 3, 3, 3, 6, 7, 8, 9], [3, 1, 4, 1.5, 9, 2.6, 5.3, 5.8, 9.7], 0.584615, 1.2641],
+    [[1, 2, 2, 2, 3, 4], [1, 3, 2, 4, 5, 7], 2, -1],
+  ])("puts a run of equal x on the boundary where the handheld does (%j)", (x, y, m, b) => {
+    const r = regression("MedMed", x, y);
+    expect(row(r.rows, "m")).toBeCloseTo(m, 4);
+    expect(row(r.rows, "b")).toBeCloseTo(b, 4);
+  });
 });

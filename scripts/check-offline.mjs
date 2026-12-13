@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
  * Checks Axiom works offline: loads the built app once (the service worker
- * fills its cache), goes offline, reloads, then works out 2^10 with Giac
- * and runs a line of Python, both from the cache.
+ * fills its cache, without Pyodide), turns Python on (which keeps Pyodide
+ * too), goes offline, reloads, then works out 2^10 with Giac and runs a line
+ * of Python, both from the cache.
  *
  * Setup:  npx playwright install chromium; npm run build && npm run preview (in another terminal)
  * Run:    node scripts/check-offline.mjs [url]      (default http://localhost:4173)
@@ -36,6 +37,17 @@ try {
   console.log("✓ cache filled");
   // Let the first load finish (Giac arrives over the network then): cutting it off mid-download fails the reload.
   await page.waitForFunction(() => document.body.innerText.includes("Engine ready"), null, { timeout: 120000 });
+
+  const pyodideKept = () => page.evaluate(async () => !!(await caches.match(new URL("pyodide/pyodide.asm.wasm", location.href).href, { ignoreVary: true })));
+  if (await pyodideKept()) fail("Pyodide was downloaded before Python was turned on");
+  else console.log("✓ Pyodide not downloaded by default");
+  // Home's Python icon asks to turn Python on; the download fills the cache, then a Python document opens.
+  await page.getByRole("button", { name: "New Python document" }).click();
+  await page.getByRole("button", { name: "Turn on Python" }).click();
+  await page.getByRole("dialog", { name: "Turn on Python" }).waitFor({ state: "hidden", timeout: 120000 });
+  if (!(await pyodideKept())) fail("turning Python on didn't keep Pyodide");
+  else console.log("✓ Python turned on and kept");
+  await page.keyboard.press("Escape");
 
   await context.setOffline(true);
   await page.reload();

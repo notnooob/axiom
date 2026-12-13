@@ -23,7 +23,8 @@ export type GeoCond = { show?: string; line?: string; fill?: string };
  * menu's Label gave it (points are unnamed on screen until labelled, as on
  * the handheld), and its conditions.
  */
-export type GeoCommon = { hidden?: boolean; attrs?: GeoAttrs; label?: string; cond?: GeoCond };
+/** labelAt: where a point's label sits as a file placed it, its middle from the point (cm); unset, it's beside the point, above. */
+export type GeoCommon = { hidden?: boolean; attrs?: GeoAttrs; label?: string; labelAt?: Pt; cond?: GeoCond };
 
 export type GeoObj = GeoCommon & (
   | { id: string; kind: "point"; x: number; y: number }
@@ -330,7 +331,7 @@ function measure(o: Extract<GeoObj, { kind: "measure" }>, out: Map<string, Shape
   const of = o.of.map((id) => out.get(id));
   if (of.some((s) => !s)) return undefined;
   const [s, u, v] = of as Shape[];
-  // Written to the settings' Display Digits (Float 3 unless changed), as the handheld writes 14.8 cm.
+  // Written to the settings' Display Digits (Float 4 unless changed), as the handheld writes 31.42 cm.
   const value = (n: number, unit: string, at: Pt): Extract<Shape, { t: "value" }> => ({ t: "value", value: n, text: `${geoFormat(n, env.digits)}${unit}`, at });
   // A length is written just off its segment (on the upper side), not over the line.
   const beside = (p: Pt, q: Pt): Pt => {

@@ -14,9 +14,10 @@ describe("Calculate and conditions", () => {
     expect(evalNumber("sin(30)", {})).toBeCloseTo(0.5);
     expect(evalNumber("x+1", {})).toBeNaN();
   });
-  it("writes values to Float 3, as the handheld's 14.8 cm", () => {
-    expect(geoFormat(14.8324)).toBe("14.8");
-    expect(geoFormat(30.66)).toBe("30.7");
+  it("writes values to Float 4 unless the settings say otherwise, as the handheld's 31.42 cm", () => {
+    expect(geoFormat(31.41593)).toBe("31.42");
+    expect(geoFormat(14.8324, "Float 3")).toBe("14.8");
+    expect(geoFormat(30.66, "Float 3")).toBe("30.7");
     expect(geoFormat(15)).toBe("15");
     expect(geoFormat(-0.12345, "Float 2")).toBe("−0.12");
   });
@@ -99,6 +100,13 @@ describe("the selected object's context menu", () => {
     expect(measured.objects.at(-1)).toEqual({ id: "m1", kind: "measure", what: "length", of: ["s1"] });
     expect(SELECTION_ACTION.test("geoColour:fill:#ff0000")).toBe(true);
     expect(SELECTION_ACTION.test("geoClear")).toBe(false);
+  });
+  it("pins and colours everything selected at once (the ctrl menu with several selected)", () => {
+    const pinned = selectionAction(page(null, ["A", "B"]), "geoPin");
+    expect(pinned.pinned).toEqual(["A", "B"]);
+    expect(selectionAction(pinned, "geoPin").pinned).toEqual([]);
+    const coloured = selectionAction(page(null, ["A", "s1"]), "geoColour:line:#ff0000");
+    expect(coloured.objects.filter((o) => o.attrs?.colour === "#ff0000").map((o) => o.id)).toEqual(["A", "s1"]);
   });
 });
 

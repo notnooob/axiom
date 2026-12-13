@@ -58,7 +58,7 @@ function pageText(page: Page): string {
       return join([
         ...page.functions.map((f) => `f${f.n}(x) = ${f.text}${f.hidden ? " (hidden)" : ""}`),
         ...(page.relations ?? []).map((r) => `relation ${r.n}: ${r.text}`),
-        ...(page.parametrics ?? []).map((q) => `x${q.n}(t) = ${q.x}, y${q.n}(t) = ${q.y}`),
+        ...(page.parametrics ?? []).map((q) => (q.polar ? `r${q.n}(θ) = ${q.x}` : `x${q.n}(t) = ${q.x}, y${q.n}(t) = ${q.y}`)),
         ...(page.des ?? []).map((d) => `differential equation ${d.n}: ${d.rhs}`),
         ...(page.sliders ?? []).map((s) => `${s.name} = ${s.value}`),
       ]);

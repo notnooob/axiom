@@ -81,9 +81,16 @@ export function financeKeyPress(s: FinanceState, key: Key): FinanceResult {
       return { state: null };
     case "tab":
     case "down":
-      return { state: { ...s, focus: (s.focus + 1) % n, fresh: true } };
-    case "up":
-      return { state: { ...s, focus: (s.focus - 1 + n) % n, fresh: true } };
+    case "up": {
+      // PpY and CpY are spinners: ▲ and ▼ count them up and down, never below 1, and only tab moves on
+      // (checked on a real CX II CAS).
+      if ((field.key === "ppy" || field.key === "cpy") && key.k !== "tab") {
+        const now = Math.floor(Number((s.values[s.focus] ?? "1").replace("−", "-")));
+        const next = Math.max(1, (Number.isFinite(now) ? now : 1) + (key.k === "up" ? 1 : -1));
+        return { state: { ...set(String(next)).state!, fresh: true } };
+      }
+      return { state: { ...s, focus: (s.focus + (key.k === "up" ? n - 1 : 1)) % n, fresh: true } };
+    }
     case "right":
       // ► opens PmtAt's list, as on the handheld.
       if (field.key === "at") return { state: { ...s, list: openList(AT, PMT_AT, s.values[AT] ?? "") } };
@@ -162,14 +169,15 @@ export function FinanceSolver({
       aria-label="Finance Solver"
       className="absolute inset-0 flex animate-fade flex-col bg-casScreen font-casui text-[3.9cqw]"
     >
-      <div className="border-b-[0.25cqw] border-casRule px-[1.4cqw] pb-[1.2cqw] pt-[1.4cqw] text-[4.3cqw] font-bold">
+      {/* Laid out as the handheld lays it out (checked on a real CX II CAS): the title over an inset rule, each label left of its box, rows 23 of its 240 px tall and 4 apart. */}
+      <div className="mx-[1.6cqw] border-b-[0.3cqw] border-casRule px-[0.4cqw] pb-[1.2cqw] pt-[1.4cqw] text-[4.6cqw] font-bold leading-tight">
         Finance Solver
       </div>
       <div className="flex min-h-0 flex-1 pr-[1cqw]">
       <div
         ref={setList}
         data-scroll
-        className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(min(max-content,100%),1fr)] items-center gap-x-[2cqw] gap-y-[1.8cqw] overflow-y-auto py-[1.4cqw] pl-[2cqw] pr-[3cqw] scrollbar-none"
+        className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] content-start items-center gap-x-[2.6cqw] gap-y-[1.25cqw] overflow-y-auto pb-[1.4cqw] pt-[1.6cqw] pl-[3cqw] pr-[4cqw] scrollbar-none"
       >
         {FIELDS.map((f, i) => {
           const focused = i === state.focus;
@@ -186,7 +194,7 @@ export function FinanceSolver({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => (at ? onOpenList() : onFocus(i))}
                 className={cn(
-                  "flex h-[6.6cqw] items-center justify-between text-left",
+                  "flex h-[7.2cqw] items-center justify-between text-left",
                   focused ? "border-[0.4cqw] border-casSelect" : "border-[0.25cqw] border-casInk",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}
               >
@@ -198,10 +206,12 @@ export function FinanceSolver({
                     <span className="ml-px h-[4cqw] w-px bg-casInk motion-safe:animate-casblink" />
                   )}
                 </span>
-                <span className="flex h-full w-[5cqw] shrink-0 items-center justify-center border-l-[0.25cqw] border-casInk">
+                <span className="flex h-full w-[6.6cqw] shrink-0 items-center justify-center border-l-[0.25cqw] border-casInk">
                   {spinner ? (
-                    <svg aria-hidden viewBox="0 0 6 10" className="h-[2cqw]">
-                      <path d="M3 0.5 L5.5 4 L0.5 4 Z M3 9.5 L5.5 6 L0.5 6 Z" fill="currentColor" />
+                    <svg aria-hidden viewBox="0 0 6 10" className="h-[4.6cqw]">
+                      <path d="M3 0.5 L5.5 4 L0.5 4 Z" fill="currentColor" />
+                      {/* ▼ is greyed at 1, the least it goes to. */}
+                      <path d="M3 9.5 L5.5 6 L0.5 6 Z" fill="currentColor" opacity={Number(state.values[i]) <= 1 ? 0.3 : 1} />
                     </svg>
                   ) : (
                     <DropArrow open={at && Boolean(state.list)} />
@@ -214,7 +224,7 @@ export function FinanceSolver({
       </div>
       <ScrollBar target={list} />
       </div>
-      <div className="flex h-[16cqw] shrink-0 flex-col items-center justify-center gap-[1.4cqw] border-t-[0.5cqw] border-casRule text-casLabel">
+      <div className="flex h-[16cqw] shrink-0 flex-col items-center justify-center gap-[1.4cqw] mx-[1.6cqw] border-t-[0.5cqw] border-casRule text-casLabel">
         {solvable && <span>Enter works this one out from the others</span>}
         <span>{field.help}</span>
       </div>

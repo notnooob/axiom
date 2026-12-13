@@ -14,6 +14,8 @@ export type Setup = {
   text: "Small" | "Medium" | "Large";
   haptics: boolean;
   keypad: "ABC" | "QWERTY";
+  /** Where the keypad goes under the screen (phones and narrow windows): Compact fits it all on screen; Classic is the handheld's, touchpad and all. */
+  keypadStyle: "Compact" | "Classic";
   /** On large screens only: a phone has no other way to type. */
   showKeypad: boolean;
   start: "Home" | "Last Document";
@@ -31,6 +33,7 @@ export const DEFAULT_SETUP: Setup = {
   text: "Medium",
   haptics: true,
   keypad: "ABC",
+  keypadStyle: "Compact",
   showKeypad: true,
   start: "Home",
   motion: "System",
@@ -44,28 +47,38 @@ export const TEXT_SCALE: Record<Setup["text"], number> = { Small: 0.88, Medium: 
 export const SETUP_OPTIONS = {
   text: ["Small", "Medium", "Large"],
   keypad: ["ABC", "QWERTY"],
+  keypadStyle: ["Compact", "Classic"],
   start: ["Home", "Last Document"],
   motion: ["System", "On", "Off"],
 } as const satisfies Partial<Record<keyof Setup, readonly string[]>>;
 
 const pick = <T extends string>(options: readonly T[], v: string | undefined, fallback: T): T => (options.includes(v as T) ? (v as T) : fallback);
 
-/** The saved setup, with Axiom's newer settings filled in for a setup saved before they existed. */
-export function loadSetup(): Setup {
-  return { ...DEFAULT_SETUP, ...pref<Partial<Setup>>("setup", {}) };
+/** A phone: a touch screen whose shorter side is under 600px, either way up (an iPad's is 744 or more). */
+const PHONE = "(pointer: coarse) and (max-width: 599.98px), (pointer: coarse) and (max-height: 599.98px)";
+export const isPhone = () => typeof window !== "undefined" && Boolean(window.matchMedia?.(PHONE).matches);
+
+/**
+ * The saved setup, with Axiom's newer settings filled in for a setup saved
+ * before they existed. A phone starts on the QWERTY keypad, as its own
+ * keyboard is, until the student picks a layout.
+ */
+export function loadSetup(phone = isPhone()): Setup {
+  return { ...DEFAULT_SETUP, ...(phone ? { keypad: "QWERTY" as const } : {}), ...pref<Partial<Setup>>("setup", {}) };
 }
 
 /**
- * The Handheld Setup wizard's answer, `setup:{text}:{haptics}:{keypad}:{showKeypad}:{start}:{motion}:{sounds}`;
+ * The Handheld Setup wizard's answer, `setup:{text}:{haptics}:{keypad}:{showKeypad}:{start}:{motion}:{sounds}:{keypadStyle}`;
  * anything unknown stays at its default. The volume and the maths face (which
  * the wizard doesn't have) stay as they were.
  */
 export function parseSetup(built: string, volume = DEFAULT_SETUP.volume, mathFont = DEFAULT_SETUP.mathFont): Setup {
-  const [text, haptics, keypad, showKeypad, start, motion, sounds] = built.replace(/^setup:/, "").split(":");
+  const [text, haptics, keypad, showKeypad, start, motion, sounds, keypadStyle] = built.replace(/^setup:/, "").split(":");
   return {
     text: pick(SETUP_OPTIONS.text, text, DEFAULT_SETUP.text),
     haptics: haptics === undefined ? DEFAULT_SETUP.haptics : haptics === "Yes",
     keypad: pick(SETUP_OPTIONS.keypad, keypad, DEFAULT_SETUP.keypad),
+    keypadStyle: pick(SETUP_OPTIONS.keypadStyle, keypadStyle, DEFAULT_SETUP.keypadStyle),
     showKeypad: showKeypad === undefined ? DEFAULT_SETUP.showKeypad : showKeypad === "Yes",
     start: pick(SETUP_OPTIONS.start, start, DEFAULT_SETUP.start),
     motion: pick(SETUP_OPTIONS.motion, motion, DEFAULT_SETUP.motion),

@@ -22,8 +22,15 @@ export function ProfilesMenu({
   onCreate,
   onUpdate,
   onRemove,
+  label = "auto",
+  side = "bottom",
+  align = "end",
 }: {
   className?: string;
+  /** The profile's name beside the icon: below lg only the icon ("auto"), never ("icon"), or always ("full"). */
+  label?: "auto" | "icon" | "full";
+  side?: "top" | "bottom";
+  align?: "start" | "center" | "end";
   profiles: Profile[];
   /** The profile whose settings and look match this document's now. */
   current: Profile | null;
@@ -45,11 +52,11 @@ export function ProfilesMenu({
   };
 
   return (
-    <Popover open={open} onOpenChange={close} side="bottom" align="end" sideOffset={6}>
+    <Popover open={open} onOpenChange={close} side={side} align={align} sideOffset={6}>
       <PopoverTrigger>
         <Button variant="outline" size="sm" aria-label="Profiles" className={cn("min-w-0", className)}>
           <Layers size={14} aria-hidden />
-          <span aria-hidden className="min-w-0 max-w-36 truncate max-lg:hidden">
+          <span aria-hidden className={cn("min-w-0 max-w-36 truncate", label === "auto" && "max-lg:hidden", label === "icon" && "hidden")}>
             {current?.name ?? "Profiles"}
           </span>
         </Button>

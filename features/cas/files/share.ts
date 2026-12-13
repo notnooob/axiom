@@ -200,7 +200,7 @@ export function checkSaved(value: unknown): Saved | null {
 
 /**
  * An .axiom file: a document exactly as Axiom keeps it (JSON), so nothing is
- * lost the way it can be in a .tns (Axiom's .tns writing is experimental).
+ * lost the way it can be in a .tns (what the handheld's pages can't hold, such as 3D graphs).
  */
 export const AXIOM_EXT = ".axiom";
 export const axiomFile = (saved: Saved) => JSON.stringify(saved);

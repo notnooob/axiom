@@ -5,6 +5,7 @@
  * assistant, and as TI's Notes XML (r2dtotree) for .tns export.
  */
 import type { NotesMath, NotesRun, NotesStyle } from "../state/document";
+import { notesTree } from "./tns";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const ZW = /​/g;
@@ -22,16 +23,19 @@ export const isMath = (r: NotesRun): r is NotesMath => typeof r === "object" && 
 // ---- Model → editor HTML
 
 /**
- * A maths box: its input (editable) and result. The box itself isn't
- * editable text, so the caret steps over it; a zero-width space after it
- * gives the caret somewhere to land at the end of a line.
+ * A maths box: its input and result as linear text (data-in, data-out: what's
+ * saved and evaluated), and the places the page draws them in 2D (data-view,
+ * data-view-out). The input text holds the caret while the box is edited but
+ * isn't seen; the page's 2D editor is. The box itself isn't editable text, so
+ * the caret steps over it; a zero-width space after it gives the caret
+ * somewhere to land at the end of a line.
  */
 export function mathBoxHtml(r: NotesMath, mark = false): string {
   const flags = `${r.approx ? " data-approx" : ""}${r.hideIn ? " data-hide-in" : ""}${r.hideOut ? " data-hide-out" : ""}${r.inactive ? " data-inactive" : ""}${r.warn ? ` data-warn="${esc(r.warn)}"` : ""}${mark ? " data-new" : ""}`;
   return (
     `<span data-math${flags} contenteditable="false" class="nb-box nb-math">` +
-    `<span data-in contenteditable="true" spellcheck="false">${esc(r.math)}</span>` +
-    `<span data-out${r.out?.startsWith("Error") ? " data-error" : ""}>${r.out !== undefined ? esc(r.out) : ""}</span></span>​`
+    `<span data-in contenteditable="true" spellcheck="false">${esc(r.math)}</span><span data-view></span>` +
+    `<span data-out${r.out?.startsWith("Error") ? " data-error" : ""}>${r.out !== undefined ? esc(r.out) : ""}</span><span data-view-out></span></span>​`
   );
 }
 
@@ -188,50 +192,11 @@ export function runText(r: NotesRun): string {
 // ---- TI's Notes XML
 
 /**
- * The page as TI's r2dtotree. Experimental, like all of export: text, its
- * formatting, and maths boxes with their results; chem boxes and comments go
- * as text, and sliders are left out.
+ * The page as TI's r2dtotree (tns.ts writes it): text and its formatting,
+ * maths boxes with their results, chem boxes, and comments as the handheld
+ * writes them; sliders are left out.
  */
-export function notesFmtxt(paras: NotesRun[][]): string {
-  const styles: NotesStyle[] = [{}];
-  const fmt = (st: NotesStyle) => {
-    let i = styles.findIndex((x) => same(x, st));
-    if (i < 0) i = styles.push(st) - 1;
-    return i;
-  };
-  const word = (t: string, f: number) => `<leaf name="1word" np="1" id0="${f}" pp0="${t.length}">${esc(t)}</leaf>`;
-  const body = (paras.length ? paras : [[]])
-    .map((p) => {
-      const runs = p
-        .map((r) => {
-          if (isMath(r)) {
-            const out = r.out ?? "";
-            return (
-              `<node name="0el" flags="8" id0="0"><mbox><attr iomode="1" digits="0" angle="0" symbol="1" wrap="true" warn="true" comp="2" active="true" id0="0"/>` +
-              `<out><full>${esc(out)}</full><warn>{}</warn><err>0</err></out></mbox>` +
-              `<node name="0el" id0="0"><leaf name="0text" np="1" id0="0" pp0="${r.math.length}">${esc(r.math)}</leaf></node>` +
-              `<node name="0el" id0="0"><leaf name="0text" readonly="1" np="1" id0="0" pp0="${out.length}">${esc(out)}</leaf></node></node>`
-            );
-          }
-          if (typeof r === "string") return word(r, 0);
-          if ("text" in r) return word(r.text, fmt(r));
-          // A slider has no place in TI's text: its variable is what's kept.
-          if ("slider" in r) return "";
-          return word("chem" in r ? r.chem : `${r.by}: ${r.comment}`, 0);
-        })
-        .join("");
-      return `<node name="1para"><node name="1rtline">${runs || word("", 0)}</node></node>`;
-    })
-    .join("");
-  const entries = styles
-    .map(
-      (st, i) =>
-        `<formatEntry entryIndex="${i}" entryID="${i}" entryRefCnt="1" tc="0" fc="268435199" fs="${st.size ?? 11}" fst="${(st.b ? 1 : 0) | (st.i ? 2 : 0)}" cc="0" ` +
-        `fest="${st.s ? 1 : 0}" feun="${st.u ? 1 : 0}" fesub="${st.sub ? 1 : 0}" fesup="${st.sup ? 1 : 0}" fn0="${st.serif ? "TI-Nspire" : "TI-Nspire Sans"}"></formatEntry>`,
-    )
-    .join("");
-  return `<r2dtotree version="1"><formatManager tableSize="${styles.length}" capacity="${styles.length}">${entries}</formatManager><node name="1doc">${body}</node></r2dtotree>`;
-}
+export const notesFmtxt = (paras: NotesRun[][]): string => notesTree(paras);
 
 /** The sliders the text places, by name. */
 export const placedSliders = (paras: NotesRun[][]): Set<string> => new Set(paras.flatMap((p) => p.flatMap((r) => (typeof r === "object" && "slider" in r ? [r.slider] : []))));

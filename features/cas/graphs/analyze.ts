@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import type { Giac } from "../engine/evaluate";
-import type { AnalyzeKind, GraphWindow, Mark, Samples } from "./model";
+import type { AnalyzeKind, GraphWindow, Mark, Samples, TraceStop } from "./model";
 
 /**
  * Numbers for the Graphs page, from the engine: plot samples, a function's
@@ -50,12 +50,12 @@ export async function sampleGrid(giac: Giac, rel: string, n: number, w: GraphWin
 }
 
 /** A parametric curve's points at t = tmin, tmin + tstep, … up to tmax. */
-export type ParSamples = { n: number; pts: [number, number][] };
+export type ParSamples = { n: number; polar?: boolean; pts: [number, number][] };
 
 export async function sampleParametric(
   giac: Giac,
   names: [string, string],
-  c: { n: number; tmin: number; tmax: number; tstep: number },
+  c: { n: number; polar?: boolean; tmin: number; tmax: number; tstep: number },
 ): Promise<ParSamples> {
   const count = Math.min(2000, Math.floor((c.tmax - c.tmin) / c.tstep + 1e-9));
   const raw = await giac(
@@ -66,7 +66,7 @@ export async function sampleParametric(
     .replace(/^\[\[|\]\]$/g, "")
     .split("],[")
     .map((p) => p.split(",").map((t) => (/^[-+0-9.eE]+$/.test(t.trim()) ? Number(t) : NaN)) as [number, number]);
-  return { n: c.n, pts };
+  return { n: c.n, ...(c.polar ? { polar: true } : {}), pts };
 }
 
 export async function valueAt(giac: Giac, f: string, x: number): Promise<number> {
@@ -215,6 +215,30 @@ export async function rootsIn(giac: Giac, equation: string, a: number, b: number
 /** The leftmost root of an equation on [a,b], or NaN. */
 export async function rootIn(giac: Giac, equation: string, a: number, b: number, touch = true): Promise<number> {
   return (await rootsIn(giac, equation, a, b, touch, true))[0] ?? NaN;
+}
+
+/**
+ * Where Graph Trace stops and what it calls the place, as the handheld's trace
+ * does: each zero, minimum and maximum in the window, and the y-intercept.
+ * Where two meet, a zero wins over the y-intercept, which wins over an
+ * extremum (x³−3x at 0 reads "zero"; x²−4 at 0 reads "y-intercept").
+ */
+export async function traceStops(giac: Giac, f: string, w: GraphWindow): Promise<TraceStop[]> {
+  const found: TraceStop[] = [];
+  const add = (x: number, label: TraceStop["label"]) => {
+    if (Number.isFinite(x) && !found.some((s) => Math.abs(s.x - x) <= 1e-9 * Math.max(1, Math.abs(x)))) found.push({ x, label });
+  };
+  for (const x of await rootsIn(giac, `${f}(x_)=0`, w.xmin, w.xmax)) add(x, "zero");
+  if (w.xmin < 0 && w.xmax > 0 && Number.isFinite(await valueAt(giac, f, 0))) add(0, "y-intercept");
+  // f′ changes sign at an extremum (touch=false: x³ has none at 0); the neighbours say which.
+  const h = (w.xmax - w.xmin) * 1e-4;
+  for (const x of await rootsIn(giac, `diff(${f}(x_),x_)=0`, w.xmin, w.xmax, false)) {
+    const [l, m, r] = parseNumbers(await giac(`evalf([${f}(${num(x - h)}),${f}(${num(x)}),${f}(${num(x + h)})])`));
+    if (!Number.isFinite(l!) || !Number.isFinite(m!) || !Number.isFinite(r!)) continue;
+    if (m! <= l! && m! <= r!) add(x, "minimum");
+    else if (m! >= l! && m! >= r!) add(x, "maximum");
+  }
+  return found.sort((p, q) => p.x - q.x);
 }
 
 /** Run an Analyze Graph tool over [a,b]. Null when nothing is found there. */

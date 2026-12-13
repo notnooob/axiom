@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { blockedIn } from "./restrict";
-import { isCommand, mapAst, parse, ParseError, sym, type Ast } from "../math/ast";
+import { isCommand, mapAst, num, parse, ParseError, sym, type Ast } from "../math/ast";
 import { print } from "../math/print";
-import { decimalArithmetic } from "./decimal";
+import { decimalArithmetic, parseDecimal } from "./decimal";
 import { EngineError, format, formatFloat, numericValue, shownDecimal, unrounded } from "./format";
 import { STAT_COMMANDS } from "./stats";
 import { TEST_COMMANDS } from "./stats-tests";
 import { BUILTINS } from "../math/builtins";
 import { rootIn, rootsIn } from "../graphs/analyze";
-import { defineParts, handheldForms, heavy, lineAt, RENAME_IN, toGiac, translate, UnsupportedError } from "./translate";
+import { angleBaseConversion } from "./eval-convert";
+import { inRadians, limitSides } from "./eval-limit";
+import { eigenvalues } from "./eigen";
+import { defineParts, handheldForms, heavy, lineAt, RENAME_IN, RENAME_OUT, toGiac, translate, UnsupportedError } from "./translate";
 import { inputWarning, warning, type Warning } from "./warnings";
 import { programEntry, type ProgramIO } from "./eval-program";
 import { factorCommand, vectorConversion } from "./eval-matrix";
 import { correlationMatrix, statistics, statResults, statVariables } from "./eval-stats";
 import { copyVar, financeCalls, numericFinance, OMITTED } from "./eval-finance";
 import { domainCommand } from "./eval-domain";
+import { joinRelations, oriented, relationEntry } from "./eval-relation";
 import { familyText, frac, intoPeriod, type PiFrac } from "./domain";
+import { inBase, setNumberStyle } from "./number-style";
+import { hasUnitSymbols, isUnitName, showUnits, UnitsError } from "./units";
 
 /**
  * One entry-line evaluation: entry-line text in, the answer out. The
@@ -24,13 +30,25 @@ import { familyText, frac, intoPeriod, type PiFrac } from "./domain";
  * the parity script) so both run exactly this code.
  */
 export type Settings = {
-  angle: "rad" | "deg";
+  angle: "rad" | "deg" | "grad";
   /** Auto approximates only when the input has a decimal; Approximate always. */
   mode: "auto" | "exact" | "approx";
-  /** Float n display digits. */
+  /** Float n display digits (12 is Float). */
   digits: number;
+  /** Fix n display digits: n places after the point, in place of Float's digits (number-style.ts). */
+  fix?: number;
+  /** Exponential Format: Normal (unset), Scientific or Engineering. */
+  exp?: "normal" | "sci" | "eng";
   /** Polar shows every complex answer as ℯ^(iθ)·r (or r∠θ in degrees). */
   complex: "real" | "rect" | "polar";
+  /** CAS Mode: On (unset), Exact Arithmetic (exact numbers, no algebra) or Off (decimals for anything irrational, no algebra). */
+  cas?: "on" | "exact" | "off";
+  /** Vector Format: a 2- or 3-element vector answer shown as ▶Polar, ▶Cylind or ▶Sphere would show it. */
+  vector?: "rect" | "cyl" | "sph";
+  /** Base: whole numbers in answers written as 0h… or 0b… (number-style.ts). */
+  base?: "dec" | "hex" | "bin";
+  /** Unit System: the units an answer with units is shown in, SI or Eng/US (units.ts). */
+  units?: "si" | "us";
 };
 
 export const DEFAULT_SETTINGS: Settings = { angle: "rad", mode: "auto", digits: 6, complex: "real" };
@@ -50,7 +68,8 @@ export function setupCommands(s: Settings): string[] {
   return [
     "xcas_mode(0)",
     "all_trig_solutions:=1",
-    `angle_radian:=${s.angle === "rad" ? 1 : 0}`,
+    // Giac's angle unit: 1 radians, 0 degrees, 2 gradians.
+    `angle_radian:=${s.angle === "rad" ? 1 : s.angle === "deg" ? 0 : 2}`,
     `complex_mode:=${s.complex === "real" ? 0 : 1}`,
     EPSILON,
   ];
@@ -90,19 +109,201 @@ export async function evaluate(
     values?: boolean;
     /** How a running program asks the student for input (Request) or shows a message (Text). */
     io?: ProgramIO;
+    /**
+     * A step inside another entry (a conversion's operand, a program's line):
+     * its answer feeds the entry, so CAS Mode, Vector Format and Base, which
+     * only change how the entry's answer is shown, are left to the entry.
+     */
+    nested?: boolean;
   },
 ): Promise<EvalResult> {
   // Press-to-Test's switched-off commands (restrict.ts), refused before anything runs.
   const off = blockedIn(text);
   if (off) return { ok: false, error: `Error: ${off} is disabled in Press-to-Test` };
+  // Fix n and the exponential format write every decimal the entry shows.
+  const was = setNumberStyle({ fix: opts.settings.fix, exp: opts.settings.exp });
   // Whatever goes wrong inside, the entry answers with an error rather than throwing.
   try {
-    return await evaluateText(text, giac, opts);
+    if (opts.nested || opts.settings.mode !== "exact") {
+      const r = await evaluateText(text, giac, opts);
+      return opts.nested ? r : await asSettingsShow(r, text, giac, opts);
+    }
+    return await withExactValues(text, giac, async () => asSettingsShow(await evaluateText(text, giac, opts), text, giac, opts));
   } catch (e) {
     if (e instanceof EngineError) return { ok: false, error: e.message };
     if (e instanceof UnsupportedError) return { ok: false, error: "Error: Not available here yet" };
     return { ok: false, error: "Error: Invalid input" };
+  } finally {
+    setNumberStyle(was);
   }
+}
+
+/**
+ * Exact mode works every decimal as the fraction it is, the stored ones too:
+ * Define f(x)=a·(x−25)²+4.5 in Auto, then in Exact solve(f(50)=0,a) is
+ * a=−9/1250, not −0.0072, as on the handheld. translate() already turns the
+ * decimals typed in the entry into fractions; this does the same for the
+ * variables, functions and programs the entry names (0.5→b is 1/2, and a
+ * Func with 0.5→t in it answers 1, not 1.). Each one holding a decimal is
+ * swapped for its exact() for the entry and put back after, so the stored
+ * 4.5 is still 4.5 back in Auto, as the handheld keeps it. One the entry
+ * stores or deletes itself keeps what the entry left. All of this was
+ * checked on a real CX II CAS.
+ */
+async function withExactValues(text: string, giac: Giac, run: () => Promise<EvalResult>): Promise<EvalResult> {
+  const names = (await giac("VARS()")).replace(/^\[|\]$/g, "").split(",").map((n) => n.trim()).filter((n) => /^[A-Za-z_]\w*$/.test(n));
+  const named = names.filter((n) => {
+    const shown = (RENAME_OUT[n] ?? n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}_.])${shown}(?![\\p{L}\\p{N}_])`, "u").test(text);
+  });
+  const swapped: { name: string; keep: string; exact: string }[] = [];
+  for (const name of named) {
+    const value = await giac(name);
+    if (/error/i.test(value) || !/\d\.|\.\d|\de[-+]?\d/.test(value)) continue;
+    const keep = `axexact${swapped.length}_`;
+    await giac(`${keep}:=${name}`);
+    const exact = await giac(`${name}:=exact(eval(${name}))`);
+    swapped.push({ name, keep, exact });
+  }
+  let r: EvalResult | undefined;
+  try {
+    return (r = await run());
+  } finally {
+    for (const { name, keep, exact } of swapped) {
+      const own = r?.ok && [r.definition, ...(r.definitions ?? [])].some((d) => d !== undefined && (d.startsWith(`${name}:=`) || d.startsWith(`${name}(`) || d === `purge(${name})`));
+      if (!own && (await giac(name)) === exact) await giac(`${name}:=${keep}`);
+      await giac(`purge(${keep})`);
+    }
+  }
+}
+
+/** evaluate for a step inside an entry (see `nested`). */
+const nested: typeof evaluate = (t, g, o) => evaluate(t, g, { ...o, nested: true });
+
+const CAS_RESTRICTED = "Error: CAS computations are restricted in CAS Off and Exact Arithmetic modes.";
+/** Names in an answer that aren't unknowns. */
+const NOT_UNKNOWNS = new Set(["π", "ℯ", "i", "∞", "undef", "Done", "true", "false"]);
+
+/** Whether an answer has an unknown left in it (x+x is 2·x): what CAS Off and Exact Arithmetic refuse. */
+function hasUnknown(a: Ast): boolean {
+  let found = false;
+  mapAst(a, (x) => {
+    if (x.k === "sym" && !NOT_UNKNOWNS.has(x.name) && !isUnitName(x.name)) found = true;
+    return x;
+  });
+  return found;
+}
+
+/** Whether an answer is whole numbers and fractions only (2²·3, 7/12, {1/2,3}), which CAS Off keeps exact. */
+function rational(a: Ast): boolean {
+  switch (a.k) {
+    case "num":
+    case "str":
+      return true;
+    case "neg":
+      return rational(a.a);
+    case "bin":
+      return ["+", "-", "−", "·", "*", "×", "/"].includes(a.op) ? rational(a.a) && rational(a.b) : a.op === "^" ? rational(a.a) && a.b.k === "num" && /^\d+$/.test(a.b.v) : false;
+    case "list":
+      return a.items.every(rational);
+    case "mat":
+      return a.rows.every((r) => r.every(rational));
+    case "sym":
+      return ["Done", "true", "false", "undef"].includes(a.name);
+    default:
+      return false;
+  }
+}
+
+/** A vector answer: a 2- or 3-element row or column. */
+const isVector = (a: Ast): boolean => a.k === "mat" && ((a.rows.length === 1 && [2, 3].includes(a.rows[0]!.length)) || ([2, 3].includes(a.rows.length) && a.rows.every((r) => r.length === 1)));
+
+/**
+ * The entry's answer as the Document Settings that only change how it's
+ * shown want it, each checked in TI's software: CAS Off and Exact
+ * Arithmetic refuse an answer with an unknown in it (x+x, solve) and CAS Off
+ * turns an irrational answer into a decimal (√8 is 2.82843, √2·√2 stays 2);
+ * Cylindrical and Spherical show a vector as ▶Cylind and ▶Sphere do (a
+ * 2-element one as ▶Polar); Hex and Binary write its whole numbers in base.
+ */
+async function asSettingsShow(r: EvalResult, text: string, giac: Giac, opts: Parameters<typeof evaluate>[2]): Promise<EvalResult> {
+  if (!r.ok) return r;
+  const s = opts.settings;
+  let out = r;
+  if (hasUnitSymbols(out.output)) {
+    const output = unitsShown(() => showUnits(r.output, { us: s.units === "us", digits: s.digits }));
+    if (typeof output === "string") return { ok: false, input: r.input, error: output };
+    out = { ...out, output, outputText: print(output) };
+  }
+  if ((s.cas === "exact" || s.cas === "off") && !r.definition && !r.definitions?.length && hasUnknown(r.output)) return { ok: false, input: r.input, error: CAS_RESTRICTED };
+  if (s.cas === "off" && !rational(r.output)) {
+    const approx = await nested(text, giac, { ...opts, approx: true });
+    if (approx.ok) out = { ...approx, input: r.input };
+  }
+  if (s.vector && s.vector !== "rect" && isVector(out.output) && !/▶(Polar|Cylind|Sphere|Rect)\s*$/.test(text)) {
+    const n = out.output.k === "mat" ? Math.max(out.output.rows.length, out.output.rows[0]!.length) : 0;
+    const shown = await nested(`${print(out.output)}${n === 2 ? "▶Polar" : s.vector === "cyl" ? "▶Cylind" : "▶Sphere"}`, giac, opts);
+    if (shown.ok) out = { ...out, output: shown.output, outputText: shown.outputText };
+  }
+  if (s.base === "hex" || s.base === "bin") {
+    const output = inBase(out.output, s.base);
+    if (output !== out.output) out = { ...out, output, outputText: print(output) };
+  }
+  return out;
+}
+
+/** showUnits' answer, or its error message. */
+function unitsShown(show: () => Ast): Ast | string {
+  try {
+    return show();
+  } catch (e) {
+    if (e instanceof UnitsError) return e.message;
+    throw e;
+  }
+}
+
+/**
+ * ▶ to units (1_ft▶_m), tmpCnv and ΔtmpCnv: the value worked out, then shown
+ * in the units asked for rather than the Unit System's.
+ */
+async function unitConversion(input: Ast, giac: Giac, opts: Parameters<typeof evaluate>[2]): Promise<EvalResult | null> {
+  let value: Ast | undefined;
+  let target: Ast | undefined;
+  if (input.k === "post" && input.op.startsWith("▶_")) {
+    value = input.a;
+    try {
+      target = parse(input.op.slice(1));
+    } catch {
+      return { ok: false, input, error: "Error: Syntax" };
+    }
+  } else if (input.k === "call" && (input.f === "tmpCnv" || input.f === "ΔtmpCnv")) {
+    if (input.args.length !== 2) return { ok: false, input, error: "Error: Too few arguments" };
+    [value, target] = input.args as [Ast, Ast];
+  } else return null;
+  const r = await nested(print(value), giac, opts);
+  if (!r.ok) return { ...r, input };
+  const output = unitsShown(() => showUnits(r.output, { us: opts.settings.units === "us", digits: opts.settings.digits, target, delta: input.k === "call" && input.f === "ΔtmpCnv" }));
+  if (typeof output === "string") return { ok: false, input, error: output };
+  return { ok: true, input, output, outputText: print(output) };
+}
+
+/**
+ * eigVl of a real matrix with real eigenvalues, in the handheld's order
+ * (eigen.ts), in decimals as it always gives them. Anything else (complex
+ * eigenvalues, symbols) is left to Giac, which says so as the handheld does.
+ */
+async function eigenvalueList(input: Ast, opts: { settings: Settings; ans?: Ast }, run: (t: string) => Promise<EvalResult>): Promise<EvalResult | null> {
+  if (input.k !== "call" || input.f !== "eigVl" || input.args.length !== 1) return null;
+  const r = await run(`approx(${print(withAnswer(input.args[0]!, opts.ans))})`);
+  if (!r.ok || r.output.k !== "mat") return null;
+  const m = r.output.rows.map((row) => row.map((x) => numericValue(unrounded(x))));
+  const values = eigenvalues(m);
+  if (!values || values.some((v) => v.im !== 0)) return null;
+  // What rounding leaves of a zero eigenvalue (2.2E−16 for [[1,1][1,1]]) is 0., as on the handheld.
+  const size = Math.max(...m.flat().map(Math.abs), 1);
+  const items = values.map((v) => shownDecimal(Math.abs(v.re) < 1e-12 * size ? 0 : v.re, opts.settings.digits));
+  const output: Ast = { k: "list", items };
+  return { ok: true, input, output, outputText: print(output) };
 }
 
 const SOLVE_LIKE = new Set(["solve", "cSolve", "zeros", "cZeros", "nSolve"]);
@@ -207,8 +408,8 @@ function namesAns(a: Ast): boolean {
   return found;
 }
 
-/** The last answer put in where ans is named. */
-const withAnswer = (a: Ast, ans: Ast | undefined): Ast => (ans ? mapAst(a, (x) => (isAns(x) ? ans : x)) : a);
+/** The last answer put in where ans is named; the history shows the entry this way too (x+1, then −x reads x+1−x). */
+export const withAnswer = (a: Ast, ans: Ast | undefined): Ast => (ans ? mapAst(a, (x) => (isAns(x) ? ans : x)) : a);
 
 /** Commands that rewrite an expression's form without changing its value. */
 const FORM_COMMANDS = new Set(["factor", "cFactor", "expand", "comDenom", "propFrac", "tExpand", "tCollect"]);
@@ -266,16 +467,38 @@ async function formOnParts(
   return { ok: true, input, output, outputText: print(output) };
 }
 
-async function evaluateText(
-  typedText: string,
-  giac: Giac,
-  opts: { settings: Settings; ans?: Ast; approx?: boolean; seen?: Set<string>; values?: boolean; io?: ProgramIO },
-): Promise<EvalResult> {
+type TextOpts = { settings: Settings; ans?: Ast; approx?: boolean; seen?: Set<string>; values?: boolean; io?: ProgramIO };
+
+/**
+ * An entry, with a library object it names as lib\obj written that way in
+ * the answer too: the engine knows it as lib.obj, and an object the open
+ * document doesn't have yet comes back unworked as vslib\area(3), as the
+ * handheld shows it (checked on a real CX II CAS).
+ */
+async function evaluateText(typedText: string, giac: Giac, opts: TextOpts): Promise<EvalResult> {
+  const typed = new Map<string, string>();
+  for (const m of typedText.matchAll(/(?:^|[^\w.\\])([A-Za-z][A-Za-z0-9]*)\\([A-Za-z]\w*)/g)) typed.set(`${m[1]}.${m[2]}`.toLowerCase(), `${m[1]}\\${m[2]}`);
+  const r = await evaluateTyped(typedText, giac, opts);
+  if (!typed.size || !r.ok) return r;
+  let renamed = false;
+  const back = (x: Ast): Ast => {
+    const to = x.k === "call" ? typed.get(x.f.toLowerCase()) : x.k === "sym" ? typed.get(x.name.toLowerCase()) : undefined;
+    if (!to) return x;
+    renamed = true;
+    return x.k === "call" ? { ...x, f: to } : { k: "sym", name: to };
+  };
+  // The entry too, which history shows: as typed, lib\obj, not the engine's lib.obj.
+  const input = mapAst(r.input, back);
+  const output = mapAst(r.output, back);
+  return renamed ? { ...r, input, output, outputText: print(output) } : r;
+}
+
+async function evaluateTyped(typedText: string, giac: Giac, opts: TextOpts): Promise<EvalResult> {
   // A library object, lib\obj, is kept as the group name lib.obj (files/library.ts).
   typedText = typedText.replace(/(^|[^\w.\\])([A-Za-z][A-Za-z0-9]*)\\([A-Za-z]\w*)/g, "$1$2.$3");
-  const program = await programEntry(typedText, giac, opts, evaluate);
+  const program = await programEntry(typedText, giac, opts, nested);
   if (program) return program;
-  const factors = await factorCommand(typedText, giac, opts, evaluate);
+  const factors = await factorCommand(typedText, giac, opts, nested);
   if (factors) return factors;
   const text = onAns(typedText);
   let input: Ast;
@@ -287,8 +510,35 @@ async function evaluateText(
   }
   const refused = inputError(input);
   if (refused) return { ok: false, input, error: refused };
-  const vector = await vectorConversion(input, giac, opts, evaluate);
+  const vector = await vectorConversion(input, giac, opts, nested);
   if (vector) return vector;
+  const units = await unitConversion(input, giac, opts);
+  if (units) return units;
+  const converted = await angleBaseConversion(
+    input,
+    (t, s) => nested(t, giac, { ...opts, settings: { ...opts.settings, ...s } }),
+    opts.settings,
+    async (t) => {
+      try {
+        // Each decimal as the fraction it is (335.11 is 33511/100): Giac keeps a decimal as a double, whatever the digits asked for.
+        const exact = mapAst(parse(t), (x) => {
+          const d = x.k === "num" && /[.E]/.test(x.v) ? parseDecimal(x.v.replace(/\.$/, "")) : null;
+          return d ? { k: "num", v: d.e < 0 ? `(${d.c}/1${"0".repeat(-d.e)})` : `${d.c}${"0".repeat(d.e)}` } : x;
+        });
+        return (await giac(`evalf(${translate(exact, { angle: opts.settings.angle, mode: opts.settings.mode }).giac},20)`)).trim();
+      } catch {
+        return null;
+      }
+    },
+  );
+  if (converted) return converted;
+  const inner = (t: string, s?: Partial<Settings>) => nested(t, giac, { ...opts, settings: { ...opts.settings, ...s } });
+  const radians = await inRadians(input, giac, opts.settings, inner);
+  if (radians) return radians;
+  const sides = await limitSides(input, giac, opts.settings, inner);
+  if (sides) return sides;
+  const eigen = await eigenvalueList(input, opts, inner);
+  if (eigen) return eigen;
   if (input.k === "bin" && input.op === ":") return statements(input, giac, opts);
   // With no answer before it (a new document), ans is an error,
   // never whatever Giac last worked out.
@@ -335,7 +585,7 @@ async function evaluateText(
   if (fin) typed = fin;
   const withAns = await storedVariables(typed, giac);
   if (typeof withAns === "string") return { ok: false, input, error: withAns };
-  const dom = await domainCommand(input, withAns, giac, opts.settings, (t) => evaluate(t, giac, { settings: opts.settings }));
+  const dom = await domainCommand(input, withAns, giac, opts.settings, (t) => nested(t, giac, { settings: opts.settings }));
   if (dom) return dom;
   const exactTrig = await exactTrigValue(input, withAns, giac, opts.settings);
   if (exactTrig) return exactTrig;
@@ -490,6 +740,11 @@ async function evaluateParsed(
   // An inequality over a polynomial Giac's exact solver aborts on goes straight to the sign method.
   const risky = await riskyInequality(withAns, giac, opts.settings);
   let r = risky ? null : await evaluateCore(input, withAns, giac, opts);
+  // x<2 stays x<2 (Giac turns it round to 2>x).
+  if (r?.ok && r.output.k === "bin") {
+    const output = oriented(withAns, r.output);
+    if (output !== r.output) r = { ...r, output, outputText: print(output) };
+  }
   // A system Giac gives up on (y=ℯ^x and y=2x+5): eliminate one variable and solve the other.
   if (r && ((r.ok && r.outputText === "false") || !r.ok)) {
     const alt = await systemBySubstitution(withAns, giac, opts);
@@ -542,7 +797,14 @@ async function evaluateCore(
   opts: { settings: Settings; ans?: Ast; approx?: boolean; seen?: Set<string>; values?: boolean },
 ): Promise<EvalResult> {
   await giac(EPSILON);
+  if (!opts.approx && opts.settings.mode !== "approx") {
+    const lg = numericLog(withAns);
+    if (lg) return { ok: true, input, output: lg, outputText: print(lg) };
+  }
   withAns = await listCalls(withAns, giac);
+  // x≠2, not x=2, when(x≠2,…): relations Giac would decide too early (eval-relation.ts).
+  const rel = await relationEntry(withAns, (t) => evaluate(t, giac, { settings: opts.settings, approx: opts.approx }));
+  if (rel) return rel.ok ? { ...rel, input } : rel;
   const median = await piecewiseBoundSolve(withAns, giac, opts.settings);
   if (median) return { ...median, input };
   // solve(h(x)=x,x)|k=2: the equation is worked out with k=2 first (h's body included), then solved.
@@ -675,10 +937,13 @@ async function evaluateCore(
     // not roots at all: each is polished by Newton's method from where it is
     // and kept only if it satisfies the equation.
     if (hint === "solve" && tr.vars?.length === 1 && /\d\.\d/.test(raw)) raw = await polishRoots(withAns, raw, giac, opts.settings);
+    // A root over a sum of fractions is put over one denominator, as the handheld does:
+    // solve(x/m+n=x/n+m,x) is x=−m·n, where Giac leaves (m−n)/(1/m−1/n).
+    if (hint === "solve" && tr.vars?.length === 1 && !/\d\.\d/.test(raw)) raw = await flatRoots(raw, giac);
     // ln(0) and log(0) are undef on the handheld, not −∞.
     if (withAns.k === "call" && (withAns.f === "ln" || withAns.f === "log") && raw.trim() === "-infinity") raw = "undef";
     // A relation with nothing left to vary is true or false: x=2|x=2 is true.
-    if (hint === "bool") raw = await decide(raw, giac);
+    if (hint === "bool") raw = await decide(raw, giac, cmd);
     // Substituted values simplified when that's shorter: √3³−2√3+7 is √3+7, (a+1)² stays.
     if (tr.substituted && !/error/i.test(raw) && !heavy(cmd + raw)) {
       const n = await giac(`normal(${cmd})`);
@@ -714,9 +979,11 @@ async function evaluateCore(
       if (!/error|undef/i.test(n) && n.length <= raw.length && (await same(giac, raw, n))) raw = n;
     }
     // A user's function of an expression is multiplied out when that's shorter: f(a+1) is a³−3a²+5.
-    if (hint === "plain" && core(withAns).k === "call" && !BUILTINS.has((core(withAns) as { f: string }).f) && !/error/i.test(raw) && !heavy(raw)) {
+    if (hint === "plain" && core(withAns).k === "call" && !BUILTINS.has((core(withAns) as { f: string }).f) && !tr.keepForm && !/error/i.test(raw) && !heavy(raw)) {
       const n = await giac(`normal(${raw.replace(/=[^=]*\d\.\d*[^=]*$/, "")})`);
-      if (!/error/i.test(n) && n.length < raw.length && (await same(giac, raw, n))) raw = n;
+      // Never an exact answer for decimals: Giac's normal of a complex nested radical (√(1+3i)) is decimal.
+      const decimals = (t: string) => /\d\.\d/.test(t.replace(/=[^=]*\d\.\d*[^=]*$/, ""));
+      if (!/error/i.test(n) && n.length < raw.length && !(decimals(n) && !decimals(raw)) && (await same(giac, raw, n))) raw = n;
     }
     // A derivative with a variable power is simplified and factored: (ln(x)+1)·x^x.
     if (hint === "plain" && top0.k === "call" && top0.f === "d" && /\^\([^()]*[a-z]/.test(raw)) {
@@ -924,6 +1191,42 @@ function takeOutPower(n: number, a: number, b: number): string | undefined {
   return inside === 1 ? `${outer}` : `(${outer}*${inside}^(${a}/${b}))`;
 }
 
+/** Whether Giac text divides by a bracket that itself holds a division: (m-n)/(1/m-1/n). */
+function fractionInDenominator(s: string): boolean {
+  for (let i = s.indexOf("/("); i >= 0; i = s.indexOf("/(", i + 1)) {
+    let depth = 0;
+    for (let k = i + 1; k < s.length; k++) {
+      if (s[k] === "(") depth++;
+      else if (s[k] === ")" && --depth === 0) {
+        if (s.slice(i + 2, k).includes("/")) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Each root of a solve's list[…] that has a fraction in its denominator,
+ * put over one denominator by Giac's normal when that's no longer and keeps
+ * its value: −(−m+n)/(1/m−1/n) is −m·n. Other roots are left as Giac gave them.
+ */
+async function flatRoots(raw: string, giac: Giac): Promise<string> {
+  const body = /^list\[(.*)\]$/s.exec(raw.trim());
+  if (!body || !fractionInDenominator(body[1]!) || heavy(raw)) return raw;
+  const roots = splitTop(body[1]!);
+  let changed = false;
+  for (let k = 0; k < roots.length; k++) {
+    const r = roots[k]!;
+    if (!fractionInDenominator(r)) continue;
+    const n = (await giac(`normal(${r})`)).trim();
+    if (/error|undef/i.test(n) || n.length > r.length || !(await same(giac, r, n))) continue;
+    roots[k] = n;
+    changed = true;
+  }
+  return changed ? `list[${roots.join(",")}]` : raw;
+}
+
 /** Split Giac text at its top-level commas. */
 function splitTop(s: string): string[] {
   const out: string[] = [];
@@ -1008,7 +1311,8 @@ async function perAnswer(a: Ast, giac: Giac, opts: { settings: Settings; approx?
         if (t(l, "true")) return r;
         if (t(r, "true")) return l;
       }
-      return { ...x, a: l, b: r };
+      // x≠2 and x>5 is x>5, x≠2 or x<5 is true, as the handheld simplifies them.
+      return joinRelations(x.op, l, r) ?? { ...x, a: l, b: r };
     }
     const r = await evaluate(print(cond ? { k: "bin", op: "|", a: x, b: cond } : x), giac, opts);
     return r.ok ? r.output : r.error;
@@ -1043,8 +1347,11 @@ async function steepLine(input: Extract<Ast, { k: "call" }>, giac: Giac, setting
 
 const RELATIONS: Record<string, string> = { "=": "==", "≠": "!=", "<": "<", ">": ">", "≤": "<=", "≥": ">=" };
 
-/** "2=−2" → "false"; anything with a variable left in it is returned as it was. */
-async function decide(raw: string, giac: Giac): Promise<string> {
+/**
+ * "2=−2" → "false"; anything with a variable left in it is returned as it was.
+ * cmd is the command the answer came from, for a decimal's digits beyond the 12 Giac prints.
+ */
+async function decide(raw: string, giac: Giac, cmd?: string): Promise<string> {
   let a: Ast;
   try {
     a = parse(raw.trim(), { giac: true });
@@ -1066,6 +1373,15 @@ async function decide(raw: string, giac: Giac): Promise<string> {
     return `[${rows.join(",")}]`;
   }
   if (!(a.k === "bin" && RELATIONS[a.op])) return raw;
+  if (a.op === "=") {
+    // A string or a truth value equals only itself ("a"="a" is true, "a"=1 and true=1 are false),
+    // and a list never equals what isn't one ({x,2}=2 is false); a name could hold anything.
+    const kind = (x: Ast) =>
+      x.k === "str" ? "str" : x.k === "sym" && (x.name === "true" || x.name === "false") ? "bool" : x.k === "list" || x.k === "mat" ? "list" : x.k === "sym" ? "name" : "other";
+    const [p, q] = [kind(a.a), kind(a.b)];
+    if ((p === "str" || p === "bool") && p === q) return print(a.a) === print(a.b) ? "true" : "false";
+    if (p !== q && p !== "name" && q !== "name" && [p, q].some((k) => k === "str" || k === "bool" || k === "list")) return "false";
+  }
   let free = false;
   mapAst(a, (x) => {
     if (x.k === "sym" && !["pi", "e", "i", "π", "ℯ", "inf", "infinity"].includes(x.name)) free = true;
@@ -1073,12 +1389,24 @@ async function decide(raw: string, giac: Giac): Promise<string> {
   });
   // An identity is true however its variables vary: sin(x)²+cos(x)²=1.
   if (free) {
-    if (a.op !== "=") return raw;
+    // "a"=x stays: Giac's arithmetic would join the string to x.
+    if (a.op !== "=" || a.a.k === "str" || a.b.k === "str") return raw;
     const same = (await giac(`simplify((${toGiac(a.a, s)})-(${toGiac(a.b, s)}))==0`)).trim();
-    return same === "true" || same === "1" ? "true" : raw;
+    if (same === "true" || same === "1") return "true";
+    // Sides a constant apart never meet, whatever the variables: x+1=x is false.
+    const d = `normal((${toGiac(a.a, s)})-(${toGiac(a.b, s)}))`;
+    const apart = (await giac(`ifte(size(lname(${d}))==0 and (${d})!=0,1,0)`)).trim();
+    return apart === "1" ? "false" : raw;
   }
   const test = a.op === "=" ? `normal((${toGiac(a.a, s)})-(${toGiac(a.b, s)}))==0` : `(${toGiac(a.a, s)})${RELATIONS[a.op]}(${toGiac(a.b, s)})`;
   const v = (await giac(test)).trim();
+  // Decimals are equal to the handheld's 14 significant digits: √(2)=1.4142135623731 is true,
+  // π=3.14159265359 false (checked on a real CX II CAS).
+  if ((v === "false" || v === "0") && a.op === "=" && cmd && /\d\.|\.\d/.test(raw)) {
+    const e = `(${cmd})`;
+    const close = (await giac(`evalf(abs(equal2diff(${e}))<=5e-14*max(abs(left(${e})),abs(right(${e}))))`)).trim();
+    if (close === "true" || close === "1") return "true";
+  }
   return v === "true" || v === "1" ? "true" : v === "false" || v === "0" ? "false" : raw;
 }
 
@@ -1086,13 +1414,24 @@ async function decide(raw: string, giac: Giac): Promise<string> {
  * completeSquare in several variables, or in a power: each variable's
  * square is completed in turn on what the last left over, so
  * x²+4x+y²+6y+3=0 is (x+2)²+(y+3)²=10 and x⁶+2x³+3 in x³ is (x³+1)²+2.
- * One plain variable is left to the single-variable path.
+ * An equation keeps what's left on the right, as checked on a real CX II
+ * CAS: x²+2x=y in x is (x+1)²=y+1. One plain variable with only numbers
+ * besides is left to the single-variable path; with other names in it
+ * (a·x²+b, which has no square to complete and stays as it is) it's done here.
  */
 async function completeSquares(input: Extract<Ast, { k: "call" }>, giac: Giac, settings: Settings): Promise<Ast | null> {
   const [e, ...rest] = input.args;
   if (!e || !rest.length) return null;
   const vars = rest.length === 1 && rest[0]!.k === "list" ? rest[0]!.items : rest;
-  if (vars.length === 1 && vars[0]!.k === "sym") return null;
+  if (vars.length === 1 && vars[0]!.k === "sym") {
+    const only = vars[0]!.name;
+    let others = false;
+    mapAst(e, (x) => {
+      if (x.k === "sym" && x.name !== only) others = true;
+      return x;
+    });
+    if (!others) return null;
+  }
   const t = (a: Ast) => translate(a, settings).giac;
   const equation = e.k === "bin" && e.op === "=";
   let D = equation ? `(${t(e.a)})-(${t(e.b)})` : t(e);
@@ -1119,11 +1458,13 @@ async function completeSquares(input: Extract<Ast, { k: "call" }>, giac: Giac, s
     D = (await giac(`expand((${D})-(${a})*${v}^2-(${b})*${v}-(${b})^2/(4*(${a})))`)).trim();
   }
   if (!squares.length) return null;
-  let raw = (await giac(`${squares.join("+")}+(${D})`)).trim();
+  // What's left over is one fraction, as the handheld writes it: a·(x+b/(2·a))²+(4·a·c−b²)/(4·a).
+  const left = (await giac(`normal(${equation ? `-(${D})` : D})`)).trim();
+  let raw = (await giac(equation ? `${squares.join("+")}=${left}` : `${squares.join("+")}+(${left})`)).trim();
   // Giac may append its decimal value ("…=3·(x+0.666667)²…"); the exact part comes first.
-  raw = raw.replace(/=[^=]*\d\.\d[^=]*$/, "");
+  raw = equation ? raw.replace(/(=[^=]*)=[^=]*\d\.\d[^=]*$/, "$1") : raw.replace(/=[^=]*\d\.\d[^=]*$/, "");
   if (back.length) raw = (await giac(`subst(${raw},[${back.join(",")}])`)).trim();
-  return format(raw, { hint: equation ? "completesq" : "plain", digits: settings.digits });
+  return format(raw, { hint: "plain", digits: settings.digits });
 }
 
 /** Giac's record of the functions whose bodies call other user functions: ["g","<source, base64>",…]. */
@@ -1484,7 +1825,7 @@ async function containerVars(
 /** Where each command that takes a variable takes it: d(Expr,Var), deSolve(ODE,Var,depVar) … */
 const VARIABLE_ARGS: Record<string, number[]> = {
   ...Object.fromEntries(
-    ("d derivative nDerivative ∫ integral Σ sumSeq Π seq limit lim nInt arcLen zeros fMin fMax " +
+    ("d derivative nDerivative ∫ integral Σ sumSeq Π seq limit lim nInt arcLen solve cSolve nSolve zeros cZeros fMin fMax " +
       "nfMin nfMax polyRoots cPolyRoots tangentLine normalLine taylor series dominantTerm factor cFactor expand comDenom " +
       "propFrac completeSquare seqGen")
       .split(" ")
@@ -1495,18 +1836,24 @@ const VARIABLE_ARGS: Record<string, number[]> = {
 };
 /** The suffix of a variable renamed so a stored value doesn't reach it (x_v_). */
 const FORMAL = "_v_";
-/** Commands whose answer doesn't depend on the variable: a definite integral, sum, limit, sequence. */
-const BOUND_VARIABLE = new Set(["Σ", "sumSeq", "Π", "seq", "seqGen", "limit", "lim", "nInt", "arcLen"]);
+/**
+ * Commands whose variable is their own, whatever it holds: a definite integral, sum, limit,
+ * sequence, and the solvers (with {1,2}→x, the handheld's solve(6−2x=−4,x) is x=5, zeros is {5}
+ * and fMin(x²−2x,x) is x=1).
+ */
+const BOUND_VARIABLE = new Set([
+  ..."Σ sumSeq Π seq seqGen limit lim nInt arcLen solve cSolve nSolve zeros cZeros fMin fMax nfMin nfMax polyRoots cPolyRoots".split(" "),
+]);
+/** Commands with two variables, where a stored one is still refused. */
+const TWO_VARIABLES = new Set(["impDif", "deSolve"]);
 
 /**
- * A command's variable with a value stored in it (3→x, then d(x²,x)). d() takes the
- * derivative in x and then puts x's value in, so
- * d(x²,x) is 6; nDerivative() does the same. Where the answer doesn't depend on the
- * variable (∫ with limits, Σ, limit, seq) it's renamed out of the way. Any other
- * command evaluates its arguments first, so it's handed a number where a variable
- * should be, and says so rather than answering with x's value worked in. (solve,
- * cSolve, nSolve and cZeros aren't listed: Giac keeps their unknowns as names and
- * answers them correctly.)
+ * A command's variable with a value stored in it (3→x, then d(x²,x)). Most commands
+ * work in x and then put x's value in, as the handheld does: d(x²,x) is 6,
+ * factor(x²−4,x) is 5, tangentLine(x²,x,1) is 5 and taylor(sin(x),x,3) is −3/2;
+ * nDerivative() does the same. Where the variable is the command's own (∫ with
+ * limits, Σ, limit, seq, and the solvers) it's renamed out of the way. impDif and
+ * deSolve, with two variables, still refuse one that holds a value.
  * x(6−x) is a call of the function x on the handheld: with x a variable it's
  * "Invalid implied multiply", and so is x(x+1).
  */
@@ -1573,7 +1920,7 @@ async function storedVariables(a: Ast, giac: Giac): Promise<Ast | string> {
       return x;
     }
     const v = held[0]!;
-    if ((x.f === "d" || x.f === "derivative") && w.k === "sym")
+    if (w.k === "sym" && !BOUND_VARIABLE.has(x.f) && x.f !== "nDerivative" && !TWO_VARIABLES.has(x.f) && !((x.f === "∫" || x.f === "integral") && x.args.length >= 4))
       return { k: "bin", op: "|", a: { ...x, args: [rename(e, v), formal(v), ...rest] }, b: { k: "bin", op: "=", a: formal(v), b: sym(v) } };
     if (x.f === "nDerivative" && w.k === "sym") return { ...x, args: [rename(e, v), { k: "bin", op: "=", a: formal(v), b: sym(v) }, ...rest] };
     // nDerivative(x²,x=2) and the bound commands: there the variable is only a name.
@@ -2115,7 +2462,7 @@ const TRIG_TABLE: Record<string, Record<string, string>> = {
 async function exactTrigValue(input: Ast, a: Ast, giac: Giac, settings: Settings): Promise<EvalResult | null> {
   if (!(a.k === "call" && ["sin", "cos", "tan"].includes(a.f) && a.args.length === 1) || settings.mode === "approx") return null;
   if (freeNames(a.args[0]!).length) return null;
-  const turn = settings.angle === "deg" ? `(${toGiac(a.args[0]!, settings)})/180` : `(${toGiac(a.args[0]!, settings)})/pi`;
+  const turn = `(${toGiac(a.args[0]!, settings)})/${settings.angle === "deg" ? 180 : settings.angle === "grad" ? 200 : "pi"}`;
   const m = /^(-?\d+)(?:\/(\d+))?$/.exec((await giac(`normal(${turn})`)).trim().replace(/=.*$/, ""));
   if (!m) return null;
   // The angle as p/q of π, brought into [0, 2), then its reference angle in the first
@@ -2257,6 +2604,67 @@ function logBase(x: Ast, bases: Set<string>): Ast {
 }
 
 const gcdOf = (m: bigint, n: bigint): bigint => (n === 0n ? m : gcdOf(n, m % n));
+
+/** A positive whole number or fraction as [top, bottom], or null. */
+function ratParts(a: Ast | undefined): [bigint, bigint] | null {
+  if (!a) return null;
+  if (a.k === "num" && /^\d+$/.test(a.v)) return [BigInt(a.v), 1n];
+  if (a.k === "bin" && a.op === "/" && a.a.k === "num" && a.b.k === "num" && /^\d+$/.test(a.a.v) && /^\d+$/.test(a.b.v) && a.b.v !== "0") {
+    const [p, q] = [BigInt(a.a.v), BigInt(a.b.v)];
+    const g = gcdOf(p, q);
+    return g === 0n ? null : [p / g, q / g];
+  }
+  return null;
+}
+
+/** The whole k-th root of n, or null. */
+function wholeRoot(n: bigint, k: number): bigint | null {
+  if (n < 2n) return n;
+  const r = BigInt(Math.round(Number(n) ** (1 / k)));
+  for (const c of [r - 1n, r, r + 1n]) if (c >= 0n && c ** BigInt(k) === n) return c;
+  return null;
+}
+
+/** p/q as m^k with k as large as it goes (m a fraction too): 1000 is 10³, 1/8 is (1/2)³. */
+function asPower([p, q]: [bigint, bigint]): { m: [bigint, bigint]; k: number } {
+  const bits = (p > q ? p : q).toString(2).length;
+  for (let k = bits; k >= 2; k--) {
+    const [a, b] = [wholeRoot(p, k), wholeRoot(q, k)];
+    if (a !== null && b !== null) return { m: [a, b], k };
+  }
+  return { m: [p, q], k: 1 };
+}
+
+/**
+ * log(n,b) of positive whole numbers or fractions, as the handheld writes it
+ * (each checked on a real CX II CAS): only an exact power comes out of the
+ * log, log(1000,2) is 3·log(10,2) and log(100,1/2) is 2·log(10,1/2), the rest
+ * stays whole, log(50) and log(84,2), where Giac splits log(10) into
+ * log(5)+1. When the number and the base are powers of the same thing the
+ * answer is a fraction: log(8,1/2) is −3, log(1000) is 3.
+ */
+function numericLog(a: Ast): Ast | null {
+  if (!(a.k === "call" && a.f === "log" && (a.args.length === 1 || a.args.length === 2))) return null;
+  const n = ratParts(a.args[0]);
+  const b = a.args.length === 2 ? ratParts(a.args[1]) : ([10n, 1n] as [bigint, bigint]);
+  if (!n || !b || n[0] === 0n || b[0] === 0n || b[0] === b[1]) return null;
+  if (n[0] === n[1]) return num("0");
+  const { m, k } = asPower(n);
+  const base = asPower(b);
+  const rat = (p: bigint, q: bigint): Ast => {
+    const g = gcdOf(p < 0n ? -p : p, q);
+    const [s, t] = [p / g, q / g];
+    const top = num((s < 0n ? -s : s).toString());
+    const v = t === 1n ? top : { k: "bin" as const, op: "/" as const, a: top, b: num(t.toString()) };
+    return s < 0n ? { k: "neg", a: v } : v;
+  };
+  // The same root on both: log(m,b) is a ratio of the powers, its sign from whether one is the other's reciprocal.
+  if (m[0] === base.m[0] && m[1] === base.m[1]) return rat(BigInt(k), BigInt(base.k));
+  if (m[0] === base.m[1] && m[1] === base.m[0]) return rat(-BigInt(k), BigInt(base.k));
+  const frac = (r: [bigint, bigint]): Ast => (r[1] === 1n ? num(r[0].toString()) : { k: "bin", op: "/", a: num(r[0].toString()), b: num(r[1].toString()) });
+  const log: Ast = { k: "call", f: "log", args: b[0] === 10n && b[1] === 1n ? [frac(m)] : [frac(m), frac(b)] };
+  return k === 1 ? log : { k: "bin", op: "*", a: num(String(k)), b: log };
+}
 
 const isRationalNum = (a: Ast): boolean =>
   (a.k === "num" && /^\d+$/.test(a.v)) || (a.k === "bin" && a.op === "/" && a.a.k === "num" && a.b.k === "num" && /^\d+$/.test(a.a.v + a.b.v));
@@ -3568,7 +3976,8 @@ async function nSolveForms(call: Extract<Ast, { k: "call" }>, giac: Giac, settin
     for (const span of [10, 100, 1000]) {
       const roots = await rootsIn(giac, `subst(${G0},${X0},x_)=0`, -span, span);
       if (roots.length) {
-        const best = roots.reduce((p, q) => (Math.abs(q) < Math.abs(p) ? q : p));
+        // Nearest 0, a tie going to the positive root, as format.ts does.
+        const best = roots.reduce((p, q) => (Math.abs(q) < Math.abs(p) - 1e-12 || (Math.abs(Math.abs(q) - Math.abs(p)) <= 1e-12 && q > p) ? q : p));
         return { ok: true, output: show(best), outputText: print(show(best)) };
       }
     }

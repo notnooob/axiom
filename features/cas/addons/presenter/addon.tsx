@@ -25,8 +25,8 @@ import { pageLabel } from "../../state/document";
 import { cue } from "../../sound";
 import type { AddonProps } from "../api";
 import { ScreenView } from "../handheld-extended/mirror-view";
+import { AddonIcon } from "../addon-icon";
 
-const TINT = "from-rose-400 via-red-500 to-orange-500";
 
 const NAMES: Partial<Record<Key["k"], string>> = {
   enter: "enter",
@@ -165,9 +165,7 @@ export default function Presenter({ surface, setSurface, host, keypad, onLiveSlo
             }}
             className="flex flex-wrap items-center gap-3 border-b border-white/[0.06] px-4 py-2.5"
           >
-            <span aria-hidden className={cn("grid size-8 place-items-center rounded-[0.6rem] bg-linear-to-br text-white", TINT)}>
-              <MonitorPlay size={16} />
-            </span>
+            <AddonIcon id="presenter" size={32} />
             <div className="mr-auto min-w-0">
               <h2 className="text-sm font-semibold">Presenter</h2>
               <p className="truncate text-xs text-muted-foreground">{where}</p>

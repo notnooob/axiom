@@ -18,12 +18,11 @@ import { pref, setPref } from "../../state/persist";
 import { cue } from "../../sound";
 import { toast } from "../../toast";
 import type { AddonProps } from "../api";
-import { read, sameAntiderivative, sameExpression, sameValues, splitValues } from "../kit/check";
+import { engineUp, read, sameAntiderivative, sameExpression, sameValues, splitValues } from "../kit/check";
 import { LinearMath } from "../kit/math";
 import { AddonPanel } from "../kit/panel";
 import { formProblem, question, TOPICS, type Question, type Topic } from "./questions";
 
-const TINT = "from-emerald-400 via-teal-500 to-cyan-600";
 type Stats = { correct: number; best: number };
 const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 
@@ -87,7 +86,7 @@ export default function Practice({ surface, setSurface, host }: AddonProps) {
     }
     setProblem(null);
     const h = host!();
-    if (h.snapshot().engine !== "ready") {
+    if (!engineUp(h.snapshot().engine)) {
       cue("error");
       toast("The calculator's engine is still starting. Try again in a moment.");
       return;
@@ -122,7 +121,7 @@ export default function Practice({ surface, setSurface, host }: AddonProps) {
   };
 
   return (
-    <AddonPanel open={surface === "panel"} title="Practice" subtitle={`${TOPICS.find((t) => t.id === topic)?.name} · marked by the calculator`} icon={Target} tint={TINT} maxWidth={560} onClose={() => setSurface("off")}>
+    <AddonPanel open={surface === "panel"} title="Practice" subtitle={`${TOPICS.find((t) => t.id === topic)?.name} · marked by the calculator`} addon="practice" maxWidth={560} onClose={() => setSurface("off")}>
       <div className="grid grid-cols-1 gap-3 p-3">
         <Tabs
           value={topic}

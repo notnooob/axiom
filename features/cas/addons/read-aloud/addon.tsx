@@ -29,7 +29,6 @@ import { LinearMath } from "../kit/math";
 import { AddonPanel, PanelHint, PanelNotice } from "../kit/panel";
 import { said } from "./speak";
 
-const TINT = "from-teal-400 via-emerald-500 to-lime-500";
 
 type Source = "entry" | "history" | "page";
 type Prefs = { rate: number; voice: string };
@@ -184,7 +183,7 @@ export default function ReadAloud({ surface, setSurface, host }: AddonProps) {
   const reading = at !== null;
 
   return (
-    <AddonPanel open={open} title="Read Aloud" subtitle="The calculator, spoken a sentence at a time" icon={AudioLines} tint={TINT} onClose={() => setSurface("off")}>
+    <AddonPanel open={open} title="Read Aloud" subtitle="The calculator, spoken a sentence at a time" addon="read-aloud" onClose={() => setSurface("off")}>
       <div className="grid gap-3 p-3">
         {!speakable ? (
           <PanelNotice icon={AudioLines} title="No voice in this browser" body="This browser has no speech synthesis. Chrome, Edge, Safari and Firefox all have one." />

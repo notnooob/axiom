@@ -11,28 +11,60 @@
  */
 import type { Key } from "../keys";
 import { isReservedName, parse } from "../math/ast";
-import { editorKey, emptyEdit, rowText, setRow } from "../math/editor";
-import { astToRow, chars, type Row } from "../math/tree";
-import type { ListsColumn, ListsPage } from "../state/document";
+import { editorKey, emptyEdit, rowText, setRow, type EditState } from "../math/editor";
+import { astToRow, chars, type Node, type Row } from "../math/tree";
+import type { ListsCellStyle, ListsColumn, ListsPage, ListsSel } from "../state/document";
+import type { Settings } from "../engine/evaluate";
+import { formatFloat } from "../engine/format";
+import { setNumberStyle } from "../engine/number-style";
 
 export const COLS = 26;
 export const letter = (i: number) => String.fromCharCode(65 + i);
+
+// ---- Linked cells and Data Capture columns
+
+/**
+ * A linked cell (Variables ▸ Store Var or Link To:, or name:= typed in front
+ * of what it holds): a variable for the whole problem that the cell holds,
+ * kept as typed, h:=5 or q:=a1*2. The cell shows the value in bold, the cell
+ * line its name:= and what follows (checked on a real CX II CAS). A cell
+ * reference (b3) is never a name.
+ */
+export function linkOf(text: string): { name: string; body: string } | null {
+  const m = /^([A-Za-z\u0370-\u03ff][\w\u0370-\u03ff]*)\s*:=([\s\S]*)$/.exec(text.trim());
+  if (!m || /^[a-z]\d+$/i.test(m[1]!)) return null;
+  return { name: m[1]!.toLowerCase(), body: m[2]!.trim().replace(/^=+\s*/, "") };
+}
+
+/**
+ * A Data Capture column's formula, =capture(var,1) (Automatic: a value each
+ * time the variable changes) or =capture(var,0) (Manual: one each time the
+ * capture key, ctrl ., is pressed). The handheld writes the variable quoted
+ * ('a), so a quote is taken too.
+ */
+export function captureOf(text: string): { name: string; auto: boolean } | null {
+  const m = /^=?\s*capture\(\s*'?\s*([A-Za-z\u0370-\u03ff][\w\u0370-\u03ff.]*)\s*,\s*([01])\s*\)\s*$/.exec(text.trim());
+  return m ? { name: m[1]!.toLowerCase(), auto: m[2] === "1" } : null;
+}
+
+/** The variable a cell links to, for row ≥ 2. */
+export const cellLink = (p: ListsPage, row: number, col: number) => (row >= 2 ? linkOf(p.cols[col]?.cells[row - 2] ?? "") : null);
 
 /** What a cell holds as typed (the source of truth), for row ≥ 2. */
 export function rawAt(p: ListsPage, row: number, col: number): string {
   const c = p.cols[col];
   if (!c) return "";
   if (row === 0) return c.name ?? "";
-  if (row === 1) return c.formula ?? "";
+  if (row === 1) return c.formula ?? c.capture ?? "";
   return c.cells[row - 2] ?? "";
 }
 
-/** What a cell shows: its computed value, else what was typed. */
+/** What a cell shows: its computed value, else what was typed (a linked cell's value as typed after its name:=). */
 export function shownAt(p: ListsPage, row: number, col: number): string {
   const c = p.cols[col];
   if (!c) return "";
   if (row < 2) return rawAt(p, row, col);
-  return c.values?.[row - 2] || c.cells[row - 2] || "";
+  return c.values?.[row - 2] || (cellLink(p, row, col)?.body ?? c.cells[row - 2]) || "";
 }
 
 export const rowsUsed = (p: ListsPage) => Math.max(0, ...p.cols.map((c) => Math.max(c.cells.length, c.values?.length ?? 0)));
@@ -45,8 +77,12 @@ function setRaw(p: ListsPage, row: number, col: number, text: string): ListsPage
     if (text) c.name = text.toLowerCase();
     else delete c.name;
   } else if (row === 1) {
-    if (text) c.formula = text.startsWith("=") ? text : `=${text}`;
-    else delete c.formula;
+    // =capture(…) makes a Data Capture column: its cells are what it captures, never worked out.
+    const capture = captureOf(text);
+    delete c.formula;
+    delete c.capture;
+    if (capture) c.capture = `=capture(${capture.name},${capture.auto ? 1 : 0})`;
+    else if (text) c.formula = text.startsWith("=") ? text : `=${text}`;
   } else {
     while (c.cells.length < row - 2) c.cells.push("");
     c.cells[row - 2] = text;
@@ -86,6 +122,8 @@ export function editRow(p: ListsPage, row: number, col: number): Row {
   const raw = rawAt(p, row, col);
   if (row === 0) return chars(raw);
   if (row === 1) return raw ? formulaRow(formulaPrefix(p, col), raw.replace(/^=/, "")) : chars(formulaPrefix(p, col));
+  const link = linkOf(raw);
+  if (link) return formulaRow(`${link.name}:=`, link.body);
   return raw.startsWith("=") ? formulaRow("=", raw.slice(1)) : toRow(raw);
 }
 
@@ -98,7 +136,14 @@ export function textAt(p: ListsPage, row: number, col: number): string | null {
 /** What a cell shows when it isn't being edited: the formula row's formula, else the worked-out value. */
 export function displayRow(p: ListsPage, row: number, col: number): Row {
   if (row === 0) return chars(rawAt(p, 0, col));
-  if (row === 1) return rawAt(p, 1, col) ? editRow(p, 1, col) : [];
+  if (row === 1) {
+    // A Data Capture column shows its =capture('var,1) with the variable quoted, as the handheld writes it; its cells hold what it captured.
+    const c = p.cols[col];
+    const capture = !c?.formula && c?.capture ? captureOf(c.capture) : null;
+    if (capture) return chars(`${formulaPrefix(p, col)}capture('${capture.name},${capture.auto ? 1 : 0})`);
+    if (c?.capture && !c.formula) return formulaRow(formulaPrefix(p, col), c.capture.replace(/^=/, ""));
+    return rawAt(p, 1, col) ? editRow(p, 1, col) : [];
+  }
   // Text shows without its quotes, as the handheld shows a result's name ("Title" as Title).
   const text = textAt(p, row, col);
   if (text !== null) return chars(text);
@@ -111,11 +156,17 @@ export function displayRow(p: ListsPage, row: number, col: number): Row {
  * formula row, B3 for a cell) and what it holds in full, a formula as
  * typed rather than its value, as the handheld shows it.
  */
-export function cellLine(p: ListsPage): { ref: string; row: Row } {
+export function cellLine(p: ListsPage): { ref: string; row: Row; bold?: string } {
   const { row, col } = p.sel;
   const ref = row < 2 ? letter(col) : `${letter(col)}${row - 1}`;
+  // A linked cell: its name:= in bold, then what it holds as typed (checked on a real CX II CAS).
+  const link = cellLink(p, row, col);
+  if (link) return { ref, row: link.body ? toRow(link.body) : [], bold: `${link.name}:=` };
+  // A captured value shows as =9, as a formula's value does (checked on a real CX II CAS).
+  const raw = rawAt(p, row, col);
+  if (row >= 2 && raw && p.cols[col]?.capture && !p.cols[col]?.formula) return { ref, row: formulaRow("=", raw.replace(/^=/, "")) };
   // A cell filled by its column's formula has nothing typed in it: the line shows its value.
-  return { ref, row: row < 2 || !rawAt(p, row, col) ? displayRow(p, row, col) : editRow(p, row, col) };
+  return { ref, row: row < 2 || !raw ? displayRow(p, row, col) : editRow(p, row, col) };
 }
 
 /** Names a formula binds for itself (seq's n, Σ's k): they refer to nothing outside it. */
@@ -200,16 +251,36 @@ export function listsKey(p: ListsPage, key: Key): { page: ListsPage; effect: Lis
   if (p.edit) {
     const commit = (then: ListsPage["sel"]) => {
       let text = rowText(p.edit!);
+      // A new name typed in front of the formula row (Store Var there): the column takes that name.
+      let rename: string | undefined;
       // The formula row is stored as =formula, without the column's name:= in front of it.
       if (row === 1) {
         const prefix = formulaPrefix(p, col);
-        const body = text.startsWith(prefix) ? text.slice(prefix.length) : text.replace(/^=/, "");
+        const named = text.startsWith(prefix) ? null : linkOf(text);
+        rename = named?.name;
+        // An = typed after the one already there is the same =: a formula never starts ==.
+        const body = (named ? named.body : text.startsWith(prefix) ? text.slice(prefix.length) : text).replace(/^\s*=+/, "");
         text = body.trim() ? `=${body}` : "";
       }
+      if (row >= 2 && text) {
+        // A linked cell keeps its name:= in front of whatever is typed after it, as the handheld's does.
+        const was = linkOf(p.cols[col]?.cells[row - 2] ?? "");
+        if (was && !linkOf(text)) text = `${was.name}:=${text.replace(/^\s*:?=+/, "")}`;
+        const link = linkOf(text);
+        if (link) {
+          if (!link.body) return done({ ...p, edit: null }, { error: "Syntax Error: Type a value or formula after :=" });
+          if (isReservedName(link.name)) return done({ ...p, edit: null }, { error: "Error: Reserved name" });
+          // One variable, one cell or column (checked on a real CX II CAS).
+          if (linkedNames(p, { row, col }).includes(link.name)) return done({ ...p, edit: null }, { error: LINK_TWICE });
+          text = `${link.name}:=${link.body}`;
+        }
+      }
+      if (rename !== undefined && (!/^[a-zA-Z]\w*$/.test(rename) || isReservedName(rename))) return done({ ...p, edit: null }, { error: isReservedName(rename) ? "Error: Reserved name" : "Error: Invalid name" });
       if (row === 0 && text && !/^[a-zA-Z]\w*$/.test(text)) return done({ ...p, edit: null }, { error: "Error: Invalid name" });
       // A command's name (count, mean …) can't hold a list: the engine would refuse it without a word.
       if (row === 0 && text && isReservedName(text)) return done({ ...p, edit: null }, { error: "Error: Reserved name" });
-      const entered: ListsPage = { ...setRaw(p, row, col, text), edit: null, sel: then };
+      const base = rename !== undefined ? setRaw(p, 0, col, rename) : p;
+      const entered: ListsPage = { ...setRaw(base, row, col, text), edit: null, sel: then };
       const c = p.cols[col];
       const cancel: ListsPage = { ...p, edit: null, sel: then };
       // A value typed into a column its formula fills: OK takes the formula (and all it filled) away and keeps just the value.
@@ -257,8 +328,12 @@ export function listsKey(p: ListsPage, key: Key): { page: ListsPage; effect: Lis
       return done({ ...p, sel: { row: 2, col } });
     case "end":
       return done({ ...p, sel: { row: rowsUsed(p) + 2, col } });
-    case "enter":
-      return done({ ...p, edit: setRow(editRow(p, row, col)) });
+    case "enter": {
+      // A linked cell opens with what follows its name:= selected, ready to be typed over (checked on a real CX II CAS).
+      const link = cellLink(p, row, col);
+      const r = editRow(p, row, col);
+      return done({ ...p, edit: link ? { row: r, cursor: { path: [], index: r.length }, anchor: link.name.length + 2 } : setRow(r) });
+    }
     case "backspace":
     case "delete":
     case "clear":
@@ -267,9 +342,15 @@ export function listsKey(p: ListsPage, key: Key): { page: ListsPage; effect: Lis
     case "text":
     case "paste":
     case "template": {
-      // Typing on a cell starts editing it afresh; on the formula row, after the column's name:= (or =).
-      const start = row === 1 ? setRow(chars(formulaPrefix(p, col))) : emptyEdit();
-      const next = editorKey(start, key);
+      // Typing on a cell starts editing it afresh; on the formula row, after the column's name:= (or =),
+      // and on a linked cell after its name:=.
+      const link = cellLink(p, row, col);
+      const start = row === 1 ? setRow(chars(formulaPrefix(p, col))) : link ? setRow(chars(`${link.name}:=`)) : emptyEdit();
+      // There, an = typed (or pasted) first is the one already shown, as on the handheld (checked on a
+      // real CX II CAS): = then 2 is =2, never ==2.
+      const own: Key | null =
+        row !== 1 ? key : key.k === "char" ? (key.c === "=" ? null : key) : key.k === "text" || key.k === "paste" ? { ...key, text: key.text.replace(/^=+/, "") } : key;
+      const next = own && editorKey(start, own);
       return done({ ...p, edit: next ?? start });
     }
     default:
@@ -298,37 +379,6 @@ export function minimizeColumn(p: ListsPage): ListsPage {
   const longest = Math.max(1, (c?.name ?? "").length + 2, ...Array.from({ length: rowsUsed(p) }, (_, i) => shownAt(p, i + 2, p.sel.col).length));
   return withWidth(p, p.sel.col, longest * 2.1 + 2);
 }
-// ---- The function table's column widths (Actions ▸ Resize while it shows)
-
-/** A function column's width in cqw: as Resize left it, or its even share with the x column of `count` columns. */
-export function tableWidth(p: ListsPage, col: number, count: number): number {
-  return p.table?.widths?.[col] ?? 97 / (count + 1);
-}
-function withTableWidth(p: ListsPage, col: number, w: number | undefined): ListsPage {
-  if (!p.table) return p;
-  const widths = { ...p.table.widths };
-  if (w === undefined) delete widths[col];
-  else widths[col] = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, w));
-  return { ...p, table: { ...p.table, widths } };
-}
-/** Resize Column Width on the table's picked column. */
-export const startTableResize = (p: ListsPage): ListsPage => (p.table ? { ...p, table: { ...p.table, resize: { from: p.table.widths?.[p.table.col ?? 0] } } } : p);
-/** ◄ ► narrow and widen the column, Enter keeps it and Esc puts it back; null for a key the mode doesn't take. */
-export function tableResizeKey(p: ListsPage, key: Key, count: number): ListsPage | null {
-  const t = p.table;
-  if (!t?.resize) return null;
-  const col = t.col ?? 0;
-  if (key.k === "left" || key.k === "right") return withTableWidth(p, col, tableWidth(p, col, count) + (key.k === "left" ? -2 : 2));
-  const { resize, ...rest } = t;
-  if (key.k === "enter") return { ...p, table: rest };
-  if (key.k === "esc") return withTableWidth({ ...p, table: rest }, col, resize.from);
-  return p;
-}
-/** Maximize Column Width: as wide as the screen allows. */
-export const maximizeTableColumn = (p: ListsPage): ListsPage => withTableWidth(p, p.table?.col ?? 0, MAX_WIDTH);
-/** Just wide enough for `chars` characters (the column's definition or its numbers, whichever is longer). */
-export const fitTableColumn = (p: ListsPage, col: number, chars: number): ListsPage => withTableWidth(p, col, Math.max(10, chars) * 2.1 + 2);
-
 /** Data ▸ Fill: from a cell, the arrows stretch a range down or right, and Enter copies the cell into it. */
 export const startFill = (p: ListsPage): ListsPage => (p.sel.row < 2 ? p : { ...p, edit: null, mode: { kind: "fill", rows: 0, cols: 0 } });
 
@@ -492,21 +542,81 @@ export function pasteCells(p: ListsPage, grid: string[][]): ListsPage {
 // ---- Color ▸ Fill Color, Text Color
 
 const cellKey = (row: number, col: number) => `${col}:${row}`;
-export const styleAt = (p: ListsPage, row: number, col: number) => p.styles?.[cellKey(row, col)];
-/** A colour for the selected cell, or every cell of a picked column or row; "" takes it off. */
-export function setCellColour(p: ListsPage, kind: "fill" | "text", colour: string): ListsPage {
-  const cells =
-    p.pick === "col"
-      ? Array.from({ length: Math.max(rowsUsed(p), 1) + 2 }, (_, r) => ({ row: r, col: p.sel.col }))
-      : p.pick === "row"
-        ? Array.from({ length: COLS }, (_, c) => ({ row: p.sel.row, col: c }))
-        : [{ row: p.sel.row, col: p.sel.col }];
-  const styles = { ...p.styles };
+type Kind = "fill" | "text";
+const OFF = { fill: "fillOff", text: "textOff" } as const;
+const WHITE = "#ffffff";
+/** A style with one of its two colours set (or taken off); undefined once it has neither. */
+function withColour<T extends ListsCellStyle>(s: T | undefined, kind: Kind, colour: string | undefined): T | undefined {
+  const next = { ...s, [kind]: colour } as T;
+  if (!colour) delete next[kind];
+  return next.fill || next.text ? next : undefined;
+}
+const put = <K extends string | number, T>(m: Record<K, T>, k: K, v: T | undefined) => {
+  if (v) m[k] = v;
+  else delete m[k];
+};
+
+/**
+ * What a cell shows: its own colour, else its row's (unless a column coloured
+ * since took the cell's column out of the row), else its column's, as the
+ * handheld draws them. The name and formula rows show only their own (the
+ * handheld colours neither; a page made before kept them).
+ */
+export function styleAt(p: ListsPage, row: number, col: number): ListsCellStyle | undefined {
+  const own = p.styles?.[cellKey(row, col)];
+  if (row < 2) return own;
+  const r = p.rowStyles?.[row];
+  const c = p.colStyles?.[col];
+  const pick = (kind: Kind) => own?.[kind] ?? (r?.[kind] && !r[OFF[kind]]?.includes(col) ? r[kind] : undefined) ?? c?.[kind];
+  const fill = pick("fill");
+  const text = pick("text");
+  return fill || text ? { ...(fill ? { fill } : {}), ...(text ? { text } : {}) } : undefined;
+}
+
+/**
+ * Fill Color or Text Color for the selected cell (or block of cells), the
+ * picked column or the picked row; "" is None. As on the handheld (checked on
+ * a real CX II CAS): a column's colour reaches every row and takes that colour
+ * off its cells and out of the coloured rows; a row's reaches every column and
+ * takes it off its cells; a cell's sits over both, and None on a cell that
+ * would still show a row's or column's fill makes it White. The name and
+ * formula cells can't be coloured.
+ */
+export function setCellColour(p: ListsPage, kind: Kind, colour: string): ListsPage {
+  const v = colour || undefined;
+  const styles: Record<string, ListsCellStyle> = { ...p.styles };
+  if (p.pick === "col") {
+    const col = p.sel.col;
+    const colStyles = { ...p.colStyles };
+    put(colStyles, col, withColour(colStyles[col], kind, v));
+    for (const k of Object.keys(styles)) {
+      const [c, r] = k.split(":").map(Number);
+      if (c === col && r! >= 2) put(styles, k, withColour(styles[k], kind, undefined));
+    }
+    const rowStyles = { ...p.rowStyles };
+    for (const [r, s] of Object.entries(rowStyles))
+      if (s[kind] && !s[OFF[kind]]?.includes(col)) rowStyles[Number(r)] = { ...s, [OFF[kind]]: [...(s[OFF[kind]] ?? []), col].sort((a, b) => a - b) };
+    return { ...p, styles, colStyles, rowStyles };
+  }
+  if (p.pick === "row") {
+    const row = p.sel.row;
+    if (row < 2) return p;
+    const rowStyles = { ...p.rowStyles };
+    const was = rowStyles[row];
+    const next = withColour(was && { ...was, [OFF[kind]]: undefined }, kind, v);
+    if (next) delete next[OFF[kind]];
+    put(rowStyles, row, next);
+    for (const k of Object.keys(styles)) if (Number(k.split(":")[1]) === row) put(styles, k, withColour(styles[k], kind, undefined));
+    return { ...p, styles, rowStyles };
+  }
+  const cells = (p.block ? blockCells(p) : [p.sel]).filter((c) => c.row >= 2);
+  if (!cells.length) return p;
   for (const { row, col } of cells) {
     const k = cellKey(row, col);
-    const next = { ...styles[k], [kind]: colour || undefined };
-    if (!next.fill && !next.text) delete styles[k];
-    else styles[k] = next;
+    let next = withColour(styles[k], kind, v);
+    // None where the row or column would still fill the cell: the handheld writes it White.
+    if (!v && kind === "fill" && styleAt({ ...p, styles: { ...styles, [k]: next ?? {} } }, row, col)?.fill) next = withColour(next, "fill", WHITE);
+    put(styles, k, next);
   }
   return { ...p, styles };
 }
@@ -531,6 +641,14 @@ export function deleteCell(p: ListsPage): ListsPage {
   const c = p.cols[p.sel.col];
   if (at < 0 || !c || c.formula) return p;
   return { ...p, cols: p.cols.map((col, i) => (i === p.sel.col ? { ...col, cells: col.cells.filter((_, j) => j !== at), values: undefined } : col)) };
+}
+/** Delete Cells on a block: each of its columns loses the block's rows, the cells below moving up, as on the handheld. */
+export function deleteBlock(p: ListsPage): ListsPage {
+  if (!p.block) return deleteCell(p);
+  const r0 = Math.min(p.sel.row, p.block.row) - 2, r1 = Math.max(p.sel.row, p.block.row) - 2;
+  const c0 = Math.min(p.sel.col, p.block.col), c1 = Math.max(p.sel.col, p.block.col);
+  const { block: _, ...rest } = p;
+  return { ...rest, sel: { row: r0 + 2, col: c0 }, cols: p.cols.map((col, i) => (i < c0 || i > c1 || col.formula ? col : { ...col, cells: col.cells.filter((_, j) => j < r0 || j > r1), values: undefined })) };
 }
 export function deleteRow(p: ListsPage): ListsPage {
   const at = p.sel.row - 2;
@@ -561,6 +679,26 @@ export function sortColumn(p: ListsPage, desc: boolean): ListsPage {
     }),
   };
 }
+/**
+ * Actions ▸ Sort on a block of cells: its rows reordered by the values in the
+ * `by` column (an index into the sheet), the other columns of the block moving
+ * with them, as the handheld's Sort By does. Cells outside the block stay put.
+ */
+export function sortBlock(p: ListsPage, by: number, desc: boolean): ListsPage {
+  if (!p.block) return sortColumn(p, desc);
+  const r0 = Math.min(p.sel.row, p.block.row), r1 = Math.max(p.sel.row, p.block.row);
+  const c0 = Math.min(p.sel.col, p.block.col), c1 = Math.max(p.sel.col, p.block.col);
+  const key = (s: string) => Number(s.replace("−", "-"));
+  const rows = Array.from({ length: r1 - r0 + 1 }, (_, i) => Array.from({ length: c1 - c0 + 1 }, (_, j) => rawAt(p, r0 + i, c0 + j)));
+  const k = Math.max(0, Math.min(c1 - c0, by - c0));
+  rows.sort((a, b) => {
+    const x = a[k]!, y = b[k]!;
+    // Empty cells go last whichever way it sorts.
+    if (x === "" || y === "") return x === y ? 0 : x === "" ? 1 : -1;
+    return (Number.isFinite(key(x)) && Number.isFinite(key(y)) ? key(x) - key(y) : x.localeCompare(y)) * (desc ? -1 : 1);
+  });
+  return rows.reduce((q, cells, i) => cells.reduce((qq, text, j) => setRaw(qq, r0 + i, c0 + j, text), q), p);
+}
 export function setColumnFormula(p: ListsPage, formula: string): ListsPage {
   return setRaw(p, 1, p.sel.col, formula);
 }
@@ -569,6 +707,138 @@ export function setColumnFormula(p: ListsPage, formula: string): ListsPage {
 export function patchColumn(p: ListsPage, patch: Partial<ListsColumn>): ListsPage {
   const col = p.sel.col;
   return { ...p, cols: Array.from({ length: Math.max(p.cols.length, col + 1) }, (_, i) => (i === col ? { ...(p.cols[i] ?? { cells: [] }), ...patch } : (p.cols[i] ?? { cells: [] }))) };
+}
+
+// ---- Variables ▸ Store Var, Unlink, Link To: and Data ▸ Data Capture
+
+/** The handheld's refusal when a variable would be linked a second time (checked on a real CX II CAS). */
+export const LINK_TWICE = "Link Error: Cannot link to same list/variable twice";
+
+/** The variables the page's cells and columns are linked to, all but the cell `except`. */
+export function linkedNames(p: ListsPage, except?: ListsSel): string[] {
+  const out: string[] = [];
+  p.cols.forEach((c, ci) => {
+    if (c.name) out.push(c.name);
+    c.cells.forEach((x, i) => {
+      const link = linkOf(x);
+      if (link && !(except && except.col === ci && except.row === i + 2)) out.push(link.name);
+    });
+  });
+  return out;
+}
+
+/** An edit holding `row`, with its first `to` characters selected (the name Store Var asks for). */
+const selected = (row: Row, to: number): EditState => ({ row, cursor: { path: [], index: to }, anchor: 0 });
+
+/**
+ * Variables ▸ Store Var (the var key's first item), as the handheld does it:
+ * the selection is edited with a name in front, var:= (or the name it
+ * already has), that name selected to be typed over. On a column's name it
+ * is just the name; on its formula row name:=formula names the column; on a
+ * cell, name:=what it holds links the cell (checked on a real CX II CAS).
+ */
+export function startStoreVar(p: ListsPage): ListsPage {
+  const { row, col } = p.sel;
+  const c = p.cols[col];
+  const { pick: _, block: _b, ...rest } = p;
+  if (row === 0) {
+    const name = c?.name ?? "var";
+    return { ...rest, edit: selected(chars(name), name.length) };
+  }
+  const link = row === 1 ? null : linkOf(c?.cells[row - 2] ?? "");
+  const name = row === 1 ? (c?.name ?? "var") : (link?.name ?? "var");
+  const body = row === 1 ? (c?.formula ?? c?.capture ?? "").replace(/^=/, "") : link ? link.body : (c?.cells[row - 2] ?? "").replace(/^=/, "");
+  return { ...rest, edit: selected([...chars(`${name}:=`), ...(body ? toRow(body) : [])], name.length) };
+}
+
+/** Variables ▸ Unlink on a cell: the cell keeps its value as plain data; the variable stays as it is. */
+export function unlinkCell(p: ListsPage): ListsPage {
+  const link = cellLink(p, p.sel.row, p.sel.col);
+  return link ? setRaw(p, p.sel.row, p.sel.col, shownAt(p, p.sel.row, p.sel.col)) : p;
+}
+
+/** Variables ▸ Link To: on a cell: it holds the variable, name:=its value now; refused if something on the page is linked to it already. */
+export function linkCell(p: ListsPage, name: string, value: string): { page: ListsPage; error?: string } {
+  const n = name.toLowerCase();
+  if (linkedNames(p, p.sel).includes(n)) return { page: p, error: LINK_TWICE };
+  return { page: setRaw(p, p.sel.row, p.sel.col, `${n}:=${value}`) };
+}
+
+/**
+ * Data ▸ Data Capture ▸ Automatic or Manual: the selected column's formula
+ * row is edited with =capture(var,1) (or ,0), var selected for the
+ * variable's name, as the handheld does. Enter makes it a capture column.
+ */
+export function startCapture(p: ListsPage, auto: boolean): ListsPage {
+  const col = p.sel.col;
+  const head = chars(`${formulaPrefix(p, col)}capture`);
+  const call: Node = { t: "group", open: "(", arg: chars(`var,${auto ? 1 : 0}`) };
+  const { pick: _, block: _b, mode: _m, ...rest } = p;
+  return { ...rest, sel: { row: 1, col }, edit: { row: [...head, call], cursor: { path: [{ node: head.length, slot: "arg" }], index: 3 }, anchor: 0 } };
+}
+
+/** The variables the page follows: its linked cells', and its capture columns' (Automatic ones, or with `manual` the Manual ones). */
+export function watchedNames(p: ListsPage, manual = false): string[] {
+  const out = new Set<string>();
+  for (const c of p.cols) {
+    if (!manual) for (const x of c.cells) {
+      const link = linkOf(x);
+      if (link) out.add(link.name);
+    }
+    const cap = !c.formula && c.capture ? captureOf(c.capture) : null;
+    if (cap && cap.auto !== manual) out.add(cap.name);
+  }
+  return [...out];
+}
+
+/**
+ * The page after the problem's variables changed elsewhere (a Calculator
+ * store, a slider, a measurement dragged), as the handheld keeps it:
+ * - a linked cell holding a value takes the variable's new value (h:=7);
+ *   one worked out by a formula can't, and its name is in `refused` (the
+ *   handheld says Cannot accept change); a variable deleted leaves the cell
+ *   unlinked with its last value (checked on a real CX II CAS);
+ * - an Automatic capture column adds the value each time it's different
+ *   from the last one taken; with `manual` (the capture key, ctrl .) each
+ *   Manual column adds the value, whatever it is.
+ * `value` is a variable's value as a cell shows it: null once it isn't
+ * defined, undefined when it couldn't be read (left alone).
+ */
+export function followVariables(p: ListsPage, value: (name: string) => string | null | undefined, manual = false): { page: ListsPage; changed: boolean; refused: string[] } {
+  const refused: string[] = [];
+  let changed = false;
+  const cols = p.cols.map((c) => {
+    let cells = c.cells;
+    let values = c.values;
+    if (!manual)
+      c.cells.forEach((x, i) => {
+        const link = linkOf(x);
+        const shown = c.values?.[i];
+        if (!link || !shown) return;
+        const v = value(link.name);
+        if (v === undefined || v === shown) return;
+        // A value typed after name:= follows the variable; a formula (or a sum such as 2+3) can't be changed from outside.
+        const fixed = TYPED_NUMBER.test(link.body) || link.body === shown;
+        if (v !== null && !fixed) return void refused.push(link.name);
+        cells = cells === c.cells ? cells.slice() : cells;
+        values = values === c.values ? (values ?? []).slice() : values;
+        cells[i] = v === null ? shown : `${link.name}:=${v}`;
+        values![i] = v ?? shown;
+        changed = true;
+      });
+    const cap = !c.formula && c.capture ? captureOf(c.capture) : null;
+    if (cap && cap.auto !== manual) {
+      const v = value(cap.name);
+      const last = cells.filter((x) => x !== "").at(-1);
+      if (v !== null && v !== undefined && (manual || v !== last)) {
+        cells = [...cells, v];
+        values = values ? [...values.slice(0, cells.length - 1), ...Array(Math.max(0, cells.length - 1 - values.length)).fill(""), v] : undefined;
+        changed = true;
+      }
+    }
+    return cells === c.cells && values === c.values ? c : { ...c, cells, values };
+  });
+  return { page: changed ? { ...p, cols } : p, changed, refused };
 }
 
 /** Whether any of `width` columns from `col` holds something: the handheld asks before a result overwrites it (Data Loss). */
@@ -663,27 +933,82 @@ export function columnRefs(text: string, cols: ListsColumn[]): string {
  * still changing after one pass more than there are columns go round in a
  * circle, and show Error. Returns the new values and the engine definitions made.
  */
+/** A number as typed in a cell: a whole number, a decimal or a fraction, with its sign and exponent. */
+const TYPED_NUMBER = /^[-−]?(?:\d+\.?\d*|\.\d+)(?:[eEᴇ][-−]?\d+)?(?:\/[-−]?\d+)?$/;
+
+/**
+ * What a typed number shows in a calculation mode, worked out without the
+ * engine (an opened file's sheet, before anything is recalculated): a decimal
+ * in the display digits in Approximate (1 is 1., 1/2 is 0.5) and in Auto when it
+ * has a point or an exponent; else the fraction in lowest terms (2/4 is 1/2,
+ * and 1.5 is 3/2 in Exact). Null for anything else, which shows as typed.
+ */
+export function typedNumberShown(text: string, settings: Pick<Settings, "mode" | "digits" | "fix" | "exp">, mode = settings.mode): string | null {
+  const m = /^([-−])?(\d*)(?:\.(\d*))?(?:[eEᴇ]([-−]?\d+))?(?:\/([-−]?\d+))?$/.exec(text.trim());
+  if (!m || !TYPED_NUMBER.test(text.trim())) return null;
+  const [, sign, whole = "", frac = "", exp, over] = m;
+  const e = Number((exp ?? "0").replace("−", "-")) - frac.length;
+  let num = BigInt(`${whole}${frac}` || "0") * 10n ** BigInt(Math.max(e, 0));
+  let den = 10n ** BigInt(Math.max(-e, 0)) * BigInt((over ?? "1").replace("−", "-"));
+  if (den === 0n) return null;
+  if (sign) num = -num;
+  if (den < 0n) [num, den] = [-num, -den];
+  const decimal = text.includes(".") || exp !== undefined;
+  if (mode === "approx" || (mode === "auto" && decimal)) {
+    const was = setNumberStyle({ fix: settings.fix, exp: settings.exp });
+    try {
+      return formatFloat(Number(num) / Number(den), settings.digits);
+    } finally {
+      setNumberStyle(was);
+    }
+  }
+  const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? (a < 0n ? -a : a) : gcd(b, a % b));
+  const g = gcd(num, den) || 1n;
+  num /= g;
+  den /= g;
+  return den === 1n ? `${num}` : `${num}/${den}`;
+}
+
 export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Promise<string[] | null>): Promise<{ page: ListsPage; definitions: string[] }> {
-  const isFormula = (c: ListsColumn) => Boolean(c.formula) || c.cells.some((x) => x.startsWith("="));
+  // A cell worked out: a formula (=…), or a linked cell (name:=…), whose variable is defined from it.
+  const worked = (x: string) => x.startsWith("=") || linkOf(x) !== null;
+  // A Data Capture column's cells are what it captured, never worked out again.
+  const isFormula = (c: ListsColumn) => Boolean(c.formula) || (!c.capture && c.cells.some(worked));
   // Formula cells start blank, so a reference to one not worked out yet isn't its formula text.
-  const cols = p.cols.map((c) => ({ ...c, values: c.cells.map((x) => (x.startsWith("=") ? "" : x)) }));
+  const cols = p.cols.map((c) => ({ ...c, values: c.cells.map((x) => (worked(x) ? "" : x)) }));
+  // Each linked cell's definition, by variable, as last worked out.
+  const linked = new Map<string, string[]>();
   const plain: string[] = [];
   const latest = new Map<string, string[]>();
   const valueAt = (row: number, col: number) => cols[col]?.values[row - 2] ?? "";
   const define = async (c: (typeof cols)[number]) => {
     if (!c.name) return [];
-    let vals = c.values.slice();
+    // A typed cell goes into the list as typed (1/2, not the 0.5 Approximate shows), as on the handheld.
+    let vals = c.values.map((v, i) => (c.cells[i] && !worked(c.cells[i]!) && !c.capture ? c.cells[i]! : v));
     while (vals.length && !vals.at(-1)) vals.pop();
     vals = vals.map((v) => v || "undef");
     const r = await run(`${c.name}:={${vals.join(",")}}`);
     return r.ok ? r.definitions : [];
   };
   // Data ▸ Exact or Approximate on a column works its formulas out that way, whatever the document's setting.
-  const formula = (text: string, ci?: number) => {
+  const formulaText = (text: string, ci?: number) => {
     const body = columnRefs(withRefs(text.slice(1), valueAt), cols);
     const m = ci === undefined ? undefined : p.colModes?.[ci];
-    return run(m === "approx" ? `approx(${body})` : m === "exact" ? `exact(${body})` : body);
+    return m === "approx" ? `approx(${body})` : m === "exact" ? `exact(${body})` : body;
   };
+  const formula = (text: string, ci?: number) => run(formulaText(text, ci));
+  // A typed number shows in the document's mode (or its column's), as the handheld shows it: 1 as 1.
+  // and 1/2 as 0.5 in Approximate, 1.5 as 3/2 in Exact, 2/4 as 1/2 in either other mode; what was typed
+  // stays as it was (checked on a real CX II CAS). Anything else typed (2+3, π) shows as typed.
+  // One engine call a column.
+  for (const [ci, c] of cols.entries()) {
+    if (c.formula) continue;
+    const at = c.cells.flatMap((x, i) => (TYPED_NUMBER.test(x.trim()) ? [i] : []));
+    if (!at.length) continue;
+    const r = await formula(`={${at.map((i) => c.cells[i]!.trim()).join(",")}}`, ci);
+    const got = r.ok ? splitList(r.text) : [];
+    if (got.length === at.length) at.forEach((i, k) => (c.values[i] = got[k]!));
+  }
   // Plain columns first, so formulas elsewhere can use their names.
   for (const c of cols) if (!isFormula(c)) plain.push(...(await define(c)));
   const passes = cols.length + 1;
@@ -701,6 +1026,15 @@ export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Pro
       }
       for (let i = 0; i < c.cells.length; i++) {
         const cell = c.cells[i]!;
+        // A linked cell: name:=what it holds, worked out (with its cell references) and defined at once, so the
+        // variable holds the cell's value (q:=a1*2 makes q 40, not a formula), as on the handheld.
+        const link = linkOf(cell);
+        if (link) {
+          const r = await run(`${link.name}:=${formulaText(`=${link.body}`, ci)}`);
+          c.values[i] = r.ok ? r.text : "Error";
+          if (r.ok) linked.set(link.name, r.definitions);
+          continue;
+        }
         if (!cell.startsWith("=")) continue;
         // ="Title": text is its own value; the engine would rewrite some of its characters (²).
         if (/^="[^"]*"$/.test(cell)) {
@@ -722,5 +1056,5 @@ export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Pro
     cols[ci]!.values[i] = "Error";
   }
   for (const c of cols) if (moving.size && c.name && isFormula(c)) latest.set(c.name, await define(c));
-  return { page: { ...p, cols: cols.map((c) => ({ ...c })) }, definitions: [...plain, ...[...latest.values()].flat()] };
+  return { page: { ...p, cols: cols.map((c) => ({ ...c })) }, definitions: [...plain, ...[...latest.values()].flat(), ...[...linked.values()].flat()] };
 }

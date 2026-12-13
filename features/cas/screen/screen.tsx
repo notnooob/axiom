@@ -132,7 +132,12 @@ function TopBar({
         <button
           type="button"
           tabIndex={-1}
-          aria-label={angle === "RAD" ? "Radians. Switch to degrees" : "Degrees. Switch to radians"}
+          aria-label={
+            // A page with an angle setting of its own (Geometry's Degree) shows it, and the click doesn't change it.
+            !onToggleAngle
+              ? { RAD: "Radians", DEG: "Degrees", GRAD: "Gradians" }[angle] ?? angle
+              : angle === "RAD" ? "Radians. Switch to degrees" : angle === "DEG" ? "Degrees. Switch to gradians" : "Gradians. Switch to radians"
+          }
           onClick={onToggleAngle}
           className="text-[2.9cqw] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 disabled:opacity-50 disabled:pointer-events-none"
         >

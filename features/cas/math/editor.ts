@@ -8,7 +8,7 @@ import { chars, rowToLinear, type Node, type Row } from "./tree";
 /**
  * Entry-line editing as pure functions over (tree, cursor). Behaviour follows
  * the handheld: "^" opens an exponent box, brackets come in pairs with the
- * cursor between them, "/" stays a plain slash (the fraction template is a
+ * cursor after the opening one (round what follows it, see `openGroup`), "/" stays a plain slash (the fraction template is a
  * separate key), the arrows walk into and out of template slots, and
  * backspace at the start of a slot removes an empty template or unwraps
  * brackets.
@@ -39,6 +39,19 @@ function splice(s: EditState, nodes: Node[], enter?: { offset: number; slot: str
 }
 
 const group = (open: "(" | "{" | "[" | "|"): Node => ({ t: "group", open, arg: [] });
+
+/**
+ * An opening bracket: its pair closes at the end of the slot, round whatever
+ * already follows the cursor, as the handheld does (√(|9−x) then ( is
+ * √((9−x)); 2+|3·4 then ( is 2+(3·4)). Typing the closing bracket earlier
+ * moves it there (`typeChar`).
+ */
+function openGroup(s: EditState, open: "(" | "{" | "["): EditState {
+  const cur = at(s);
+  const i = s.cursor.index;
+  const row = replaceRowAt(s.row, s.cursor.path, [...cur.slice(0, i), { t: "group", open, arg: cur.slice(i) }]);
+  return { row, cursor: { path: [...s.cursor.path, { node: i, slot: "arg" }], index: 0 } };
+}
 
 export function templateNode(id: TemplateId): Node {
   switch (id) {
@@ -103,13 +116,18 @@ export function typeChar(s: EditState, c: string): EditState {
     const merged = prev?.t === "ch" ? { ">": "≥", "<": "≤" }[prev.c] : undefined;
     if (merged) return splice(backspace(s), chars(merged));
   }
-  if (c === "(" || c === "{" || c === "[") return splice(s, [group(c)], { offset: 0, slot: "arg" });
+  if (c === "(" || c === "{" || c === "[") return openGroup(s, c);
   if (c === ")" || c === "}" || c === "]") {
-    // Typing the closing bracket of the group we're in steps out of it.
+    // Typing the closing bracket of the group we're in closes it here: at its end it steps out; before
+    // its end what follows moves out after it, as on the handheld (2+(3|·4) then ) is 2+(3)·4).
     const parent = parentOf(s);
     const want = c === ")" ? "(" : c === "}" ? "{" : "[";
-    if (parent && parent.node.t === "group" && parent.node.open === want && s.cursor.index === at(s).length) {
-      return { row: s.row, cursor: { path: parent.path, index: parent.index + 1 } };
+    if (parent && parent.node.t === "group" && parent.node.open === want) {
+      const inside = at(s);
+      const i = s.cursor.index;
+      const outer = rowAt(s.row, parent.path);
+      const next = [...outer.slice(0, parent.index), { ...parent.node, arg: inside.slice(0, i) }, ...inside.slice(i), ...outer.slice(parent.index + 1)];
+      return { row: replaceRowAt(s.row, parent.path, next), cursor: { path: parent.path, index: parent.index + 1 } };
     }
   }
   return splice(s, chars(c));
@@ -129,10 +147,7 @@ export function insertText(s: EditState, text: string): EditState {
     const after = splice(before, chars(text.slice(mark + 1).replaceAll(CARET, "")));
     return { ...after, cursor: before.cursor };
   }
-  if (text.endsWith("(")) {
-    const name = splice(s, chars(text.slice(0, -1)));
-    return splice(name, [group("(")], { offset: 0, slot: "arg" });
-  }
+  if (text.endsWith("(")) return openGroup(splice(s, chars(text.slice(0, -1))), "(");
   return splice(s, chars(text));
 }
 

@@ -261,8 +261,10 @@ export function definedFunctions(defs: string[]): Map<string, { params: string[]
     }
     const m = /^([A-Za-z]\w*)\s*\(([^)]*)\)\s*:=([\s\S]*)$/.exec(d);
     if (!m || m[1]!.endsWith("_")) continue;
-    const params = m[2]!.split(",").map((x) => userName(x.trim()));
-    out.set(userName(m[1]!), { params, body: m[3]! });
+    // Parameters are stored held (f(x_p_):=x_p_^2, see defineParts): given back as typed, so Recall Definition writes f(x), not f(x_p_).
+    const typed = (t: string) => t.replace(/\b([A-Za-z]\w*?)_p_\b/g, "$1");
+    const params = m[2]!.split(",").map((x) => userName(typed(x.trim())));
+    out.set(userName(m[1]!), { params, body: typed(m[3]!) });
   }
   return out;
 }

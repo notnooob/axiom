@@ -6,7 +6,9 @@
  * Libraries brings them into the open document as lib\obj, kept here as
  * the group name lib.obj, which the engine already knows.
  */
-import { definedSources, type Definition } from "../engine/program";
+import { definedSources, readDefinition, readLibraryLine, type Definition } from "../engine/program";
+import { decodeTns } from "../tns/decode";
+import { importTns } from "../tns/import";
 import { problemOf } from "../state/document";
 import { join, list, mkdir, ROOT } from "./store";
 
@@ -22,15 +24,39 @@ export async function loadLibraries(): Promise<LibObject[]> {
   await mkdir(LIB_FOLDER).catch(() => undefined);
   const out: LibObject[] = [];
   for (const rec of await list(LIB_FOLDER)) {
-    if (rec.type !== "file" || !rec.doc) continue;
-    const saved = rec.doc;
-    const active = problemOf(saved.doc.pages[saved.doc.active]);
-    const defs = active === 1 ? saved.definitions : (saved.doc.problems?.["1"] ?? []);
+    if (rec.type !== "file") continue;
     const lib = libName(rec.path.slice(rec.path.lastIndexOf("/") + 1));
     if (!lib) continue;
-    for (const def of definedSources(defs).values()) if (def.access) out.push({ lib, def });
+    if (rec.doc) {
+      const saved = rec.doc;
+      const active = problemOf(saved.doc.pages[saved.doc.active]);
+      const defs = active === 1 ? saved.definitions : (saved.doc.problems?.["1"] ?? []);
+      for (const def of definedSources(defs).values()) if (def.access) out.push({ lib, def });
+    } else if (rec.bytes && /\.tns$/i.test(rec.path)) {
+      // A .tns put in MyLib and never opened here is a library too, as on the handheld: read as it opens.
+      try {
+        const { doc } = importTns(decodeTns(rec.bytes), lib);
+        for (const def of statementLibrary(doc.pendingSym?.["1"] ?? [])) out.push({ lib, def });
+      } catch {
+        // A file that doesn't read isn't a library.
+      }
+    }
   }
   return out;
+}
+
+/** The library objects among a problem's statements as a file brings them (Define LibPub …=Func, or on one line), each with its text as source. */
+export function statementLibrary(statements: string[]): (Definition & { source: string })[] {
+  const out = new Map<string, Definition & { source: string }>();
+  for (const source of statements) {
+    try {
+      const def = readDefinition(source) ?? readLibraryLine(source);
+      if (def?.access) out.set(def.name, { ...def, source });
+    } catch {
+      // A block that doesn't read is left out, as when it's opened.
+    }
+  }
+  return [...out.values()];
 }
 
 /**

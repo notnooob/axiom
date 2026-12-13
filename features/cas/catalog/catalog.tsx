@@ -7,17 +7,82 @@ import { calculatorMenu } from "../menus/calculator-menu";
 import { CellGrid, gridMove, PALETTE, PALETTE_COLS, pickCell, TEMPLATE_CELLS, type GridCell } from "../menus/palette";
 import type { MenuAction, MenuItem, TemplateId } from "../menus/types";
 import { CATALOG, catalogInsert } from "./commands";
+import { UNIT_CATEGORIES, unitHelp } from "../engine/units";
 
 /**
  * The catalog: numbered tabs across the top
- * (1 the A–Z list, 4 symbols, 5 templates; the others aren't built here),
+ * (1 the A–Z list, 3 units, 4 symbols, 5 templates; the others aren't built here),
  * the list, a Wizards On box, and a line saying how to call the highlighted
  * command. Number keys change tab; a letter jumps to the commands starting
  * with it; Enter inserts.
  */
-export type CatalogState = { tab: number; index: number; symbol: number; template: number; wizards: boolean };
+export type CatalogState = {
+  tab: number;
+  index: number;
+  symbol: number;
+  template: number;
+  wizards: boolean;
+  /** The Units tab: the highlighted row, and the categories opened. */
+  unit?: number;
+  unitsOpen?: number[];
+};
 
 export const openCatalog = (tab = 1): CatalogState => ({ tab, index: 0, symbol: 0, template: 0, wizards: false });
+
+/**
+ * The Units tab's rows, as the handheld lists them: Conversion Assistant
+ * (a dialog not built here), the ▶ symbol, then each category, opened to
+ * show its units.
+ */
+type UnitRow = { kind: "assistant" } | { kind: "symbol" } | { kind: "category"; c: number } | { kind: "unit"; c: number; name: string };
+export function unitRows(open: number[] = []): UnitRow[] {
+  const rows: UnitRow[] = [{ kind: "assistant" }, { kind: "symbol" }];
+  UNIT_CATEGORIES.forEach(([, names], c) => {
+    rows.push({ kind: "category", c });
+    if (open.includes(c)) rows.push(...names.map((name) => ({ kind: "unit" as const, c, name })));
+  });
+  return rows;
+}
+
+/** Keys on the Units tab: ▲▼ move round, ► opens a category and steps into it, ◄ closes it, Enter opens, closes or inserts. */
+function unitsKeyPress(s: CatalogState, key: Key): CatalogResult {
+  const open = s.unitsOpen ?? [];
+  const rows = unitRows(open);
+  const at = Math.min(s.unit ?? 0, rows.length - 1);
+  const row = rows[at]!;
+  const toggle = (c: number, opening: boolean): CatalogResult => {
+    const next = opening ? [...open.filter((x) => x !== c), c] : open.filter((x) => x !== c);
+    const header = unitRows(next).findIndex((r) => r.kind === "category" && r.c === c);
+    return { state: { ...s, unitsOpen: next, unit: header + (opening ? 1 : 0) } };
+  };
+  switch (key.k) {
+    case "up":
+    case "down":
+      return { state: { ...s, unit: (at + (key.k === "down" ? 1 : rows.length - 1)) % rows.length } };
+    case "right":
+      return row.kind === "category" ? toggle(row.c, true) : { state: s };
+    case "left":
+      return row.kind === "category" || row.kind === "unit" ? toggle(row.c, false) : { state: s };
+    case "enter":
+      if (row.kind === "symbol") return { state: null, insert: "▶" };
+      if (row.kind === "unit") return { state: null, insert: row.name };
+      if (row.kind === "category") return open.includes(row.c) ? toggle(row.c, false) : { state: { ...s, unitsOpen: [...open, row.c] } };
+      return { state: s };
+    default:
+      return { state: s };
+  }
+}
+
+const unitLabel = (r: UnitRow) =>
+  r.kind === "assistant" ? "Conversion Assistant" : r.kind === "symbol" ? "Conversion Symbol (▶)" : r.kind === "category" ? UNIT_CATEGORIES[r.c]![0] : r.name;
+const unitRowHelp = (r: UnitRow) =>
+  r.kind === "assistant"
+    ? "Not available here yet."
+    : r.kind === "symbol"
+      ? "value▶_units: the value in those units"
+      : r.kind === "unit"
+        ? unitHelp(r.name)
+        : UNIT_CATEGORIES[r.c]![0];
 
 type Wizard = Extract<MenuAction, { kind: "wizard" }>;
 
@@ -66,7 +131,11 @@ const SYMBOLS = [
   "μ",
   "σ",
   "Δ",
+  // Strings are joined with & ("ab"&"cd"), which no key types: the handheld keeps it in this palette.
+  "&",
   "@",
+  // # is here on the handheld too, and the ?! panel no longer has it.
+  "#",
   "_",
 ];
 const SYMBOL_CELLS: GridCell[] = SYMBOLS.map((c) => ({
@@ -79,7 +148,7 @@ const SYMBOL_COLS = 10;
 const TABS: { n: number; glyph: ReactNode; label: string; built: boolean }[] = [
   { n: 1, glyph: "A–Z", label: "Commands A to Z", built: true },
   { n: 2, glyph: "∫Σ", label: "Maths expert", built: false },
-  { n: 3, glyph: "°C", label: "Units", built: false },
+  { n: 3, glyph: "°C", label: "Units", built: true },
   { n: 4, glyph: "∞β°", label: "Symbols", built: true },
   { n: 5, glyph: "{▢", label: "Templates", built: true },
   { n: 6, glyph: "Lib", label: "Libraries", built: false },
@@ -133,6 +202,7 @@ export function catalogKeyPress(s: CatalogState, key: Key): CatalogResult {
         return { state: s };
     }
   }
+  if (s.tab === 3) return unitsKeyPress(s, key);
   if (s.tab === 4) {
     const r = gridMove(s.symbol, key, SYMBOLS.length, SYMBOL_COLS);
     if (r === "esc") return { state: null };
@@ -156,6 +226,12 @@ export function catalogSaid(s: CatalogState): string {
   if (s.tab === 1) {
     const e = CATALOG[s.index];
     return e ? `${e.name}${e.syntax ? `. ${e.syntax}` : ", not available"}` : tab.label;
+  }
+  if (s.tab === 3) {
+    const r = unitRows(s.unitsOpen)[s.unit ?? 0];
+    if (!r) return tab.label;
+    const more = r.kind === "assistant" ? ", not available" : r.kind === "category" ? (s.unitsOpen?.includes(r.c) ? ", open" : ", closed") : `. ${unitRowHelp(r)}`;
+    return `Units. ${unitLabel(r)}${more}`;
   }
   if (s.tab === 4) return `Symbols. ${SYMBOLS[s.symbol] ?? ""}`;
   if (s.tab === 5) return `Templates. ${PALETTE[s.template]?.label ?? ""}`;
@@ -183,6 +259,17 @@ export function CatalogOverlay({
     else if (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight)
       box.scrollTop = row.offsetTop + row.offsetHeight - box.clientHeight;
   }, [state.index, state.tab]);
+  const unitList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = unitList.current;
+    const row = box?.children[state.unit ?? 0] as HTMLElement | undefined;
+    if (!box || !row) return;
+    if (row.offsetTop < box.scrollTop) box.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight)
+      box.scrollTop = row.offsetTop + row.offsetHeight - box.clientHeight;
+  }, [state.unit, state.unitsOpen, state.tab]);
+  const rows = unitRows(state.unitsOpen);
+  const unitRow = rows[state.unit ?? 0];
 
   const entry = CATALOG[state.index];
   return (
@@ -294,7 +381,46 @@ export function CatalogOverlay({
           />
         </div>
       )}
-      {(state.tab === 2 || state.tab === 3 || state.tab === 6) && (
+      {state.tab === 3 && (
+        <div className="flex min-h-0 flex-1 flex-col px-[6cqw] pb-[1.4cqw] pt-[3.4cqw]">
+          <div ref={unitList} role="tree" aria-label="Units" className="min-h-0 flex-1 overflow-y-auto border border-casDim scrollbar-thin">
+            {rows.map((r, i) => {
+              const selected = i === (state.unit ?? 0);
+              const open = r.kind === "category" && !!state.unitsOpen?.includes(r.c);
+              return (
+                <button
+                  key={r.kind === "unit" ? `${r.c}:${r.name}` : r.kind === "category" ? `c${r.c}` : r.kind}
+                  type="button"
+                  tabIndex={-1}
+                  role="treeitem"
+                  aria-selected={selected}
+                  aria-expanded={r.kind === "category" ? open : undefined}
+                  aria-disabled={r.kind === "assistant" || undefined}
+                  onMouseDown={(ev) => ev.preventDefault()}
+                  onClick={() => (selected ? onKey({ k: "enter" }) : onChange({ ...state, unit: i }))}
+                  className={cn(
+                    "flex h-[6.2cqw] w-full items-center gap-[1.4cqw] px-[1.2cqw] text-left",
+                    r.kind === "unit" && "pl-[7cqw]",
+                    selected ? "bg-casSelect text-casScreen" : r.kind === "assistant" ? "text-casDim" : "text-casInk",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 active:opacity-80",
+                  )}
+                >
+                  {r.kind === "category" && (
+                    <span aria-hidden className="flex h-[3.2cqw] w-[3.2cqw] shrink-0 items-center justify-center border-[0.2cqw] border-current text-[2.8cqw] leading-none">
+                      {open ? "−" : "+"}
+                    </span>
+                  )}
+                  <span>{unitLabel(r)}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-[1.4cqw] flex h-[7.4cqw] shrink-0 items-center truncate border border-casDim px-[1.2cqw]">
+            {unitRow ? unitRowHelp(unitRow) : ""}
+          </div>
+        </div>
+      )}
+      {(state.tab === 2 || state.tab === 6) && (
         <div className="flex flex-1 items-center justify-center text-casLabel">Not available here yet.</div>
       )}
     </div>

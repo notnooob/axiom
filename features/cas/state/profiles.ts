@@ -10,6 +10,7 @@ import { DEFAULT_SETTINGS, type Settings } from "../engine/evaluate";
 import { MATH_FONT_IDS, type MathFont } from "../math/font";
 import { THEME_IDS, type ThemeId } from "../screen/themes";
 import { pref, setPref } from "./persist";
+import { digitsValue, settingsFields } from "./doc-settings";
 
 export type Profile = {
   id: string;
@@ -30,7 +31,8 @@ export function captureProfile(name: string, settings: Settings, theme: ThemeId,
 export function profileSummary(p: Profile): string {
   const complex = { real: "Real", rect: "Rectangular", polar: "Polar" }[p.settings.complex];
   const mode = { auto: "Auto", exact: "Exact", approx: "Approximate" }[p.settings.mode];
-  return [p.settings.angle === "deg" ? "Degree" : "Radian", p.settings.digits === 12 ? "Float" : `Float${p.settings.digits}`, complex, mode].join(" · ");
+  const angle = { rad: "Radian", deg: "Degree", grad: "Gradian" }[p.settings.angle];
+  return [angle, digitsValue(p.settings).replace(" ", ""), complex, mode].join(" · ");
 }
 
 /**
@@ -39,8 +41,11 @@ export function profileSummary(p: Profile): string {
  * its name stays in the header, and a profile that only differs by look is
  * still the one being used.
  */
-export const sameAsProfile = (p: Profile, settings: Settings): boolean =>
-  (Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]).every((k) => p.settings[k] === settings[k]);
+export const sameAsProfile = (p: Profile, settings: Settings): boolean => {
+  // The settings left unset are at their defaults: a profile saved before they existed matches a document that never set them.
+  const norm = (s: Settings) => JSON.stringify(settingsFields(s).map((f) => f.value));
+  return norm(p.settings) === norm(settings);
+};
 
 /** The profiles saved in this browser; one without a name or id is left out. */
 export function loadProfiles(): Profile[] {

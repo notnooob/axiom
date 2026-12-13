@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
-import { fmt3, type Mark, type Tool } from "./graphs/model";
+import { fmt3, stopAt, type Mark, type Tool } from "./graphs/model";
 import { isEnabled, menuKey, type Menu, type MenuItem } from "./menus/types";
 import type { MenuState } from "./menus/menu";
 import type { WizardState } from "./menus/wizard";
@@ -63,7 +63,9 @@ export function toolSaid(tool: Tool | null): string {
   if (tool.kind === "bounds")
     return tool.stage === "graph" ? `which graph? f${tool.fn}` : `f${tool.fn}, ${tool.stage} bound? x ${fmt3(tool.x)}`;
   if (tool.kind === "trace" && tool.curve) return tool.curve.kind === "rel" ? `rel${tool.curve.n}` : `x${tool.curve.n}, y${tool.curve.n}, t ${fmt3(tool.curve.at)}`;
-  return `f${tool.fn}, x ${fmt3(tool.x)}`;
+  // Graph Trace at a zero, minimum, maximum or the y-intercept names it, as its label on screen does.
+  const stop = tool.kind === "trace" ? stopAt(tool) : undefined;
+  return `f${tool.fn}, x ${fmt3(tool.x)}${stop ? `, ${stop.label}` : ""}`;
 }
 
 export function markSaid(mark: Mark): string {
@@ -79,7 +81,7 @@ export function graphSaid(page: GraphsPage): string {
   const shown = page.functions.filter((f) => !f.hidden && f.text.trim());
   const w = page.window;
   const rels = (page.relations ?? []).filter((r) => !r.hidden).map((r) => `rel${r.n}: ${r.text}`);
-  const pars = (page.parametrics ?? []).filter((c) => !c.hidden).map((c) => `x${c.n}(t)=${c.x}, y${c.n}(t)=${c.y}`);
+  const pars = (page.parametrics ?? []).filter((c) => !c.hidden).map((c) => (c.polar ? `r${c.n}(θ)=${c.x}` : `x${c.n}(t)=${c.x}, y${c.n}(t)=${c.y}`));
   const des = (page.des ?? []).filter((d) => !d.hidden).map((d) => `y${d.y}'=${d.rhs}${d.x0 !== undefined ? ` through (${d.x0}, ${d.y0})` : ""}`);
   const all = [...shown.map((f) => `f${f.n}(x)=${f.text}`), ...rels, ...pars, ...des];
   const fns = all.length ? all.join("; ") : "no functions";

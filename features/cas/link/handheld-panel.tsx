@@ -357,27 +357,6 @@ export function HandheldPanel({
   );
 }
 
-/** The header's Handheld button: connected or not, at a glance. */
-/** The header's buttons (Handheld, Assistant): beUI's outline button as a quiet pill. */
+/** A quiet pill in the page's chrome (Profiles): beUI's outline button. */
 export const HEADER_PILL = "text-[13px] whitespace-nowrap text-muted-foreground hover:text-foreground aria-expanded:bg-muted/60 aria-expanded:text-foreground";
 
-export function HandheldButton({ onClick }: { onClick: () => void }) {
-  const link = useLink();
-  if (link.status === "unsupported") return null;
-  const on = link.status === "connected";
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      onClick={onClick}
-      data-cuelume-open
-      aria-label={on ? `Handheld connected: ${link.handheld.info.name}` : "Handheld"}
-      className={HEADER_PILL}
-    >
-      <Usb size={14} aria-hidden />
-      {/* The header's own width is the device's: below lg its buttons keep only their icons. */}
-      <span aria-hidden className="max-lg:hidden">Handheld</span>
-      {on && <span aria-hidden className="size-1.5 rounded-full bg-emerald-400" />}
-    </Button>
-  );
-}

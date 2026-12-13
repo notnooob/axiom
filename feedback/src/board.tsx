@@ -24,7 +24,7 @@ import { Loader } from "@/components/motion/loader";
 import { toast } from "@/features/cas/toast";
 import { cn } from "@/lib/utils";
 import { SORTS, countByStatus, plain, rank, similar, type Sort } from "../shared/rank";
-import { LIMITS, STATUSES, STATUS_LABEL, TAGS, TAG_LABEL, type PostSummary, type Status, type Tag } from "../shared/types";
+import { LIMITS, STATUSES, STATUS_LABEL, TAGS, TAG_LABEL, draftOf, type PostSummary, type Status, type Tag } from "../shared/types";
 import { api } from "./api";
 import { go, navigate } from "./router";
 import { Turnstile } from "./turnstile";
@@ -221,11 +221,13 @@ const THANKS: Record<Tag, string> = { bug: "Posted. Thanks for the report!", fea
 
 /** The box to post on: a title line that opens into the whole form once it's used. Anyone but Axiom passes Turnstile before Post works. */
 function Composer({ admin, siteKey, posts }: { admin: boolean; siteKey: string | null; posts: PostSummary[] }) {
+  // A report Axiom started opens the box with it already written in.
+  const [draft] = useState(() => draftOf(location.hash));
   const [title, setTitle] = useState("");
-  const [tag, setTag] = useState<Tag | null>(null);
-  const [body, setBody] = useState("");
+  const [tag, setTag] = useState<Tag | null>(draft?.tag ?? null);
+  const [body, setBody] = useState(draft?.body ?? "");
   const [files, setFiles] = useState<File[]>([]);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!draft);
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   // A new widget (and token) after a post that failed, as the old token may be spent.
@@ -235,6 +237,12 @@ function Composer({ admin, siteKey, posts }: { admin: boolean; siteKey: string |
   const titleRef = useRef<HTMLInputElement>(null);
   const alike = useMemo(() => (open ? similar(posts, title) : []), [open, posts, title]);
   const short = title.trim().length < LIMITS.title[0];
+  useEffect(() => {
+    if (!draft) return;
+    // Read once: a reload or a shared address doesn't start the report again.
+    history.replaceState(null, "", location.pathname);
+    titleRef.current?.focus();
+  }, [draft]);
   const attach = (list: FileList) => {
     setOpen(true);
     setFiles(addFiles(files, list));

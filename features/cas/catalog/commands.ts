@@ -116,6 +116,7 @@ const LIST: CatalogEntry[] = [
   E("det(", "det(square matrix)"),
   E("diag(", "diag(list) or diag(matrix)"),
   E("dim(", "dim(list) or dim(matrix)"),
+  E("domain(", "domain(expression, variable)"),
   E("dominantTerm(", "dominantTerm(expression, variable)"),
   E("dotP(", "dotP(vector, vector)"),
   E("eff(", "eff(nominal rate %, compounds a year)"),
@@ -249,7 +250,7 @@ const LIST: CatalogEntry[] = [
   E("tCdf(", "tCdf(lower, upper, degrees of freedom)"),
   E("tCollect(", "tCollect(expression)"),
   E("tExpand(", "tExpand(expression)"),
-  E("tmpCnv("),
+  E("tmpCnv(", "tmpCnv(temperature_°C, _°F): the same temperature on another scale"),
   E("tPdf(", "tPdf(x, degrees of freedom)"),
   E("trace(", "trace(square matrix)"),
   E("tvmFV(", "tvmFV(N, I(%), PV, Pmt, PpY, CpY)"),
@@ -264,6 +265,7 @@ const LIST: CatalogEntry[] = [
   E("xor", "condition xor condition", " xor "),
   E("zeros(", "zeros(expression, variable)"),
   E("ΔList(", "ΔList(list)"),
+  E("ΔtmpCnv(", "ΔtmpCnv(difference_°C, _°F): a temperature difference on another scale"),
   E("▶Decimal", "value▶Decimal"),
   E("▶exp", "expression▶exp"),
   E("▶sin", "expression▶sin"),
@@ -273,6 +275,7 @@ const LIST: CatalogEntry[] = [
   E("χ²Cdf(", "χ²Cdf(lower, upper, degrees of freedom)"),
   E("χ²Pdf(", "χ²Pdf(x, degrees of freedom)"),
   E("√(", "√(value)"),
+  E("&", "string & string: the second joined onto the end of the first", "&"),
 ];
 
 /** Sorted as the handheld sorts: by letters, ignoring case and the ▶ and Δ prefixes; symbols last. */

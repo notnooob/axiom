@@ -29,7 +29,7 @@ export type FileRecord = {
    * permission to write after a restart.
    */
   handle?: FileSystemFileHandle;
-  /** Whether Save may write a .tns back to `handle` (or the handheld), once the student has said (Axiom's .tns writing is experimental). */
+  /** Whether Save may write a .tns back to `handle` (or the handheld), once the student has said (a file they opened is theirs: Axiom's writing of it isn't a byte-for-byte copy). */
   disk?: "yes" | "no";
   /** The connected handheld's file this was opened from (link/): Save writes it there too. */
   calc?: string;

@@ -2,7 +2,9 @@
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { mapAst, parse, sym, type Ast } from "../math/ast";
 import { canonical } from "./canonical";
+import { styled } from "./number-style";
 import { RENAME_OUT, userName, type Hint } from "./translate";
+import { hasUnitSymbols } from "./units";
 
 /**
  * Giac output → the AST of what the handheld would show.
@@ -22,7 +24,7 @@ export type FormatOptions = {
   /** Real mode: an answer with i is an error unless complex was expected. */
   realOnly?: boolean;
   /** The angle unit, for ▶Polar's form. */
-  angle?: "rad" | "deg";
+  angle?: "rad" | "deg" | "grad";
   /**
    * The problem's running counts of arbitrary constants: deSolve's c1, c2 …
    * and solve's n1 … keep counting up across entries, as on the handheld.
@@ -513,6 +515,26 @@ function dress(a: Ast, opts: FormatOptions): Ast {
   const v = vars?.[0] ?? "x";
   if (hint === "solve") return solveForm(a, vars ?? ["x"], opts.counters);
   if (hint === "zeros") {
+    // A system (zeros({…},{x,y})) answers as a matrix, one row per solution: [1 −4], not {1,−4}.
+    if ((vars?.length ?? 0) > 1) {
+      if (a.k === "list" && a.items.length && a.items.every((r) => r.k === "list")) {
+        // A variable left free (y=y) becomes an arbitrary constant, one per variable: zeros(x+y,x,y) is [−c1 c1], as checked on a real CX II CAS.
+        const constants = new Map<string, Ast>();
+        const rows = a.items.map((r) => {
+          let row = (r as { items: Ast[] }).items;
+          for (const [k, val] of row.entries()) {
+            const name = vars![k];
+            if (!name || val.k !== "sym" || val.name !== name) continue;
+            if (!constants.has(name)) constants.set(name, sym(`c${opts.counters ? ++opts.counters.c : constants.size + 1}`));
+            const c = constants.get(name)!;
+            row = row.map((x) => mapAst(x, (y) => (y.k === "sym" && y.name === name ? c : y)));
+          }
+          return row;
+        });
+        return { k: "mat", rows };
+      }
+      return a;
+    }
     // Real zeros in ascending order, as the handheld lists them.
     const l = asList(a);
     if (l.k === "list" && l.items.every((x) => Number.isFinite(numericValue(x)))) {
@@ -533,10 +555,10 @@ function dress(a: Ast, opts: FormatOptions): Ast {
     );
     if (!vals.length) return { k: "str", v: "No solution found" };
     // The handheld reports one root: the one nearest its starting guess, 0.
-    // Ties (±1.69) go to the smaller, so the answer doesn't depend on Giac's order.
+    // Ties go to the positive root, as on the handheld: nSolve(x²=4,x) is 2., nSolve(x⁴=8.2,x) is 1.69221.
     return vals.reduce((best, x) => {
       const [v, b] = [numericValue(x), numericValue(best)];
-      return Math.abs(v) < Math.abs(b) - 1e-12 || (Math.abs(Math.abs(v) - Math.abs(b)) <= 1e-12 && v < b) ? x : best;
+      return Math.abs(v) < Math.abs(b) - 1e-12 || (Math.abs(Math.abs(v) - Math.abs(b)) <= 1e-12 && v > b) ? x : best;
     });
   }
   if (hint === "completesq") return constantsRight(a);
@@ -723,6 +745,8 @@ function floats(a: Ast, digits: number, decimal: boolean, inExponent = false): A
       if (!/[.E]/.test(a.v) && !(decimal && !inExponent)) return a;
       return shownDecimal(a.v, digits);
     case "bin":
+      // A number times units is rounded once, when units.ts shows it (h is 6.62607E−34·…, not noise to drop).
+      if (a.op === "*" && a.a.k === "num" && hasUnitSymbols(a.b)) return { ...a, b: f(a.b) };
       return { ...a, a: f(a.a), b: f(a.b, a.op === "^") };
     case "neg": {
       const inner = f(a.a, inExponent);
@@ -785,6 +809,11 @@ export function formatFloat(x: number, digits = 6): string {
     const t = d.toString();
     return t.length > sig ? { s: t.slice(0, sig), p: p + 1 } : { s: t, p };
   };
+  // Fix n and Scientific or Engineering form, for what's shown (15 digits is what's held).
+  if (digits <= 12) {
+    const t = styled(round, p, digits);
+    if (t !== null) return `${sign}${t}`;
+  }
   // Float n: n significant digits, scientific form from 10^n up; below 1 the
   // handheld keeps n places after the point instead (0.02275, 0.000012, not
   // 0.0227501, 1.2E−5) and goes to scientific form only below 10^−n.
@@ -815,6 +844,7 @@ function errorMessage(text: string): string {
   if (/Domain error/i.test(text)) return "Error: Domain error";
   if (/Wrong kind of input|Invalid data type/i.test(text)) return "Error: Wrong kind of input";
   if (/Needs vectors of 2 or 3/i.test(text)) return "Error: Needs vectors of 2 or 3 entries";
+  if (/Argument must be true, false or a whole number/.test(text)) return "Error: Argument must be true, false or a whole number";
   if (/argument|Bad Argument/i.test(text)) return "Error: Argument error";
   return "Error: Invalid input";
 }
@@ -829,7 +859,7 @@ function polar(ast: Ast, opts: FormatOptions): Ast {
   if (items.length !== 2) throw new EngineError("Error: Unable to display the result");
   const tidy = (x: Ast) => floats(canonical(x), opts.digits, opts.decimal === true);
   const [r, theta] = [tidy(items[0]!), tidy(items[1]!)];
-  if (opts.angle === "deg") return { k: "bin", op: "∠", a: r, b: theta };
+  if (opts.angle === "deg" || opts.angle === "grad") return { k: "bin", op: "∠", a: r, b: theta };
   if (theta.k === "num" && Number(theta.v) === 0) return r;
   // i goes after a leading number and before π: 2·i·π/3, i·π/3.
   const timesI = (t: Ast): Ast => {

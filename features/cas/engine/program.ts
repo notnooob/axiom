@@ -11,15 +11,39 @@ import { print } from "../math/print";
 
 // ─── Lines and blocks ───────────────────────────────────────────────────────
 
-/** The lines of a block: split at ":" and newlines, but not inside quotes or brackets, nor ":=". */
-export function splitLines(src: string): string[] {
+/**
+ * The lines of a block: split at ":" and newlines, but not inside quotes or
+ * brackets, nor ":=". A © comment in text of several lines runs to the end of
+ * its line, colons and all, as the handheld keeps it (©gcd(a,b): u,v); on one
+ * line, typed with colons, a colon still ends it. typed keeps each line as
+ * written, comments, indents and spaces included, for writing the block back out.
+ */
+export function splitLines(src: string, typed = false): string[] {
   const out: string[] = [];
+  const lines = src.includes("\n");
+  // Text of several lines is kept line for line, a colon inside one (If c:Return s) and blank lines included.
+  if (typed && lines) {
+    const kept = src.split("\n").map((l) => l.replace(/\r$/, ""));
+    while (kept.length && !kept[0]!.trim()) kept.shift();
+    while (kept.length && !kept.at(-1)!.trim()) kept.pop();
+    return kept;
+  }
   let depth = 0;
   let quoted = false;
+  let comment = false;
   let cur = "";
   for (let i = 0; i < src.length; i++) {
     const c = src[i]!;
+    if (comment) {
+      if (c === "\n" || (!lines && c === ":")) {
+        comment = false;
+        out.push(cur);
+        cur = "";
+      } else cur += c;
+      continue;
+    }
     if (c === '"') quoted = !quoted;
+    else if (!quoted && c === "©") comment = true;
     else if (!quoted && "([{".includes(c)) depth++;
     else if (!quoted && ")]}".includes(c)) depth--;
     if (!quoted && depth === 0 && (c === "\n" || (c === ":" && src[i + 1] !== "="))) {
@@ -30,6 +54,7 @@ export function splitLines(src: string): string[] {
     cur += c;
   }
   out.push(cur);
+  if (typed) return out.filter((l) => l.trim());
   return out.map((l) => l.trim()).filter((l) => l && !l.startsWith("©"));
 }
 
@@ -215,10 +240,45 @@ export function readDefinition(text: string): Definition | null {
   return { access, name: m[2]!.toLowerCase(), params: splitArgs(m[3]!).map((p) => p.toLowerCase()), kind, lines };
 }
 
+/**
+ * A library function defined on one line, Define LibPub area(r)=π*r^2 (or
+ * LibPriv), as the Func block it stands for: one Return of the expression,
+ * its access kept. The handheld takes these and keeps them as library
+ * functions (checked on a real CX II CAS); a one-line Define without an access
+ * is null here, as it's an ordinary function.
+ */
+export function readLibraryLine(text: string): Definition | null {
+  const m = /^\s*Define\s+(LibPub|LibPriv)\s+([A-Za-zÀ-￿][\w.À-￿]*)\s*\(([^)]*)\)\s*=\s*([\s\S]*\S)\s*$/i.exec(text);
+  if (!m || /^(Func|Prgm)\b/i.test(m[4]!) || /[\r\n]/.test(m[4]!)) return null;
+  const access = m[1]!.toLowerCase() === "libpub" ? "LibPub" : "LibPriv";
+  return { access, name: m[2]!.toLowerCase(), params: splitArgs(m[3]!).map((p) => p.toLowerCase()), kind: "Func", lines: [`Return ${m[4]!}`] };
+}
+
 /** The definition written back out as one line, as Recall Definition and the history show it. */
 export function definitionText(d: Definition): string {
   const access = d.access ? `${d.access} ` : "";
   return `Define ${access}${d.name}(${d.params.join(",")})=${d.kind}:${d.lines.map((l) => `${l}:`).join("")}End${d.kind}`;
+}
+
+/**
+ * A Func or Prgm block's source as kept in the engine, its © comments and
+ * indents as typed: the handheld keeps them in the problem's variables, and a
+ * file whose variable has lost the comment its Program Editor still shows
+ * opens with the program renamed (roots1; checked on a real CX II CAS). One
+ * line, joined by ":" as Recall Definition writes it, unless that would read
+ * back differently (a comment holding a colon, If c:Return s on one line):
+ * then the text as typed, line for line.
+ */
+export function sourceText(d: Definition, typed: string): string {
+  const m = /^\s*Define\s[^=]*=\s*(?:Func|Prgm)\b([\s\S]*)$/i.exec(typed);
+  if (!m) return definitionText(d);
+  const lines = splitLines(m[1]!, true).filter((l) => l.trim());
+  lines.pop();
+  const access = d.access ? `${d.access} ` : "";
+  const flat = `Define ${access}${d.name}(${d.params.join(",")})=${d.kind}:${lines.map((l) => `${l}:`).join("")}End${d.kind}`;
+  const again = splitLines(flat.slice(flat.indexOf("=") + 1 + d.kind.length), true);
+  again.pop();
+  return again.length === lines.length && again.every((l, i) => l === lines[i]) ? flat : typed.trim();
 }
 
 /**
@@ -233,7 +293,7 @@ export function definedSources(defs: string[]): Map<string, Definition & { sourc
     if (src) {
       const source = decodeSource(src[1]!);
       try {
-        const def = source ? readDefinition(source) : null;
+        const def = source ? (readDefinition(source) ?? readLibraryLine(source)) : null;
         if (def && source) out.set(def.name, { ...def, source });
       } catch {
         // A source that no longer reads is left out.

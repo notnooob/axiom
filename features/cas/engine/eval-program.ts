@@ -15,6 +15,8 @@ import {
   encodeSource,
   ProgramError,
   readDefinition,
+  readLibraryLine,
+  sourceText,
   runProgram,
   sourceVar,
   splitArgs,
@@ -115,10 +117,12 @@ export async function programEntry(text: string, giac: Giac, opts: Opts, evaluat
   } catch (e) {
     return fail(e, sym(text.trim()));
   }
-  if (def) {
+  // A one-line library function (Define LibPub area(r)=…) is a Func returning it, kept as typed.
+  const line = def ? null : readLibraryLine(text);
+  if (def || line) {
     const locked = await lockedNames(giac);
-    if (locked.has(def.name)) return { ok: false, input: sym(text.trim()), error: "Error: Variable is locked" };
-    return define(def, giac, opts.settings);
+    if (locked.has((def ?? line)!.name)) return { ok: false, input: sym(text.trim()), error: "Error: Variable is locked" };
+    return define((def ?? line)!, giac, opts.settings, line ? text.trim() : undefined, def ? sourceText(def, text) : undefined);
   }
   if (!opts.inner) {
     const guarded = await lockCommand(text, giac, opts, evaluate);
@@ -193,12 +197,15 @@ async function execute(
   }
 }
 
-/** Define …=Func compiles to a Giac function; Define …=Prgm keeps the program's lines. Both keep the source as typed. */
-async function define(def: Definition, giac: Giac, settings: Settings): Promise<EvalResult> {
-  const shown = definitionText(def);
+/**
+ * Define …=Func compiles to a Giac function; Define …=Prgm keeps the program's lines. Both keep the
+ * source as typed (kept, a block's text with its comments: sourceText).
+ */
+async function define(def: Definition, giac: Giac, settings: Settings, typed?: string, kept?: string): Promise<EvalResult> {
+  const shown = typed ?? definitionText(def);
   const input = sym(shown);
   if (isCommand(def.name)) return { ok: false, input, error: "Error: Reserved name" };
-  const source = `${sourceVar(def.name)}:="${encodeSource(shown)}"`;
+  const source = `${sourceVar(def.name)}:="${encodeSource(kept ?? shown)}"`;
   const definitions: string[] = [];
   try {
     if (def.kind === "Func") {
@@ -229,8 +236,8 @@ export async function recallSource(name: string, giac: Giac): Promise<string | n
 
 /**
  * The Mode commands' numbers, as the handheld's setMode and getMode take
- * them: each setting's number, then its values from 1. Only the values the
- * document settings here can hold are accepted.
+ * them: each setting's number, then its values from 1, every one the
+ * handheld's Document Settings has.
  */
 const MODES: { name: string; values: string[] }[] = [
   { name: "Display Digits", values: ["Float", ...Array.from({ length: 12 }, (_, i) => `Float${i + 1}`), ...Array.from({ length: 13 }, (_, i) => `Fix${i}`)] },
@@ -243,36 +250,34 @@ const MODES: { name: string; values: string[] }[] = [
   { name: "Unit System", values: ["SI", "Eng/US"] },
 ];
 
+/** Each setting's values as the settings hold them, in setMode's order (Display Digits is worked out apart). */
+const KEYS: Partial<Record<number, { key: keyof Settings; values: readonly string[] }>> = {
+  2: { key: "angle", values: ["rad", "deg", "grad"] },
+  3: { key: "exp", values: ["normal", "sci", "eng"] },
+  4: { key: "complex", values: ["real", "rect", "polar"] },
+  5: { key: "mode", values: ["auto", "approx", "exact"] },
+  6: { key: "vector", values: ["rect", "cyl", "sph"] },
+  7: { key: "base", values: ["dec", "hex", "bin"] },
+  8: { key: "units", values: ["si", "us"] },
+};
+
 /** Each setting's current value number. */
 function modeValue(mode: number, s: Settings): number {
-  switch (mode) {
-    case 1:
-      return s.digits >= 12 ? 1 : s.digits + 1;
-    case 2:
-      return s.angle === "rad" ? 1 : 2;
-    case 4:
-      return s.complex === "real" ? 1 : s.complex === "rect" ? 2 : 3;
-    case 5:
-      return s.mode === "auto" ? 1 : s.mode === "approx" ? 2 : 3;
-    default:
-      return 1;
-  }
+  // Display Digits: 1 Float, 2–13 Float1–Float12, 14–26 Fix0–Fix12.
+  if (mode === 1) return s.fix !== undefined ? 14 + s.fix : s.digits >= 12 ? 1 : s.digits + 1;
+  const k = KEYS[mode];
+  return k ? Math.max(0, k.values.indexOf((s[k.key] as string | undefined) ?? k.values[0]!)) + 1 : 1;
 }
 
-/** The settings with one changed, or null when it's a value the settings here don't have yet. */
+/** The settings with one changed, or null for a value that isn't one of the setting's. */
 function withMode(mode: number, value: number, s: Settings): Settings | null {
-  switch (mode) {
-    case 1:
-      return value === 1 ? { ...s, digits: 12 } : value >= 2 && value <= 13 ? { ...s, digits: value - 1 } : null;
-    case 2:
-      return value === 1 ? { ...s, angle: "rad" } : value === 2 ? { ...s, angle: "deg" } : null;
-    case 4:
-      return value >= 1 && value <= 3 ? { ...s, complex: (["real", "rect", "polar"] as const)[value - 1]! } : null;
-    case 5:
-      return value >= 1 && value <= 3 ? { ...s, mode: (["auto", "approx", "exact"] as const)[value - 1]! } : null;
-    default:
-      return value === 1 && mode >= 1 && mode <= 8 ? s : null;
+  if (mode === 1) {
+    if (value === 1) return { ...s, digits: 12, fix: undefined };
+    if (value >= 2 && value <= 13) return { ...s, digits: value - 1, fix: undefined };
+    return value >= 14 && value <= 26 ? { ...s, fix: value - 14 } : null;
   }
+  const k = KEYS[mode];
+  return k && value >= 1 && value <= k.values.length ? { ...s, [k.key]: k.values[value - 1] } : null;
 }
 
 const num = (v: number): Ast => ({ k: "num", v: String(v) });

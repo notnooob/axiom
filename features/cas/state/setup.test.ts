@@ -16,10 +16,11 @@ afterEach(() => store.clear());
 
 describe("parseSetup", () => {
   it("reads every field", () => {
-    expect(parseSetup("setup:Large:No:QWERTY:No:Last Document:Off:No")).toEqual({
+    expect(parseSetup("setup:Large:No:QWERTY:No:Last Document:Off:No:Classic")).toEqual({
       text: "Large",
       haptics: false,
       keypad: "QWERTY",
+      keypadStyle: "Classic",
       showKeypad: false,
       start: "Last Document",
       motion: "Off",
@@ -53,6 +54,12 @@ describe("loadSetup", () => {
 
   it("is the default with nothing saved", () => {
     expect(loadSetup()).toEqual(DEFAULT_SETUP);
+  });
+
+  it("starts a phone on the QWERTY keypad, until a layout is saved", () => {
+    expect(loadSetup(true).keypad).toBe("QWERTY");
+    store.set("axiom.setup", JSON.stringify({ keypad: "ABC" }));
+    expect(loadSetup(true).keypad).toBe("ABC");
   });
 });
 

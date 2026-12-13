@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { ADMIN_NAME, WORDS, hashId, nameOf } from "./names";
 import { countByStatus, column, plain, posBetween, rank, similar } from "./rank";
-import type { PostSummary } from "./types";
+import { draftOf, type PostSummary } from "./types";
 
 const H = 3_600_000;
 const NOW = 1_000 * H;
@@ -62,5 +62,17 @@ describe("roadmap order", () => {
 describe("excerpts", () => {
   it("shows Markdown as plain words", () => {
     expect(plain("## Graphs\n\n- **Bold** and _snake_case_ with `code`\n> a [link](https://x.y) ![pic](/a.png)\n```\nskip()\n```\n1. done")).toBe("Graphs Bold and _snake_case_ with code a link pic done");
+  });
+});
+
+describe("a report Axiom started", () => {
+  it("reads its tag and description from the fragment", () => {
+    const hash = `#${new URLSearchParams({ tag: "bug", body: "**What happened:**\n\n- Axiom: v0.4.1" })}`;
+    expect(draftOf(hash)).toEqual({ tag: "bug", body: "**What happened:**\n\n- Axiom: v0.4.1" });
+  });
+
+  it("ignores a fragment that isn't one", () => {
+    expect(draftOf("")).toBeNull();
+    expect(draftOf("#tag=spam&body=x")).toBeNull();
   });
 });

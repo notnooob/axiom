@@ -18,7 +18,6 @@ import { AddonPanel, PanelHint } from "../kit/panel";
 import { LinearMath } from "../kit/math";
 import { SHEETS, search, type Formula } from "./sheets";
 
-const TINT = "from-amber-400 via-orange-500 to-rose-500";
 
 function FormulaCard({ f, onInsert, sheet, insert = true }: { f: Formula; onInsert: (f: Formula) => void; sheet?: string; insert?: boolean }) {
   return (
@@ -44,7 +43,7 @@ function FormulaCard({ f, onInsert, sheet, insert = true }: { f: Formula; onInse
         )}
       </div>
       <div className="overflow-x-auto py-1 text-[1.05rem] text-foreground">
-        {f.plain ? <span className="font-casmath">{f.math}</span> : <LinearMath text={f.math} />}
+        {f.plain ? <span className="font-casmath">{f.math}</span> : <LinearMath text={f.math} keepCase />}
       </div>
       {f.note && <p className="text-xs leading-relaxed text-muted-foreground">{f.note}</p>}
     </Card>
@@ -74,7 +73,7 @@ export default function FormulaSheets({ surface, setSurface, host }: AddonProps)
     toast.success(`${f.name} is on the entry line.`, { duration: 2200 });
   };
   return (
-    <AddonPanel open={surface === "panel"} title="Formula Sheets" subtitle="Reference cards, ready to insert" icon={BookOpenText} tint={TINT} onClose={() => setSurface("off")}>
+    <AddonPanel open={surface === "panel"} title="Formula Sheets" subtitle="Reference cards, ready to insert" addon="formulas" onClose={() => setSurface("off")}>
       <div className="grid grid-cols-1 gap-3 p-3">
         <Input
           type="search"

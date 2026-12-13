@@ -7,7 +7,7 @@
 import { sym, type Ast } from "../math/ast";
 import { print } from "../math/print";
 import type { EvalResult, Giac, Settings } from "./evaluate";
-import { format } from "./format";
+import { format, unrounded } from "./format";
 import { splitArgs } from "./program";
 import { translate } from "./translate";
 
@@ -52,7 +52,8 @@ export async function vectorConversion(input: Ast, giac: Giac, opts: Opts, evalu
     if (!r.ok) throw new Error(r.error);
     return r.output;
   };
-  const t = (a: Ast) => `(${print(a)})`;
+  // Each part at the precision it was worked out to, not as shown: ρ=1.73205 (√3 shown) made φ 0.955316 for 0.955317.
+  const t = (a: Ast) => `(${print(unrounded(a))})`;
   try {
     // Rectangular coordinates first, whatever form the vector came in.
     let xyz: Ast[];

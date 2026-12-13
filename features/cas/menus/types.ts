@@ -50,6 +50,8 @@ export type WizardField = {
   disabled?: boolean;
   /** A dropdown's result for each of `options`, drawn as maths under it for the one chosen (a pack's Choose Form). */
   previews?: string[];
+  /** Words on their own row, no box, passed over by Tab: Math Actions' "With respect to" above its checkboxes. */
+  heading?: boolean;
 };
 
 export type MenuAction =
@@ -65,6 +67,8 @@ export type MenuAction =
       title: string;
       /** A line of text under the title, before the fields (Conflict Detected's formula). */
       note?: string;
+      /** A line under the fields, before the buttons (Solve a System of Equations' "Enter variable names separated by commas"). */
+      foot?: string;
       /** More lines under the title, words or maths (a pack's dialog, extend.ts). */
       blocks?: ({ text: string } | { math: string })[];
       fields: WizardField[];
@@ -77,6 +81,10 @@ export type MenuAction =
        */
       resolve?: (r: { button: number; values: string[] } | null) => void;
       build: string;
+      /** Builds the command from the values instead of `build`: Math Actions' checked variables, a choice that drops an argument. */
+      make?: (values: string[]) => string;
+      /** OK's own check after the required fields: the error to show, or null ("Select at least one variable."). */
+      validate?: (values: string[]) => string | null;
       /** false: the arrow button only on dropdown fields (Window Settings). */
       arrows?: boolean;
       /**
@@ -101,12 +109,19 @@ export type MenuItem = {
   hint?: string;
   /** An app's icon before the row (the add-page menu), by app name. */
   icon?: string;
+  /** The handheld's small picture before the row (menus/icons.tsx), by name. */
+  glyph?: string;
   /**
    * Why the item is greyed just now ("select an object first"): it's built,
    * but the page isn't in a state to use it. Unset on a greyed item means
    * not built yet. Not shown on screen; the assistant reads it.
    */
   unavailable?: string;
+  /**
+   * A submenu drawn and reached as enabled even when everything in it is
+   * greyed, as the handheld's Select Variable is with only <none> in it.
+   */
+  live?: boolean;
 };
 
 export type Menu = MenuItem[];
@@ -128,6 +143,11 @@ export function isEnabled(item: MenuItem): boolean {
   return Boolean(item.action) || Boolean(item.items);
 }
 
+/** Drawn greyed: an item with nothing to do, or a submenu whose items are all greyed (it still opens, as on the handheld). */
+export function looksOff(item: MenuItem): boolean {
+  return item.items ? !item.live && item.items.every(looksOff) : !item.action;
+}
+
 // Builders keep the data files short.
 export const ins = (label: string, text: string): MenuItem => ({
   label,
@@ -141,12 +161,13 @@ export const app = (label: string, id: string): MenuItem => ({
   label,
   action: { kind: "app", id },
 });
+/** A dialog item: plain boxes, with the ▸ only on a list's field, as the handheld draws these dialogs (Sequence, Equal Bin Width Settings; checked on a real CX II CAS). */
 export const wiz = (
   label: string,
   title: string,
   fields: WizardField[],
   build: string,
-): MenuItem => ({ label, action: { kind: "wizard", title, fields, build } });
+): MenuItem => ({ label, action: { kind: "wizard", title, fields, build, arrows: false } });
 /**
  * Create a Matrix: rows and columns, then an empty matrix of that size with
  * the cursor in its first box. Menu > Matrix & Vector > Create > Matrix… and
@@ -167,5 +188,8 @@ export const sub = (label: string, items: MenuItem[]): MenuItem => ({ label, ite
 export const off = (label: string): MenuItem => ({ label });
 /** Built, but greyed for now, and why (the handheld greys it the same way). */
 export const na = (label: string, why: string): MenuItem => ({ label, unavailable: why });
+/** Every item greyed, and why (Data & Statistics with no lists in the problem); submenus still open. */
+export const greyAll = (m: Menu, why: string): Menu =>
+  m.map(({ action: _action, ...it }) => (it.items ? { ...it, items: greyAll(it.items, why) } : { ...it, unavailable: why }));
 /** Starts a new group: a rule above it. */
 export const rule = (item: MenuItem): MenuItem => ({ ...item, rule: true });

@@ -2,7 +2,10 @@
 /**
  * Formula Sheets' cards: standard results, each in the calculator's own
  * linear syntax (so it draws as the calculator draws it and pastes straight
- * into the entry line), with a name and a short note in our own words.
+ * into the entry line), with a name and a short note in our own words. A
+ * derivative is d(expr,x), the derivative template's own text: "d/dx(…)"
+ * would be d divided by dx(…). Names keep their case on the card (Δ, A, F);
+ * typed into the entry line, they fold to lower case as the handheld's do.
  */
 /** plain: shown as written, not maths the entry line takes (so no Insert). */
 export type Formula = { name: string; math: string; note?: string; plain?: boolean };
@@ -45,13 +48,13 @@ export const SHEETS: Sheet[] = [
     id: "calculus",
     name: "Calculus",
     formulas: [
-      { name: "Power rule", math: "d/dx(x^n)=n*x^(n-1)" },
-      { name: "Product rule", math: "d/dx(u*v)=u*v'+v*u'" },
-      { name: "Quotient rule", math: "d/dx(u/v)=(v*u'-u*v')/v^2" },
+      { name: "Power rule", math: "d(x^n,x)=n*x^(n-1)" },
+      { name: "Product rule", math: "d(u*v,x)=u*v'+v*u'" },
+      { name: "Quotient rule", math: "d(u/v,x)=(v*u'-u*v')/v^2" },
       { name: "Chain rule", math: "dy/dx=dy/du*du/dx" },
-      { name: "Derivative of eˣ", math: "d/dx(ℯ^(k*x))=k*ℯ^(k*x)" },
-      { name: "Derivative of ln", math: "d/dx(ln(x))=1/x" },
-      { name: "Derivatives of sine and cosine", math: "d/dx(sin(k*x))=k*cos(k*x)", note: "And d/dx cos(kx) = −k sin(kx). x in radians." },
+      { name: "Derivative of eˣ", math: "d(ℯ^(k*x),x)=k*ℯ^(k*x)" },
+      { name: "Derivative of ln", math: "d(ln(x),x)=1/x" },
+      { name: "Derivatives of sine and cosine", math: "d(sin(k*x),x)=k*cos(k*x)", note: "And d/dx cos(kx) = −k sin(kx). x in radians." },
       { name: "Integral of xⁿ", math: "∫(x^n,x)=(x^(n+1))/(n+1)+c", note: "For n ≠ −1; ∫ 1/x dx = ln|x| + c." },
       { name: "Fundamental theorem", math: "∫(f(x),x,a,b)=F(b)-F(a)", note: "F is any antiderivative of f." },
       { name: "Average value", math: "1/(b-a)*∫(f(x),x,a,b)" },

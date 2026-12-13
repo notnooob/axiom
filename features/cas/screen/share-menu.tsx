@@ -43,6 +43,10 @@ export function ShareMenu({
   say,
   haptics = true,
   className,
+  picture,
+  iconOnly,
+  side = "top",
+  align = "start",
 }: {
   snapshot: () => Saved;
   onDownloadTns: () => void;
@@ -50,6 +54,12 @@ export function ShareMenu({
   say: (text: string) => void;
   haptics?: boolean;
   className?: string;
+  /** A draft layout's Copy image and Download PNG, as the menu's first section (screen/layouts.tsx). */
+  picture?: ReactNode;
+  /** The trigger as its icon alone, for a phone's strip. */
+  iconOnly?: boolean;
+  side?: "top" | "bottom";
+  align?: "start" | "end";
 }) {
   const [open, setOpen] = useState(false);
   const [doc, setDoc] = useState<{ title: string; link: string; qr: { size: number; d: string } | null } | null>(null);
@@ -75,16 +85,22 @@ export function ShareMenu({
   const mailable = doc && doc.link.length <= MAIL_LIMIT;
 
   return (
-    <Popover open={open} onOpenChange={toggle} side="top" align="start" sideOffset={8}>
+    <Popover open={open} onOpenChange={toggle} side={side} align={align} sideOffset={8}>
       <PopoverTrigger>
-        <Button variant="secondary" className={className} data-cuelume-tap data-cuelume-emphasis="subtle">
+        <Button variant={picture ? "ghost" : "secondary"} size={iconOnly ? "icon" : undefined} aria-label={iconOnly ? "Share" : undefined} className={className} data-cuelume-tap data-cuelume-emphasis="subtle">
           <Share2 aria-hidden="true" className="size-4" />
-          Share
+          {!iconOnly && "Share"}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="dark w-[min(22rem,calc(100vw-2rem))] p-4 font-sans text-foreground">
         {doc && (
           <div className="flex flex-col gap-4">
+            {picture && (
+              <div className="border-b border-border pb-3">
+                <p className="m-0 mb-2 text-[12px] text-neutral-400">A picture of the screen</p>
+                {picture}
+              </div>
+            )}
             <div>
               <h2 className="m-0 truncate text-[15px] font-medium">Share “{doc.title}”</h2>
               <p className="m-0 mt-1 text-[12px] leading-snug text-neutral-400">
@@ -191,7 +207,7 @@ export function ShareMenu({
                 <FileTile
                   icon={<Download className="size-4" />}
                   title=".tns file"
-                  note="For TI's software (experimental)"
+                  note="For TI's software and the handheld"
                   onClick={() => {
                     onDownloadTns();
                     setOpen(false);

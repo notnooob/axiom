@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/shared/lib/utils";
+import { selection, type EditState } from "../math/editor";
 import { MathView } from "../math/render";
 import type { Row } from "../math/tree";
 import type { Highlight } from "../screen/highlights";
 import { FlagBadge, flagRing } from "../screen/flag";
 import type { ListsPage, ListsSel } from "../state/document";
-import { blockCells, cellLine, COLS, displayRow, fillRange, heightOf, letter, rowsUsed, styleAt, textAt, widthOf } from "./sheet";
+import { blockCells, cellLine, cellLink, COLS, displayRow, fillRange, heightOf, letter, rowsUsed, styleAt, textAt, widthOf } from "./sheet";
+
+/** An edit's selection, highlighted (Store Var's var, Data Capture's var): MathView marks it on a line it can place the cursor in. */
+const lit = (edit: EditState) => {
+  const s = selection(edit);
+  return s ? { selection: s, onPick: () => undefined } : {};
+};
 
 /** Maths two or more lines tall (a fraction, a matrix …) is drawn smaller in a cell so it fits the row; the cell line shows it full size. */
 const tall = (row: Row) => /"t":"(frac|matrix|piecewise|system|integral|bigop|limit|deriv)"/.test(JSON.stringify(row));
@@ -108,6 +115,8 @@ export function ListsApp({
     // Text (a result's name, a category) reads as words on the left, as the handheld shows it.
     const text = editing ? null : textAt(page, row, col);
     const isFormula = row >= 2 && !text && (page.cols[col]?.cells[row - 2] ?? "").startsWith("=");
+    // A linked cell (Variables ▸ Store Var, Link To:) shows its value in bold, as the handheld marks it.
+    const linked = !editing && cellLink(page, row, col) !== null;
     // The assistant's highlight on this cell (its row counts from the first row of values).
     const flag = highlights.find((h) => h.target.kind === "cell" && h.target.col === col && h.target.row === row - 1);
     return (
@@ -144,7 +153,11 @@ export function ListsApp({
           <span className="truncate">{text}</span>
         ) : (
           <Fit right={row >= 2} className={cn(tall(editing ? page.edit!.row : displayRow(page, row, col)) && "text-[0.62em]")}>
-            {editing ? <MathView row={page.edit!.row} cursor={page.edit!.cursor} className="font-casmath" /> : <MathView row={displayRow(page, row, col)} className="font-casmath" />}
+            {editing ? (
+              <MathView row={page.edit!.row} cursor={page.edit!.cursor} {...lit(page.edit!)} className="font-casmath" />
+            ) : (
+              <MathView row={displayRow(page, row, col)} className={cn("font-casmath", linked && "font-bold")} />
+            )}
           </Fit>
         )}
         {flag && (
@@ -188,7 +201,7 @@ export function ListsApp({
               >
                 <span className="text-casLabel">{letter(c)}</span>
                 {on && page.edit ? (
-                  <MathView row={page.edit.row} cursor={page.edit.cursor} />
+                  <MathView row={page.edit.row} cursor={page.edit.cursor} {...lit(page.edit)} />
                 ) : (
                   <span className="truncate font-semibold">{name}</span>
                 )}
@@ -221,7 +234,15 @@ export function ListsApp({
         <div className="w-[8cqw] shrink-0 self-stretch border-r border-casRule bg-[#e8e8e8] text-center font-casmath italic leading-[8cqw] text-casLabel">{line.ref}</div>
         <div className="min-w-0 flex-1 overflow-x-auto px-[1.4cqw] py-[0.8cqw] text-[1.15em] scrollbar-none">
           {/* The cursor shows only while the cell is being edited, wherever it is in the cell. */}
-          {page.edit ? <MathView row={page.edit.row} cursor={page.edit.cursor} className="font-casmath" /> : <MathView row={line.row} className="font-casmath" />}
+          {page.edit ? (
+            <MathView row={page.edit.row} cursor={page.edit.cursor} {...lit(page.edit)} className="font-casmath" />
+          ) : (
+            <>
+              {/* A linked cell's name:= in bold, then what it holds (checked on a real CX II CAS). */}
+              {line.bold && <span className="font-casmath font-bold">{line.bold}</span>}
+              <MathView row={line.row} className="font-casmath" />
+            </>
+          )}
         </div>
         {/* ◄ ► at the right end, as on the handheld: they scroll the spreadsheet a column left or right, to reach more columns. */}
         {(["left", "right"] as const).map((dir) => (

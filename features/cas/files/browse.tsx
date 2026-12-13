@@ -10,10 +10,17 @@ import { cn } from "@/shared/lib/utils";
 import type { Key } from "../keys";
 import { nameOf, parentOf, ROOT, type FileRecord } from "./store";
 
-export type BrowseState = { open: string[]; sel: number; sort: "name" | "size"; clip: string | null };
+export type BrowseState = { open: string[]; sel: number; sort: "name" | "size"; clip: string | null; cut?: boolean };
 export const BROWSE_START: BrowseState = { open: [ROOT], sel: 0, sort: "name", clip: null };
 
 export type BrowseRow = { path: string; name: string; depth: number; folder: boolean; size: number };
+
+/**
+ * The open document while it has never been saved: the handheld lists it
+ * above My Documents as "Unsaved Document", to open, save or delete.
+ */
+export const UNSAVED = "\u0000unsaved";
+export const UNSAVED_ROW: BrowseRow = { path: UNSAVED, name: "Unsaved Document", depth: 0, folder: false, size: 0 };
 
 export function visibleRows(files: FileRecord[], state: BrowseState): BrowseRow[] {
   const sizes = new Map<string, number>();
@@ -45,7 +52,7 @@ export function formatSize(bytes: number): string {
 /** The folder new files go into: the selected folder, or the selected file's folder. */
 export function targetFolder(rows: BrowseRow[], sel: number): string {
   const r = rows[sel];
-  if (!r) return ROOT;
+  if (!r || r.path === UNSAVED) return ROOT;
   return r.folder ? r.path : parentOf(r.path);
 }
 
@@ -124,14 +131,14 @@ export function BrowseScreen({
               className={cn("grid h-[7.2cqw] cursor-default grid-cols-[1fr_17cqw] items-center", on ? "bg-casSelect text-white" : "")}
             >
               <span className="flex min-w-0 items-center gap-[1.6cqw] truncate" style={{ paddingLeft: `${1.6 + r.depth * 3}cqw` }}>
-                {r.folder ? <FolderIcon open={open} on={on} /> : <FileIcon name={r.name} />}
+                {r.folder ? <FolderIcon open={open} on={on} /> : <FileIcon name={r.name} unsaved={r.path === UNSAVED} />}
                 <span className="truncate">{r.name}</span>
               </span>
-              <span className={cn("h-full border-l px-[2cqw] text-right leading-[7.2cqw]", on ? "border-white/40" : "border-casRule")}>{formatSize(r.size)}</span>
+              <span className={cn("h-full border-l px-[2cqw] text-right leading-[7.2cqw]", on ? "border-white/40" : "border-casRule")}>{r.path === UNSAVED ? "" : formatSize(r.size)}</span>
             </div>
           );
         })}
-        {rows.length === 1 && (
+        {rows.filter((r) => r.path !== UNSAVED).length === 1 && (
           <p className="px-[3cqw] py-[3cqw] text-[3.6cqw] text-casLabel">
             No documents yet. Drop .tns files or a zip of your calculator&apos;s folder here, or press menu → Upload.
           </p>
@@ -150,12 +157,14 @@ function FolderIcon({ open, on }: { open: boolean; on: boolean }) {
   );
 }
 
-function FileIcon({ name }: { name: string }) {
+function FileIcon({ name, unsaved }: { name: string; unsaved?: boolean }) {
   const tns = name.toLowerCase().endsWith(".tns");
   return (
     <svg viewBox="0 0 12 14" className="h-[4cqw] w-[3.6cqw] shrink-0" aria-hidden>
       <path d="M1 0.6h6.5L11 4v9.4H1Z" fill="none" stroke="currentColor" strokeWidth="1" />
       {tns && <path d="M3 7h6M3 9.4h6M3 11.6h4" stroke="currentColor" strokeWidth="0.9" />}
+      {/* The handheld's mark for a document not saved yet. */}
+      {unsaved && <path d="M6 5.5v5M3.8 6.8l4.4 2.4M3.8 9.2l4.4-2.4" stroke="currentColor" strokeWidth="1" />}
     </svg>
   );
 }

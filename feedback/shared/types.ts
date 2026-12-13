@@ -75,6 +75,16 @@ export const LIMITS = {
   fileBytes: 8 * 1024 * 1024,
 } as const;
 
+/**
+ * A post Axiom started for the student (Report a bug, features/cas/screen/footer.tsx): its tag and
+ * description, from the address's fragment (`#tag=bug&body=…`), which never reaches a server.
+ */
+export function draftOf(hash: string): { tag: Tag; body: string } | null {
+  const q = new URLSearchParams(hash.replace(/^#/, ""));
+  const tag = q.get("tag");
+  return isTag(tag) ? { tag, body: (q.get("body") ?? "").slice(0, LIMITS.body) } : null;
+}
+
 /** What can be attached, by extension, with the type it's served as. SVG and HTML never: they can run script. */
 export const FILE_TYPES: Record<string, string> = {
   png: "image/png",

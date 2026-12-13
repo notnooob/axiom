@@ -14,6 +14,14 @@ export function classify(bytes: Uint8Array): FileKind {
   return "data";
 }
 
+/** Bytes as base64 and back, for entries kept in a document (CasDocument.tnsFiles); chunked, so a big picture doesn't overflow the call stack. */
+export function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+export const fromBase64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
 /** Every entry of a .tns document: XML as text, everything else (Python sources, images) as bytes. */
 export type TnsContents = { xml: Map<string, string>; files: Map<string, Uint8Array> };
 

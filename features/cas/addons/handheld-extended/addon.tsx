@@ -28,7 +28,6 @@ import { MirrorTab, ScreenView } from "./mirror-view";
 import { SyncTab } from "./sync-view";
 import { ToolsTab } from "./tools-view";
 
-const TINT = "from-cyan-400 via-sky-500 to-blue-600";
 type Tab = "files" | "screen" | "sync" | "tools";
 
 /** How the device is doing, in one line: battery and the room left. */
@@ -143,8 +142,7 @@ export default function HandheldExtended({ surface, setSurface, handheld }: Addo
             ? "Connecting…"
             : "The calculator on the cable"
       }
-      icon={Cable}
-      tint={TINT}
+      addon="handheld-extended"
       onClose={() => setSurface("off")}
       actions={
         link ? (

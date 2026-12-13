@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { cn } from "@/shared/lib/utils";
 import type { Key } from "../keys";
 import { DropArrow, DropdownList, listKeyPress, openList, type ListState } from "./dropdown";
@@ -26,12 +26,14 @@ export type WizardState = { wizard: Wizard; values: string[]; focus: number; fre
 export const openWizard = (wizard: Wizard): WizardState => ({
   wizard,
   values: wizard.fields.map((f) => f.value ?? f.options?.[0] ?? ""),
-  focus: 0,
+  // A dialog that opens on a heading (Complete the square's "With respect to") starts on the field under it.
+  focus: Math.max(0, wizard.fields.findIndex((f) => !f.heading)),
   fresh: true,
 });
 
 /** The command text a filled-in wizard builds, empty trailing arguments dropped. */
 export function buildWizard(w: WizardState): string {
+  if (w.wizard.make) return w.wizard.make(w.values.map((v) => v.trim()));
   // Any number of fields: a long Hide/Show lists every object.
   const value = (i: number) => {
     const f = w.wizard.fields[i];
@@ -96,7 +98,7 @@ export function wizardKeyPress(w: WizardState, key: Key): { state: WizardState |
       if (field?.check || field?.options?.length) return wizardKeyPress(w, { k: "right" });
       return { state: w };
     case "enter": {
-      const missing = missingField(w);
+      const missing = missingField(w) ?? w.wizard.validate?.(w.values) ?? null;
       if (missing) return { state: w, error: missing };
       if (w.wizard.then) return { state: { ...openWizard(w.wizard.then(w.values)), back: w } };
       return { state: null, done: buildWizard(w) };
@@ -110,7 +112,7 @@ export function wizardKeyPress(w: WizardState, key: Key): { state: WizardState |
       let f = w.focus;
       for (let i = 0; i < all; i++) {
         f = (f + d + all) % all;
-        if (!w.wizard.fields[f]?.disabled) break;
+        if (!w.wizard.fields[f]?.disabled && !w.wizard.fields[f]?.heading) break;
       }
       return { state: { ...w, focus: f, fresh: true } };
     }
@@ -163,6 +165,28 @@ export function WizardDialog({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const list = state.list;
   const listField = list ? state.wizard.fields[list.field] : undefined;
+  // As on the handheld, a dialog floats over the page while it fits; one too
+  // tall for that takes the whole screen (Linear Regression), and one that
+  // still has to scroll there gets rules under its title and over its buttons
+  // (Document Settings). Checked on a real CX II CAS.
+  const [full, setFull] = useState(false);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => setFull(false), [state.wizard]);
+  useLayoutEffect(() => {
+    if (!fields) return;
+    const measure = () => {
+      const over = fields.scrollHeight > fields.clientHeight;
+      if (over && !full) setFull(true);
+      else setScrolls(full && over);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(fields);
+    for (const c of fields.children) ro.observe(c);
+    return () => ro.disconnect();
+  }, [fields, full, state.wizard]);
+  // A dialog of only lists and checkboxes (the settings) sizes its lists to their longest choice; one that takes typing gives every box the same room.
+  const listsOnly = state.wizard.fields.every((f) => f.check || f.heading || (f.options && !f.free));
   // A long dialog (Document Settings) scrolls; keep the focused field in view.
   useEffect(() => {
     const box = fields;
@@ -172,27 +196,49 @@ export function WizardDialog({
     else if (el.offsetTop + el.offsetHeight > box.scrollTop + box.clientHeight)
       box.scrollTop = el.offsetTop + el.offsetHeight - box.clientHeight + 4;
   }, [state.focus]);
-  // A box floating over the page, as on the handheld: a thin rule round it and no shadow.
+  // Measured on a real CX II CAS (320 px across, so a pixel is 0.3125cqw): the
+  // label sits left of its box, right-aligned in a column; a box is 21 px tall
+  // (23 with an arrow) and rows are 4 px apart; a typing box is about 148 px
+  // wide and fills a dialog made wider by its title or note; OK is 49 by 25 px
+  // at the bottom right with Cancel beside it.
+  const ruled = full && scrolls;
   return (
-    <div ref={setRoot} className="absolute inset-0 flex items-start justify-center py-[3.4cqw] font-casui text-[3.9cqw]">
-      {/* Fit the content (the widest label and field) but never under 76% nor over 88% of the screen, as the handheld sizes a dialog to what it holds. */}
-      <div className="flex max-h-full w-fit min-w-[76%] max-w-[88%] animate-pop">
-        <div role="dialog" aria-label={state.wizard.title} className="flex min-h-0 w-full flex-col border border-casRule bg-casScreen">
-          <div className="px-[2cqw] pb-[2.4cqw] pt-[1.6cqw] text-[4.3cqw] font-bold">{state.wizard.title}</div>
-          {state.wizard.note && <div className="-mt-[1cqw] px-[2cqw] pb-[1.8cqw] text-casLabel">{state.wizard.note}</div>}
+    <div ref={setRoot} className={cn("absolute inset-0 flex items-center justify-center font-casui text-[3.9cqw]", !full && "py-[2cqw]")}>
+      {/* A floating dialog fits what it holds, between half and 85% of the screen; a full one takes it all. */}
+      <div className={cn("flex animate-pop", full ? "h-full w-full" : "max-h-full w-fit min-w-[50%] max-w-[85%]")}>
+        <div
+          role="dialog"
+          aria-label={state.wizard.title}
+          data-layout={full ? "full" : "float"}
+          className={cn("flex min-h-0 w-full flex-col bg-casScreen", !full && "border border-casRule")}
+        >
+          {/* The rules stop short of the screen's edges, as the handheld draws them. */}
+          <div className={cn("mx-[1.6cqw] px-[0.4cqw] pt-[1.4cqw] text-[4.6cqw] font-bold leading-tight", ruled ? "border-b-[0.3cqw] border-casRule pb-[1.4cqw]" : "pb-[2.2cqw]")}>
+            {state.wizard.title}
+          </div>
+          {state.wizard.note && <div className={cn("px-[2cqw] pb-[1.8cqw] text-casLabel", ruled ? "pt-[1.6cqw]" : "-mt-[1cqw]")}>{state.wizard.note}</div>}
           {state.wizard.blocks?.map((b, i) => (
             <div key={i} className="-mt-[1cqw] px-[2cqw] pb-[1.8cqw] text-casLabel">
               {"math" in b ? <MathLine text={b.math} /> : b.text}
             </div>
           ))}
-          <div className="flex min-h-0 pr-[1cqw]">
+          <div className="flex min-h-0 flex-1 pr-[1cqw]">
           <div
             ref={setFields}
             data-scroll
-            className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(min(max-content,100%),1fr)] items-center gap-x-[2cqw] gap-y-[1.8cqw] overflow-y-auto px-[2cqw] py-[0.4cqw] scrollbar-none"
+            className={cn(
+              "relative grid min-h-0 min-w-0 flex-1 content-start items-center gap-x-[2.2cqw] gap-y-[1.25cqw] overflow-y-auto px-[2cqw] pb-[0.4cqw] scrollbar-none",
+              // Floating, the boxes fill what the dialog leaves them; full-screen they keep that width, left-aligned, as the handheld does.
+              full ? "grid-cols-[auto_auto] justify-start" : "grid-cols-[auto_minmax(0,1fr)]",
+              ruled ? "pt-[2.2cqw]" : "pt-[0.4cqw]",
+            )}
           >
             {state.wizard.fields.map((f, i) =>
-              f.check ? (
+              f.heading ? (
+                <div key={f.label} className="col-span-2 whitespace-nowrap text-left text-casLabel">
+                  {f.label}
+                </div>
+              ) : f.check ? (
                 <button
                   key={f.label}
                   type="button"
@@ -206,7 +252,8 @@ export function WizardDialog({
                     onArrow(i);
                   }}
                   className={cn(
-                    "col-span-2 flex items-center gap-[1.4cqw] justify-self-start border-[0.4cqw] p-[0.6cqw] text-casLabel",
+                    "col-span-2 flex h-[7.2cqw] items-center gap-[1.4cqw] justify-self-start whitespace-nowrap border-[0.4cqw] px-[0.6cqw] text-casLabel",
+                    f.disabled && "pointer-events-none opacity-45",
                     i === state.focus ? "border-casSelect" : "border-transparent",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}
                 >
@@ -226,19 +273,31 @@ export function WizardDialog({
                   // A click on a dropdown opens its list, as on the handheld; a field that also takes typing opens it from its arrow.
                   onClick={() => (f.options && !f.free ? onArrow(i) : onFocus(i))}
                   className={cn(
-                    "flex h-[6.6cqw] items-center justify-between text-left",
+                    "flex items-center justify-between text-left",
+                    arrows || f.options ? "h-[7.2cqw]" : "h-[6.6cqw]",
+                    // A typing box asks for its 148 px but gives way to the column (the % bounds don't count while the column is sized).
+                    !listsOnly && "w-[46cqw] min-w-full max-w-full",
                     f.stacked && "col-span-2",
                     i === state.focus ? "border-[0.4cqw] border-casSelect" : "border-[0.25cqw] border-casInk",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}
                 >
                   <span className="flex min-w-0 flex-1 items-center px-[1.2cqw]">
-                    {/* Selected text marks a field that typing replaces; a dropdown (no typing) shows only its border, as on the handheld. */}
-                    <span className={cn(list?.field === i ? "text-casLabel" : i === state.focus && state.fresh && state.values[i] && !(f.options && !f.free) && "bg-casSelectSoft")}>
-                      {state.values[i] || (f.hint && i !== state.focus && <span className="text-casDim">{f.hint}</span>)}
+                    <span className="grid min-w-0">
+                      {/* Selected text marks a field that typing replaces; a dropdown (no typing) shows only its border, as on the handheld. */}
+                      <span className={cn("flex min-w-0 items-center [grid-area:1/1]", list?.field === i ? "text-casLabel" : undefined)}>
+                        <span className={cn("truncate", list?.field !== i && i === state.focus && state.fresh && state.values[i] && !(f.options && !f.free) && "bg-casSelectSoft")}>
+                          {state.values[i] || (f.hint && i !== state.focus && <span className="text-casDim">{f.hint}</span>)}
+                        </span>
+                        {i === state.focus && !list && !(f.options && !f.free) && (
+                          <span className="ml-px h-[4cqw] w-px shrink-0 bg-casInk motion-safe:animate-casblink" />
+                        )}
+                      </span>
+                      {/* The list's longest choice, unseen, so the box is wide enough for any of them. */}
+                      {listsOnly &&
+                        f.options?.map((o) => (
+                          <span key={o} aria-hidden data-size={o} className="invisible h-0 whitespace-nowrap [grid-area:1/1] after:content-[attr(data-size)]" />
+                        ))}
                     </span>
-                    {i === state.focus && !list && !(f.options && !f.free) && (
-                      <span className="ml-px h-[4cqw] w-px bg-casInk motion-safe:animate-casblink" />
-                    )}
                   </span>
                   {(arrows || f.options) && (
                     <span
@@ -247,7 +306,7 @@ export function WizardDialog({
                         onFocus(i);
                         if (f.options) onArrow(i);
                       }}
-                      className="flex h-full w-[5cqw] shrink-0 items-center justify-center border-l-[0.25cqw] border-casInk"
+                      className="flex h-full w-[6.6cqw] shrink-0 items-center justify-center border-l-[0.25cqw] border-casInk"
                     >
                       <DropArrow open={list?.field === i} />
                     </span>
@@ -264,7 +323,8 @@ export function WizardDialog({
           </div>
           <ScrollBar target={fields} />
           </div>
-          <div className="flex justify-end gap-[2cqw] px-[2cqw] pb-[2cqw] pt-[2.4cqw]">
+          {state.wizard.foot && <div className="px-[2cqw] pt-[2.4cqw] text-casLabel">{state.wizard.foot}</div>}
+          <div className={cn("mx-[1.4cqw] flex justify-end gap-[2cqw] pb-[1.6cqw]", ruled ? "mt-[1.2cqw] border-t-[0.3cqw] border-casRule pt-[1.8cqw]" : "pt-[2cqw]")}>
             {wizardButtons(state).map((label, i) => (
               <button
                 key={i}
@@ -273,8 +333,8 @@ export function WizardDialog({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={i === 0 ? onOk : state.wizard.buttons && onButton ? () => onButton(i) : onCancel}
                 className={cn(
-                  "border-[0.25cqw] py-[1cqw]",
-                  i === 0 ? "px-[4.4cqw]" : "px-[2cqw]",
+                  "h-[7.8cqw] border-[0.25cqw] px-[2cqw]",
+                  i === 0 && "min-w-[15.3cqw]",
                   // The focused button fills blue, as on the handheld; OK otherwise keeps its outline.
                   state.focus === state.wizard.fields.length + i
                     ? "border-casSelect bg-casSelect text-casScreen"

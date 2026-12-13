@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { CARET as C } from "../math/editor";
-import { app, ins, MATRIX_WIZARD, na, off, rule, sub, tpl, wiz, type Menu, type MenuAction, type MenuItem, type WizardField } from "./types";
+import type { MathMenu } from "./math-actions";
+import { app, ins, MATRIX_WIZARD, na, rule, sub, tpl, wiz, type Menu, type MenuAction, type MenuItem, type WizardField } from "./types";
 
 /**
  * The Calculator app's menu. Item positions are the contract (see
@@ -332,24 +333,29 @@ export const calculatorMenu: Menu = [
     ins("Complete the Square", "completeSquare("),
     ins("Numerical Solve", "nSolve("),
     sub("Solve System of Equations", [
-      wiz(
-        "Solve System of Equations...",
-        "Solve System of Equations",
-        [
+      // Checked on a real CX II CAS: both dialogs say how to write the variables under the fields.
+      item("Solve System of Equations...", {
+        kind: "wizard",
+        title: "Solve a System of Equations",
+        arrows: false,
+        fields: [
           { label: "Number of equations:", value: "2" },
           { label: "Variables:", value: "x,y" },
         ],
-        "system:{0}:{1}",
-      ),
-      wiz(
-        "Solve System of Linear Equations...",
-        "Solve a System of Linear Equations",
-        [
+        foot: "Enter variable names separated by commas",
+        build: "system:{0}:{1}",
+      }),
+      item("Solve System of Linear Equations...", {
+        kind: "wizard",
+        title: "Solve a System of Linear Equations",
+        arrows: false,
+        fields: [
           { label: "Number of equations:", value: "2" },
           { label: "Variables:", value: "x,y" },
         ],
-        "linsystem:{0}:{1}",
-      ),
+        foot: "Enter variable names separated by commas",
+        build: "linsystem:{0}:{1}",
+      }),
     ]),
     sub("Polynomial Tools", [
       wiz(
@@ -594,27 +600,62 @@ export const calculatorMenu: Menu = [
   ]),
 ];
 
+/** What the Calculator's ctrl menu depends on. */
+export type CalculatorContext = {
+  /** The caret is on the entry line (no history entry selected). */
+  entry: boolean;
+  /** Part of the entry line is selected. */
+  selection: boolean;
+  /** The selected history entry came with a warning. */
+  warning: boolean;
+  variables: string[];
+  /** The page has history: Clear History is greyed on an empty page. */
+  history?: boolean;
+  /** Something has been cut or copied: Paste is greyed until then. */
+  clip?: boolean;
+  /** Math Actions (and Graph) for what the menu is on: the entry line, or the selected history entry's input or answer. */
+  math?: MathMenu | null;
+};
+
 /**
  * ctrl menu on a Calculator page, as the handheld's: on the entry line,
  * editing and inserting; on a history entry (selected with ▲), its
- * warning, copying and deleting.
+ * warning, copying and deleting. Either is led by Math Actions when the
+ * expression has any, and a relation in x and y by Graph before that.
+ * Checked on a real CX II CAS: Clear History is greyed with no history,
+ * Paste until something's been cut or copied, and Cut, Copy and Delete
+ * until part of the line is selected.
  */
-export function calculatorContextMenu(s: { entry: boolean; selection: boolean; warning: boolean; variables: string[] }): Menu {
+export function calculatorContextMenu(s: CalculatorContext): Menu {
+  const history = s.history ?? true;
+  const lead = s.math ? [...(s.math.graph ? [app("Graph", "mathGraph")] : []), sub("Math Actions", s.math.items)] : [];
   if (!s.entry)
     return [
+      ...lead,
       s.warning ? app("Show Warning Info...", "calcShowWarning") : na("Show Warning Info...", "this entry has no warning"),
       app("Clear History", "clearHistory"),
       rule(app("Copy", "editCopy")),
       app("Delete", "calcDeleteEntry"),
     ];
   return [
-    app("Clear History", "clearHistory"),
+    ...lead,
+    history ? app("Clear History", "clearHistory") : na("Clear History", "there's no history to clear"),
     rule(s.selection ? app("Cut", "editCut") : na("Cut", "nothing is selected")),
     s.selection ? app("Copy", "editCopy") : na("Copy", "nothing is selected"),
-    app("Paste", "editPaste"),
+    (s.clip ?? true) ? app("Paste", "editPaste") : na("Paste", "cut or copy something first"),
     s.selection ? app("Delete", "editDelete") : na("Delete", "nothing is selected"),
-    sub("Select Variable", s.variables.length ? s.variables.map((v) => app(v, `varpick:${v}`)) : [na("(no variables)", "the problem has no variables yet")]),
+    selectVariable(s.variables),
     app("Symbols...", "openSymbols"),
     app("Math Templates...", "openTemplates"),
   ];
 }
+
+/**
+ * ctrl menu ▸ Select Variable: the problem's variables. With none it still
+ * opens, drawn enabled, onto a greyed <none>, as checked on a real CX II CAS.
+ */
+export function selectVariable(variables: string[]): MenuItem {
+  return { ...sub("Select Variable", variables.length ? variables.map((v) => app(v, `varpick:${v}`)) : [na("<none>", "the problem has no variables yet")]), live: true };
+}
+
+export { mathActions, mathMenu, type MathMenu } from "./math-actions";

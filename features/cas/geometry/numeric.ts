@@ -149,8 +149,11 @@ export function evalNumber(src: string, vars: Record<string, number>, deg = true
   return ev(a);
 }
 
-/** A number as the Graphs & Geometry settings show it: Float n, n significant digits (Float 3 the default), with no trailing point. */
-export function geoFormat(v: number, digits = "Float 3"): string {
+/**
+ * A number as the Graphs & Geometry settings show it: Float n, n significant digits, with no trailing point.
+ * Float 4 is the default, as a new page has it on the handheld (a 5 cm circle measures 31.42 cm; checked on a real CX II CAS).
+ */
+export function geoFormat(v: number, digits = "Float 4"): string {
   if (!Number.isFinite(v)) return v > 0 ? "∞" : v < 0 ? "−∞" : "undef";
   const m = /(Float|Fix)\s*(\d+)?/.exec(digits);
   const n = m?.[2] ? Number(m[2]) : m?.[1] === "Float" ? 12 : 3;

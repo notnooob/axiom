@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parsePtt } from "../state/ptt";
 import { ACTIVE_KEY } from "./ai/threads";
+import { MARKS } from "./marks";
 import { activeAddons, ADDONS, CATEGORIES, installedFrom, PACKS } from "./registry";
 import { PACK_DB, PACK_PREFS } from "./packs/store";
 
@@ -20,7 +21,9 @@ describe("add-on registry", () => {
   it("gives every add-on what its store page shows", () => {
     for (const a of ADDONS) {
       expect(CATEGORIES[a.category], a.id).toBeDefined();
-      expect(a.author && a.tagline && a.tint && a.about, a.id).toBeTruthy();
+      expect(a.author && a.tagline && a.about, a.id).toBeTruthy();
+      // Its icon and colour (marks.ts), dark enough for the white glyph.
+      expect(MARKS[a.id]?.hue, a.id).toMatch(/^#[0-9a-f]{6}$/);
       expect(a.features.length, a.id).toBeGreaterThanOrEqual(3);
       // The overview is short: the Features blocks carry the detail.
       expect(a.about.length, a.id).toBeLessThan(400);

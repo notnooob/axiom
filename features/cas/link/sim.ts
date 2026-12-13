@@ -2,7 +2,8 @@
 /**
  * A simulated CX II for looking at the handheld's screens in a browser, with
  * no cable: the same link stack, with fake-calc.ts on the other end. Loaded by
- * scripts/shots-handheld.mjs, which drives the app with Playwright.
+ * scripts/make-addon-shots.mjs, which drives the app with Playwright for the
+ * store's Handheld Extended pictures.
  */
 import { FakeCalc } from "./fake-calc";
 import { Handheld } from "./handheld";

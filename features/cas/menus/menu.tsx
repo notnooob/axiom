@@ -6,8 +6,9 @@ import { cn } from "@/shared/lib/utils";
 import { presets } from "@/src/lib/presets";
 import { AppIcon } from "../files/home";
 import type { Key } from "../keys";
+import { GlyphSprite, MenuGlyph } from "./icons";
 import { MoreArrow } from "./scroll";
-import { isEnabled, menuIndexForKey, menuKey, type Menu, type MenuAction, type MenuItem } from "./types";
+import { isEnabled, looksOff, menuIndexForKey, menuKey, type Menu, type MenuAction, type MenuItem } from "./types";
 
 /** A list's rows, without the ▲ ▼ marks that share its children. */
 const rowsOf = (el: HTMLElement) => el.querySelectorAll<HTMLElement>(":scope > [role=menuitem]");
@@ -29,6 +30,21 @@ export type MenuState = { path: number[]; cols?: number };
 
 export const openMenu = (cols?: number): MenuState => (cols ? { path: [0], cols } : { path: [0] });
 
+/** Where a list opens: its first item that isn't greyed, as on the handheld (0 when all are). */
+export const firstOn = (items: MenuItem[]) => Math.max(0, items.findIndex((it) => !looksOff(it)));
+
+/** A menu opened on its first item that isn't greyed. */
+export const openMenuOn = (items: Menu): MenuState => ({ path: [firstOn(items)] });
+
+/** The next item from `from` going `step` (±1) that isn't greyed, wrapping; `from` itself when there's none. */
+function nextOn(items: MenuItem[], from: number, step: number): number {
+  for (let k = 1; k <= items.length; k++) {
+    const i = (((from + step * k) % items.length) + items.length) % items.length;
+    if (!looksOff(items[i]!)) return i;
+  }
+  return from;
+}
+
 function listAt(menu: Menu, path: number[], depth: number): MenuItem[] {
   let items: MenuItem[] = menu;
   for (let d = 0; d < depth; d++) items = items[path[d]!]?.items ?? [];
@@ -48,14 +64,15 @@ export function menuKeyPress(menu: Menu, state: MenuState, key: Key): MenuKeyRes
   const choose = (i: number): MenuKeyResult => {
     const item = items[i];
     if (!item || !isEnabled(item)) return setSel(i);
-    if (item.items) return { state: { path: [...state.path.slice(0, depth), i, 0] } };
+    if (item.items) return { state: { path: [...state.path.slice(0, depth), i, firstOn(item.items)] } };
     return { state: null, action: item.action, path: [...state.path.slice(0, depth), i] };
   };
   switch (key.k) {
+    // The arrows pass over greyed items, as the handheld's do.
     case "up":
-      return setSel((sel - 1 + items.length) % items.length);
+      return setSel(nextOn(items, sel, -1));
     case "down":
-      return setSel((sel + 1) % items.length);
+      return setSel(nextOn(items, sel, 1));
     case "right":
     case "enter":
       return choose(sel);
@@ -169,8 +186,10 @@ export function MenuOverlay({
   const deepest = state.path.length - 1;
   return (
     <motion.div ref={box} exit={CLOSE} className="absolute inset-0 font-casui text-[3.9cqw]">
+      <GlyphSprite />
       {state.path.map((sel, depth) => {
         const items = listAt(menu, state.path, depth);
+        const glyphs = items.some((it) => it.glyph);
         return (
           <motion.div
             key={depth}
@@ -188,11 +207,12 @@ export function MenuOverlay({
                 item={item}
                 index={i}
                 depth={depth}
+                glyphs={glyphs}
                 state={i !== sel ? "idle" : depth === deepest ? "selected" : "parent"}
                 onClick={() => onPick([...state.path.slice(0, depth), i])}
                 onHover={() => {
                   const here = [...state.path.slice(0, depth), i];
-                  if (item.items && isEnabled(item)) onHover([...here, 0]);
+                  if (item.items && isEnabled(item)) onHover([...here, firstOn(item.items)]);
                   else onHover(here);
                 }}
               />
@@ -268,17 +288,21 @@ function MenuRow({
   index,
   depth,
   state,
+  glyphs,
   onClick,
   onHover,
 }: {
   item: MenuItem;
   index: number;
   depth: number;
+  /** The list has the handheld's icons: a column for them, which the blue bar leaves white. */
+  glyphs?: boolean;
   state: "idle" | "selected" | "parent";
   onClick: () => void;
   onHover: () => void;
 }) {
   const enabled = isEnabled(item);
+  const dim = looksOff(item);
   return (
     <button
       type="button"
@@ -289,15 +313,22 @@ function MenuRow({
       onClick={onClick}
       onMouseEnter={state === "idle" ? onHover : undefined}
       className={cn(
-        "relative flex h-[6.2cqw] w-full items-center whitespace-nowrap pl-[2cqw] pr-[1.4cqw] text-left",
+        "relative flex h-[6.2cqw] w-full items-center whitespace-nowrap pr-[1.4cqw] text-left",
+        glyphs ? "pl-[1cqw]" : "pl-[2cqw]",
         item.rule && "border-t border-casRule",
-        state === "selected" && "text-casScreen",
-        state === "parent" && "bg-casSelectParent text-casInk",
-        state === "idle" && (enabled ? "text-casInk" : "text-casDim"),
+        state === "selected" && (dim ? "text-casSelectSoft" : "text-casScreen"),
+        state === "parent" && (glyphs ? "text-casInk" : "bg-casSelectParent text-casInk"),
+        state === "idle" && (dim ? "text-casDim" : "text-casInk"),
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}
     >
       {/* The handheld's blue bar, sliding to the selected row instead of jumping. */}
-      {state === "selected" && <motion.span aria-hidden layoutId={`menu-bar-${depth}`} transition={presets.snappy} className="absolute inset-0 bg-casSelect" />}
+      {state === "selected" && <motion.span aria-hidden layoutId={`menu-bar-${depth}`} transition={presets.snappy} className={cn("absolute inset-y-0 right-0 bg-casSelect", glyphs ? "left-[5.4cqw]" : "left-0")} />}
+      {state === "parent" && glyphs && <span aria-hidden className="absolute inset-y-0 left-[5.4cqw] right-0 bg-casSelectParent" />}
+      {glyphs && (
+        <span className={cn("relative mr-[1.2cqw] flex h-[4.6cqw] w-[4cqw] shrink-0 items-center justify-center", dim && "opacity-40")}>
+          {item.glyph && <MenuGlyph name={item.glyph} className="h-[4.2cqw] w-[4.2cqw]" />}
+        </span>
+      )}
       {item.icon && (
         <span className="relative">
           <AppIcon app={item.icon} />

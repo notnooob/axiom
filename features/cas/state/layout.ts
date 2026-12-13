@@ -17,15 +17,22 @@ export type PageGroup = {
   split?: number;
 };
 
-/** Each layout's regions as CSS grid areas, the first divider's direction, and how many regions it has. */
+/**
+ * Each layout's regions as CSS grid areas, the first divider's direction, and
+ * how many regions it has. The numbers and the regions' order (a, b, c, d:
+ * clockwise from the top left, the order Ctrl+Tab visits them and a .tns
+ * lists the apps in) are the handheld's, checked on a real CX II CAS: 4 is a
+ * full-width top over two, 5 two over a full-width bottom, 6 two on the left
+ * beside a full-height right, 7 a full-height left beside two.
+ */
 export const LAYOUTS: Record<number, { areas: string[]; dir: "cols" | "rows"; regions: number }> = {
   2: { areas: ["a b"], dir: "cols", regions: 2 },
   3: { areas: ["a", "b"], dir: "rows", regions: 2 },
-  4: { areas: ["a b", "a c"], dir: "cols", regions: 3 },
-  5: { areas: ["a c", "b c"], dir: "cols", regions: 3 },
-  6: { areas: ["a a", "b c"], dir: "rows", regions: 3 },
-  7: { areas: ["a b", "c c"], dir: "rows", regions: 3 },
-  8: { areas: ["a b", "c d"], dir: "cols", regions: 4 },
+  4: { areas: ["a a", "c b"], dir: "rows", regions: 3 },
+  5: { areas: ["a b", "c c"], dir: "rows", regions: 3 },
+  6: { areas: ["a b", "c b"], dir: "cols", regions: 3 },
+  7: { areas: ["a b", "a c"], dir: "cols", regions: 3 },
+  8: { areas: ["a b", "d c"], dir: "cols", regions: 4 },
 };
 
 const layoutFor = (n: number) => (n <= 2 ? 2 : n === 3 ? 4 : 8);

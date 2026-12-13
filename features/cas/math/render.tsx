@@ -153,7 +153,7 @@ const UPRIGHT = new Set([
   "LnReg",
   "zInterval_1Prop",
 ]);
-const NEG_AFTER = new Set(["+", "-", "*", "/", "^", "=", "(", ",", "<", ">", "≤", "≥", "≠", "|", "→", ":", " "]);
+const NEG_AFTER = new Set(["+", "-", "*", "/", "^", "=", "(", ",", "<", ">", "≤", "≥", "≠", "|", "→", ":", " ", "&"]);
 const isLetter = (c: string) => /\p{L}/u.test(c) && c !== "π" && c !== "ℯ" && c !== "∞";
 const isDigitLike = (c: string) => /[0-9.]/.test(c);
 
@@ -193,10 +193,17 @@ function letterStyles(row: Row, defined: ReadonlySet<string>): Style[] {
       const next = row[j];
       // Built-in names are upright; a user's own function stays italic.
       const builtin = BUILTINS.has(word.replace(/⁻¹$/, ""));
+      // A unit (_m, _°C) is upright, as in the handheld's answers; x_m is a variable.
+      const at = (k: number) => {
+        const m = row[k];
+        return m?.t === "ch" ? m.c : "";
+      };
+      const u = at(i - 1) === "°" ? i - 2 : i - 1;
+      const unit = at(u) === "_" && !isLetter(at(u - 1));
       const style: Style =
         next?.t === "group" && next.open === "(" && builtin
           ? "fn"
-          : UPRIGHT.has(word) || word.startsWith("▶")
+          : unit || UPRIGHT.has(word) || word.startsWith("▶")
             ? "up"
             : defined.has(word) || /^[cn]\d+$/.test(word) || word === "i"
               ? "def"
@@ -344,7 +351,7 @@ function Bracket({ kind }: { kind: string }) {
   // The SVG sits absolutely inside a span so it takes the height of what it
   // brackets instead of lending its own aspect-ratio height to the row.
   return (
-    <span aria-hidden className="relative inline-block min-h-[1.1em] w-[0.32em] self-stretch">
+    <span aria-hidden className="relative inline-block min-h-[1.16em] w-[0.32em] self-stretch">
       <svg viewBox="0 0 10 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
         <path d={d[kind]} fill="none" stroke="currentColor" strokeWidth={1.1} vectorEffect="non-scaling-stroke" />
       </svg>
@@ -354,11 +361,19 @@ function Bracket({ kind }: { kind: string }) {
 
 const CLOSE: Record<string, string> = { "(": ")", "{": "}", "[": "]", "|": "|" };
 
-function Grouped({ open, children }: { open: string; children: ReactNode }) {
+/** One line of plain text, brackets included: what the handheld brackets at text height. */
+const flat = (row: Row): boolean => row.every((n) => n.t === "ch" || (n.t === "group" && flat(n.arg)));
+
+/**
+ * Brackets round their contents. Round one line they stay at text height
+ * however deeply they nest, as on the handheld (solve(f(x)=−4,x) has two
+ * pairs the same size); round something taller they clear it a little.
+ */
+function Grouped({ open, children, tall = true }: { open: string; children: ReactNode; tall?: boolean }) {
   return (
     <span className="inline-flex items-stretch">
       <Bracket kind={open} />
-      <span className="inline-flex items-center px-[0.04em] py-[0.08em]">{children}</span>
+      <span className={cn("inline-flex items-center px-[0.04em]", tall && "py-[0.08em]")}>{children}</span>
       <Bracket kind={CLOSE[open] ?? ")"} />
     </span>
   );
@@ -438,7 +453,11 @@ function NodeView({
         </span>
       );
     case "group":
-      return <Grouped open={node.open}>{slot("arg")}</Grouped>;
+      return (
+        <Grouped open={node.open} tall={!flat(node.arg)}>
+          {slot("arg")}
+        </Grouped>
+      );
     case "matrix":
       return (
         <Grouped open="[">

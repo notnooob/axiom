@@ -2,7 +2,7 @@
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 "use client";
 
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { cn } from "@/shared/lib/utils";
 import type { Key } from "../keys";
 import { constantsPanel, punctuationPanel, relationsPanel, trigPanel, type Panel } from "../menus/panels";
@@ -16,13 +16,18 @@ import { cue } from "../sound";
  * ctrl then shift is caps lock. Sizes are in cqw of the calculator's width,
  * with a floor so keys stay big enough to tap and read on a phone.
  *
+ * Compact (phones and portrait tablets, where the keypad sits under the
+ * screen): the same keys and ctrl functions, with the touchpad as a row of
+ * arrow keys and every key sized so the whole keypad fits under the screen.
+ *
  * Keys aren't in the tab order: focus stays on the calculator so typing
  * works, and every key has a keyboard equivalent. Each key's accessible name
  * says what it does and what ctrl makes it do.
  */
 /** A screen the app opens: the catalog (on a tab) or the templates palette. */
 export type Opener = { open: "catalog" | "templates"; tab?: number };
-type Act = Key | Key[] | { panel: Panel } | Opener | "ctrl" | "shift" | null;
+/** "device": shows or hides the device's own on-screen keyboard (not on the handheld). */
+type Act = Key | Key[] | { panel: Panel } | Opener | "ctrl" | "shift" | "device" | null;
 type Tone = "fn" | "num" | "light" | "ctrl";
 type Spec = {
   face: ReactNode;
@@ -99,8 +104,10 @@ const CTRL_SAY: Record<string, string> = {
   "10ˣ": "log",
   "(": "square brackets",
   ")": "braces",
-  ".": "capture, not available",
+  ".": "capture",
   negative: "ans",
+  Left: "previous page",
+  Right: "next page",
   enter: "approximate",
   shift: "caps lock",
   var: "store",
@@ -151,7 +158,8 @@ const stacked = (top: string, below: string) => (
 const NAV_LEFT: Spec[] = [
   key("esc", "esc", { k: "esc" }, { kbd: "Esc" }),
   key(<ScratchpadIcon />, "Scratchpad", { k: "scratchpad" }, { alt: "save", ctrl: { k: "save" }, kbd: "Save: Ctrl S" }),
-  key("tab", "tab", { k: "tab" }, { kbd: "Tab" }),
+  // ctrl tab moves between the apps of a split page (a Graphs page and its table), as on the handheld.
+  key("tab", "tab", { k: "tab" }, { ctrl: { k: "switchApp" }, kbd: "Tab" }),
 ];
 
 const NAV_RIGHT: Spec[] = [
@@ -165,6 +173,15 @@ const NAV_RIGHT: Spec[] = [
   ),
   key("doc ▾", "doc", { k: "doc" }, { ctrl: { k: "insertPage" }, alt: "+ page", kbd: "Ctrl K. Add a page: Ctrl I" }),
   key("menu", "menu", { k: "menu" }, { ctrl: { k: "ctxmenu" }, kbd: "Ctrl M. Context menu: Ctrl Shift M" }),
+];
+
+/** Compact: the touchpad's arrows and select as keys, with ctrl ◀ ▶ changing page as the touchpad's does. */
+const ARROWS: Spec[] = [
+  key(<Arrow d="M2 5 L8 1 L8 9 Z" />, "Left", { k: "left" }, { ctrl: { k: "prevPage" }, alt: <PageIcon dir="left" /> }),
+  key(<Arrow d="M5 2 L9 8 L1 8 Z" />, "Up", { k: "up" }, { ctrl: null }),
+  key(<Arrow d="M5 8 L9 2 L1 2 Z" />, "Down", { k: "down" }, { ctrl: null }),
+  key(<Arrow d="M8 5 L2 1 L2 9 Z" />, "Right", { k: "right" }, { ctrl: { k: "nextPage" }, alt: <PageIcon dir="right" /> }),
+  key(<PointerIcon />, "Select", { k: "click" }),
 ];
 
 /** The ctrl, shift, var and del row, in the main grid's columns (null is a gap). */
@@ -248,8 +265,8 @@ const MAIN: Row[] = [
     ],
     mid: [
       num("0"),
-      num(".", { alt: "capture", ctrl: null }),
-      key("(−)", "negative", { k: "char", c: "-" }, { tone: "num", ctrl: { k: "text", text: "ans" }, alt: "ans", kbd: "-. The last answer is typed ans" }),
+      num(".", { alt: "capture", ctrl: { k: "capture" }, kbd: ". Capture: Ctrl ." }),
+      key("(−)", "negative", { k: "char", c: "-", neg: true }, { tone: "num", ctrl: { k: "text", text: "ans" }, alt: "ans", kbd: "-. The last answer is typed ans" }),
     ],
     right: key("enter", "enter", { k: "enter" }, { ctrl: { k: "approx" }, alt: "≈", kbd: "Enter. Decimal answer: Ctrl Enter" }),
   },
@@ -271,6 +288,8 @@ const ALPHA: (Spec | null)[][] = [
   [null, ..."vwxyz".split("").map(letter)],
 ];
 const SPACE = key(<SpaceIcon />, "Space", { k: "char", c: " " });
+/** The device's own keyboard, in the letter block's spare cell on a touch screen. */
+const DEVICE = key(<KeyboardIcon />, "Device keyboard", "device");
 
 /**
  * Handheld Setup's Keypad Layout: QWERTY puts the letters where a computer
@@ -293,6 +312,45 @@ export function letterRows(layout: KeypadLayout): { cols: number; rows: (Spec | 
 
 const GRID = "grid grid-cols-[1.55fr_1fr_1fr_1fr_1.55fr] gap-x-[2.6cqw] gap-y-[0.6cqw]";
 const SMALL = "h-[max(6.2cqw,32px)] text-[max(3.4cqw,14px)]";
+const SMALL_TEXT = "text-[max(3.4cqw,14px)]";
+
+/** Compact: keys take their height from --kh, and the ctrl labels above them shrink. */
+const Dense = createContext(false);
+/** Compact's rows of keys (nav, modifiers and arrows, four main, four letters), which share the height left. */
+const ROWS = 10;
+/** The calculator body's padding under the keypad, kept on screen. */
+const BELOW = 12;
+
+/**
+ * Compact: the key height that fits the keypad between its top and the
+ * window's foot, between a size a finger can still hit and the full layout's.
+ */
+function useFitKeys(box: RefObject<HTMLDivElement | null>, on: boolean): number {
+  const [kh, setKh] = useState(38);
+  const current = useRef(kh);
+  useLayoutEffect(() => {
+    if (!on) return;
+    const fit = () => {
+      const el = box.current;
+      if (!el) return;
+      const room = window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - BELOW;
+      const rest = el.offsetHeight - ROWS * current.current;
+      const next = Math.max(30, Math.min(52, Math.floor((room - rest) / ROWS)));
+      current.current = next;
+      setKh(next);
+    };
+    fit();
+    // The screen above grows with the width, and the window's height changes as a device turns.
+    const watch = new ResizeObserver(fit);
+    watch.observe(document.documentElement);
+    window.addEventListener("resize", fit);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+  }, [box, on]);
+  return kh;
+}
 
 export function Keypad({
   onKey,
@@ -300,6 +358,10 @@ export function Keypad({
   onPanel,
   onOpen,
   layout = "ABC",
+  compact = false,
+  keyHeight,
+  deviceKeyboard,
+  onDeviceKeyboard,
 }: {
   onKey: (k: Key) => void;
   /** Several keys from one press (":=", "10^"), applied in order. */
@@ -307,6 +369,13 @@ export function Keypad({
   onPanel: (p: Panel) => void;
   onOpen: (o: Opener) => void;
   layout?: KeypadLayout;
+  /** The compact layout (see above). */
+  compact?: boolean;
+  /** Compact's key height in px, fixed rather than fitted to the window (a preview of the keypad). */
+  keyHeight?: number;
+  /** Whether the device's own keyboard is up, and the ⌨ key that toggles it (shown only when given). */
+  deviceKeyboard?: boolean;
+  onDeviceKeyboard?: () => void;
 }) {
   const [ctrl, setCtrl] = useState(false);
   const [shift, setShift] = useState(false);
@@ -316,6 +385,9 @@ export function Keypad({
   const ctrlOn = ctrl || held.ctrl;
   const shiftOn = shift || held.shift;
   const alpha = letterRows(layout);
+  const box = useRef<HTMLDivElement>(null);
+  const fitted = useFitKeys(box, compact && keyHeight === undefined);
+  const kh = keyHeight ?? fitted;
 
   useEffect(() => {
     const hold = (e: KeyboardEvent, down: boolean) => {
@@ -342,6 +414,10 @@ export function Keypad({
   }, []);
 
   const press = (s: Spec) => {
+    if (s.act === "device") {
+      onDeviceKeyboard?.();
+      return;
+    }
     if (s.act === "ctrl") {
       // The modifier keys click like any other: the shell only sounds keys it handles.
       cue("type", { key: "printable", emphasis: "subtle" });
@@ -364,20 +440,75 @@ export function Keypad({
     const act = ctrlOn && s.ctrl !== undefined ? s.ctrl : shiftOn && s.shift !== undefined ? s.shift : s.act;
     setCtrl(false);
     setShift(false);
-    if (act === null || act === "ctrl" || act === "shift") return;
+    if (act === null || act === "ctrl" || act === "shift" || act === "device") return;
     if ("panel" in act) onPanel(act.panel);
     else if ("open" in act) onOpen(act);
     else if (Array.isArray(act)) onKeys(act);
     else if (s.letter && act.k === "char" && shiftOn !== caps) onKey({ k: "char", c: act.c.toUpperCase() });
     else onKey(act);
   };
-  const isOn = (s: Spec) => (s.act === "ctrl" && ctrlOn) || (s.act === "shift" && (shiftOn || caps)) || (s.label === "del" && held.del);
+  const isOn = (s: Spec) =>
+    (s.act === "ctrl" && ctrlOn) || (s.act === "shift" && (shiftOn || caps)) || (s.label === "del" && held.del) || (s.act === "device" && Boolean(deviceKeyboard));
   const k = (s: Spec, className?: string) => <KeyButton spec={s} onPress={press} on={isOn(s)} className={className} />;
   const cell = (s: Spec, className?: string) => (
     <Cell key={s.label} alt={s.alt}>
       {k(s, className)}
     </Cell>
   );
+
+  // The ⌨ key takes the ABC block's spare cell, or one column of QWERTY's space bar.
+  const device = onDeviceKeyboard !== undefined;
+  const space = alpha.space - (device && alpha.cols === 10 ? 1 : 0);
+  const small = compact ? SMALL_TEXT : SMALL;
+  const main = (
+    <div className={cn(GRID, !compact && "mt-[0.6cqw]")}>
+      {MAIN.map((row, r) => (
+        <Fragment key={r}>
+          <Pair specs={row.left} render={k} />
+          {row.mid.map((s) => cell(s))}
+          {Array.isArray(row.right) ? <Pair specs={row.right} render={k} /> : cell(row.right)}
+        </Fragment>
+      ))}
+    </div>
+  );
+  const letters = (
+    <div
+      className={cn(
+        "grid",
+        compact ? "mt-[2cqw] gap-y-[1.2cqw]" : "mt-[5cqw] gap-y-[2cqw]",
+        alpha.cols === 10 ? "grid-cols-10 gap-x-[1.2cqw]" : "grid-cols-9 gap-x-[1.8cqw]",
+      )}
+    >
+      {alpha.rows.flatMap((row, r) => row.map((s, c) => <div key={`${r}-${c}`}>{s && k(s, small)}</div>))}
+      <div style={{ gridColumn: `span ${space} / span ${space}` }}>{k(SPACE, small)}</div>
+      {device && <div>{k(DEVICE, small)}</div>}
+    </div>
+  );
+
+  if (compact)
+    return (
+      <Dense.Provider value>
+        <div
+          ref={box}
+          role="group"
+          aria-label="Keypad"
+          style={{ "--kh": `${kh}px` } as CSSProperties}
+          className="mt-[10px] select-none rounded-hero bg-casBody px-[1.5cqw] pb-[1.5cqw] font-casui text-casKeyFnText"
+        >
+          {/* The touchpad's keys in a row: esc, scratchpad and tab, then on, doc and menu. */}
+          <div className="grid grid-cols-6 gap-x-[1.8cqw] px-[1cqw]">{[...NAV_LEFT, ...NAV_RIGHT].map((s) => cell(s))}</div>
+          <div className="mt-[1.2cqw] rounded-hero bg-casBodyLow px-[2cqw] pb-[2cqw] pt-[0.4cqw]">
+            {/* ctrl and shift, the arrows and select, var and del. */}
+            <div className="grid grid-cols-9 gap-x-[1.4cqw]">
+              {/* shift is only ⇧ here: the word doesn't fit a ninth of a phone's width. */}
+              {[MODS[0]!, { ...MODS[1]!, face: "⇧" }, ...ARROWS, MODS[3]!, MODS[4]!].map((s) => cell(s))}
+            </div>
+            {main}
+            {letters}
+          </div>
+        </div>
+      </Dense.Provider>
+    );
 
   return (
     <div
@@ -396,20 +527,8 @@ export function Keypad({
         <div className={GRID}>
           {MODS.map((s, i) => (s ? cell(s, s.tone === "ctrl" ? "w-[80%] self-start" : s.act === "shift" ? "text-[max(3.3cqw,13px)]" : undefined) : <span key={i} />))}
         </div>
-        <div className={cn(GRID, "mt-[0.6cqw]")}>
-          {MAIN.map((row, r) => (
-            <Fragment key={r}>
-              <Pair specs={row.left} render={k} />
-              {row.mid.map((s) => cell(s))}
-              {Array.isArray(row.right) ? <Pair specs={row.right} render={k} /> : cell(row.right)}
-            </Fragment>
-          ))}
-        </div>
-
-        <div className={cn("mt-[5cqw] grid gap-y-[2cqw]", alpha.cols === 10 ? "grid-cols-10 gap-x-[1.2cqw]" : "grid-cols-9 gap-x-[1.8cqw]")}>
-          {alpha.rows.flatMap((row, r) => row.map((s, c) => <div key={`${r}-${c}`}>{s && k(s, SMALL)}</div>))}
-          <div style={{ gridColumn: `span ${alpha.space} / span ${alpha.space}` }}>{k(SPACE, SMALL)}</div>
-        </div>
+        {main}
+        {letters}
       </div>
     </div>
   );
@@ -426,10 +545,14 @@ function Cell({ alt, children }: { alt?: ReactNode; children: ReactNode }) {
 }
 
 function AltLabel({ children }: { children?: ReactNode }) {
+  const dense = useContext(Dense);
   return (
     <span
       aria-hidden
-      className="flex h-[max(3.8cqw,15px)] items-end justify-center whitespace-nowrap pb-[0.4cqw] text-[max(2.5cqw,10.5px)] leading-none text-casKeyAlt"
+      className={cn(
+        "flex items-end justify-center whitespace-nowrap leading-none text-casKeyAlt",
+        dense ? "h-[13px] pb-[2px] text-[10px]" : "h-[max(3.8cqw,15px)] pb-[0.4cqw] text-[max(2.5cqw,10.5px)]",
+      )}
     >
       {children}
     </span>
@@ -465,13 +588,14 @@ function KeyButton({
   on?: boolean;
   className?: string;
 }) {
+  const dense = useContext(Dense);
   return (
     <button
       type="button"
       tabIndex={-1}
       aria-label={spoken(spec)}
       title={spec.kbd ? `Keyboard: ${spec.kbd}` : undefined}
-      aria-pressed={spec.act === "ctrl" || spec.act === "shift" ? Boolean(on) : undefined}
+      aria-pressed={spec.act === "ctrl" || spec.act === "shift" || spec.act === "device" ? Boolean(on) : undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onPress(spec)}
       className={cn(
@@ -482,7 +606,8 @@ function KeyButton({
         spec.tone === "ctrl" && "bg-casCtrl text-casCtrlText",
         // Lit for the next key: ctrl and del turn red, shift (and caps lock) blue.
         on && spec.act !== "shift" && "bg-[#e5484d] text-white",
-        on && spec.act === "shift" && "bg-casSelect text-white",
+        on && (spec.act === "shift" || spec.act === "device") && "bg-casSelect text-white",
+        dense && "h-[var(--kh)] border-b-[3px]",
         className,
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 disabled:opacity-50 disabled:pointer-events-none")}
     >
@@ -605,6 +730,32 @@ function CatalogIcon() {
         stroke="currentColor"
         strokeWidth="1"
       />
+    </svg>
+  );
+}
+
+function Arrow({ d }: { d: string }) {
+  return (
+    <svg viewBox="0 0 10 10" className="h-[max(2cqw,9px)] w-[max(2cqw,9px)]" aria-hidden>
+      <path d={d} fill="currentColor" />
+    </svg>
+  );
+}
+
+function PointerIcon() {
+  return (
+    <svg viewBox="0 0 12 12" className="h-[max(3cqw,13px)] w-[max(3cqw,13px)]" aria-hidden>
+      <path d="M3 2 L3 10 L5.4 7.8 L7 11 L8.4 10.3 L6.8 7.2 L9.8 7 Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function KeyboardIcon() {
+  return (
+    <svg viewBox="0 0 16 11" className="h-[max(2.6cqw,11px)] w-[max(3.8cqw,16px)]" aria-hidden>
+      <rect x="0.7" y="0.7" width="14.6" height="9.6" rx="1.4" fill="none" stroke="currentColor" strokeWidth="1.1" />
+      {[0, 1].flatMap((r) => [0, 1, 2, 3, 4].map((c) => <rect key={`${r}${c}`} x={2.3 + c * 2.4} y={2.4 + r * 2.2} width="1.4" height="1.3" fill="currentColor" />))}
+      <rect x="4.5" y="7" width="7" height="1.3" fill="currentColor" />
     </svg>
   );
 }

@@ -6,8 +6,9 @@
  * of its own, loaded by `load` only once it's installed; the service worker
  * keeps it for offline use alongside the core (scripts/precache.mjs splits
  * the build by the `features/cas/addons/<id>/addon.tsx` entries, so `id` must name
- * that folder). Screenshots are `features/cas/addons/<id>/screenshots/1.png`, 2.png …,
- * shown in that order.
+ * that folder). Its icon and colour are marks.ts's, under the same id.
+ * Screenshots are `features/cas/addons/<id>/screenshots/1.webp`, 2.webp …, shown
+ * in that order (scripts/make-addon-shots.mjs makes them).
  */
 import {
   Accessibility,
@@ -89,9 +90,6 @@ export type AddonEntry = {
   about: string;
   /** What it does, a block each, under Features. */
   features: Feature[];
-  icon: LucideIcon;
-  /** The icon tile's colours: Tailwind gradient stops, written out so Tailwind finds them. */
-  tint: string;
   /** In the store's Featured banner. */
   featured?: boolean;
   /**
@@ -137,8 +135,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Undo2, title: "Undo any reply", body: "Take back everything a reply changed in your document with one click." },
       { icon: PanelsLeftBottom, title: "AI mode", body: "The chat takes the whole page, with the live calculator inside the conversation." },
     ],
-    icon: Sparkles,
-    tint: "from-sky-400 via-indigo-500 to-violet-600",
     featured: true,
     button: "Assistant",
     permissions: [
@@ -168,8 +164,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Flame, title: "Streaks", body: "Your streak, best streak and total correct, kept in this browser." },
       { icon: ListChecks, title: "Five topics", body: "Pick a topic and keep going: every question is new." },
     ],
-    icon: Target,
-    tint: "from-emerald-400 via-teal-500 to-cyan-600",
     featured: true,
     permissions: [
       { p: "calculator", why: "Uses the calculator's engine to mark your answers. It doesn't change your document." },
@@ -193,8 +187,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: CornerDownLeft, title: "Insert", body: "Types the formula into the entry line of the page you're on." },
       { icon: Copy, title: "Copy", body: "Copies it as text the calculator reads." },
     ],
-    icon: BookOpenText,
-    tint: "from-amber-400 via-orange-500 to-rose-500",
     permissions: [
       { p: "calculator", why: "Types a formula into the entry line when you choose Insert." },
       { p: "panel", why: "The sheets in a panel beside the calculator." },
@@ -217,8 +209,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Menu, title: "One menu at a time", body: "Drill every menu, or just Algebra, Calculus, Statistics or any other." },
       { icon: Flame, title: "Progress", body: "What's due, what you've seen and what you've mastered, kept in this browser." },
     ],
-    icon: Keyboard,
-    tint: "from-lime-400 via-green-500 to-emerald-600",
     permissions: [
       { p: "calculator", why: "Follows the Calculator menu as you work it and marks the item you pick. While a card waits, that pick isn't run." },
       { p: "panel", why: "The drill in a panel beside the calculator." },
@@ -241,8 +231,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: ClipboardCheck, title: "Worksheet or answer key", body: "Hide the answers for students, or show them for the key." },
       { icon: ListChecks, title: "Pick the pages", body: "Calculator, Notes, Lists, Graphs, Python and programs, as many as you like." },
     ],
-    icon: FileDown,
-    tint: "from-slate-400 via-sky-500 to-blue-600",
     permissions: [
       { p: "calculator", why: "Reads the open document's pages to lay them out. It doesn't change them." },
       { p: "panel", why: "Its options in a panel beside the calculator." },
@@ -264,8 +252,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Printer, title: "Quiz and answer key", body: "Print either, or save them as PDFs, for a room without devices." },
       { icon: Users, title: "Collect and mark", body: "Paste each student's code: choices and equivalent answers are marked, and the working is shown for you to mark." },
     ],
-    icon: Presentation,
-    tint: "from-teal-400 via-cyan-500 to-sky-600",
     permissions: [
       { p: "calculator", why: "Uses the calculator's engine to mark an equivalent answer, and reads the result a student sends." },
       { p: "panel", why: "Writing the quiz and collecting the codes, in a panel beside the calculator." },
@@ -292,8 +278,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: PanelsLeftBottom, title: "Page by page", body: "Step through a document's pages from the header." },
       { icon: Cable, title: "Your handheld too", body: "A TI-Nspire on the cable can be shown instead, mirrored live. Its keys stay on the calculator." },
     ],
-    icon: MonitorPlay,
-    tint: "from-rose-400 via-red-500 to-orange-500",
     featured: true,
     permissions: [
       { p: "calculator", why: "Shows the screen and passes your keys and keypad presses to the calculator." },
@@ -318,8 +302,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Play, title: "A player, not a panel", body: "Play, pause, back and next in a bar over the page, with the calculator in full view." },
       { icon: Share2, title: "Share as a link", body: "The lesson travels inside the link. Nothing is uploaded." },
     ],
-    icon: Clapperboard,
-    tint: "from-sky-400 via-blue-500 to-blue-600",
     permissions: [
       { p: "calculator", why: "Records the keys you press while recording, and presses a lesson's keys when it plays. A lesson that starts on a page opens a new document for it, saving yours first if it has changes." },
       { p: "panel", why: "Recording, editing and your lessons, in a panel beside the calculator." },
@@ -344,8 +326,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Copy, title: "Copy or download", body: "Copy puts the PNG straight on the clipboard for a slide or a chat; Download saves it." },
       { icon: ImageDown, title: "Title and page", body: "The document's name and the page number sit under the screen, or leave them off." },
     ],
-    icon: Camera,
-    tint: "from-slate-400 via-sky-500 to-blue-600",
     permissions: [
       { p: "calculator", why: "Takes a picture of the screen. It doesn't change your document." },
       { p: "panel", why: "The card and its buttons in a panel beside the calculator." },
@@ -367,8 +347,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: Gauge, title: "Speed and voice", body: "Pick the pace and any voice the device offers; both are remembered." },
       { icon: Headphones, title: "Voices from your device", body: "The browser's own voices, with no key and no account. One marked online is the browser's speech service; Axiom itself sends nothing." },
     ],
-    icon: AudioLines,
-    tint: "from-teal-400 via-emerald-500 to-lime-500",
     permissions: [
       { p: "calculator", why: "Reads the page's entry line and history to speak them. It doesn't change your document." },
       { p: "panel", why: "What to read and the controls in a panel beside the calculator." },
@@ -390,8 +368,6 @@ export const ADDONS: AddonEntry[] = [
       { icon: GitCompareArrows, title: "Kept in step", body: "A document changed on either side is found and moved, with a dry run first. Only documents that came from the handheld are touched." },
       { icon: Wrench, title: "Backup, storage, diagnostics", body: "The whole handheld as one zip and back again; what's taking the room and what's held twice; and the link's counters and last events, to copy into a bug report." },
     ],
-    icon: Cable,
-    tint: "from-cyan-400 via-sky-500 to-blue-600",
     permissions: [
       { p: "handheld", why: "Reads its documents, sends them, deletes them, and asks for its screen. Nothing leaves the cable." },
       { p: "panel", why: "Files, the screen, sync and its tools in a panel beside the calculator." },
@@ -420,8 +396,6 @@ export const PACKS: AddonEntry = {
   tagline: "Commands, keys and forms of your own, from pack repos",
   about: "Packs from GitHub repos, run sandboxed.",
   features: [],
-  icon: Blocks,
-  tint: "from-emerald-400 via-teal-500 to-cyan-600",
   permissions: [
     { p: "extend", why: "Puts the packs' commands in a Packs menu after the page's own, their keys on the keyboard, and their dialogs on the screen." },
     { p: "calculator", why: "Lets a pack read and change the entry line, work things out or press keys, only as far as that pack's own permissions say." },
@@ -444,12 +418,12 @@ export const opensAs = (a: AddonEntry): "panel" | "page" | null =>
 export const offInTests = (a: AddonEntry) =>
   Boolean(a.blocked?.({ since: 0, angle: "rad", noIsPrime: false, noVectors: false, no3d: false, noPython: false, noAssistant: false }));
 
-const SHOTS = import.meta.glob<string>("./*/screenshots/*.png", { eager: true, query: "?url", import: "default" });
+const SHOTS = import.meta.glob<string>("./*/screenshots/*.{png,webp}", { eager: true, query: "?url", import: "default" });
 
 /** An add-on's screenshots, 1.png first. */
 export const screenshotsOf = (id: string): string[] =>
   Object.entries(SHOTS)
-    .map(([path, url]) => ({ n: Number(new RegExp(`^\\./${id}/screenshots/(\\d+)\\.png$`).exec(path)?.[1]), url }))
+    .map(([path, url]) => ({ n: Number(new RegExp(`^\\./${id}/screenshots/(\\d+)\\.(?:png|webp)$`).exec(path)?.[1]), url }))
     .filter((s) => Number.isFinite(s.n))
     .sort((a, b) => a.n - b.n)
     .map((s) => s.url);

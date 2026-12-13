@@ -142,7 +142,7 @@ export function comboOf(e: { key: string; code?: string; ctrlKey: boolean; metaK
  */
 const TAKEN: Record<string, string> = Object.fromEntries(
   [
-    ...["Enter", "M", "Shift+M", "K", "Shift+K", "I", "Tab", "ArrowLeft", "ArrowRight", "T", "/", "R", "C", "X", "V", "A", "Z", "Shift+Z", "Y", "H", "S"].map((k) => [`Ctrl+${k}`, "Axiom uses it"]),
+    ...["Enter", "M", "Shift+M", "K", "Shift+K", "I", "Tab", "ArrowLeft", "ArrowRight", "T", "/", "R", "C", "X", "V", "A", "Z", "Shift+Z", "Y", "H", "S", "."].map((k) => [`Ctrl+${k}`, "Axiom uses it"]),
     ...["B", "G", "U", "F", "Shift+H"].map((k) => [`Ctrl+${k}`, "the Program Editor and Notes use it"]),
     ...["W", "N", "Shift+N", "Shift+T", "Shift+Tab", "Q", "L", "P", "D", "J", "O", "Shift+R", "Shift+I", "Shift+J", "Shift+C", "=", "-", "0", "Shift+="].map((k) => [`Ctrl+${k}`, "the browser keeps it"]),
     ...["F5", "F11", "F12", "Alt+F4", "Alt+Tab", "Alt+ArrowLeft", "Alt+ArrowRight", "Alt+Home", "Shift+F10"].map((k) => [k, "the browser or Axiom keeps it"]),
