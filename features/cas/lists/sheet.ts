@@ -28,10 +28,10 @@ export const letter = (i: number) => String.fromCharCode(65 + i);
  * of what it holds): a variable for the whole problem that the cell holds,
  * kept as typed, h:=5 or q:=a1*2. The cell shows the value in bold, the cell
  * line its name:= and what follows (checked on a real CX II CAS). A cell
- * reference (b3) is never a name.
+ * reference (b3) is never a name; a member of a group (stat.r) is.
  */
 export function linkOf(text: string): { name: string; body: string } | null {
-  const m = /^([A-Za-z\u0370-\u03ff][\w\u0370-\u03ff]*)\s*:=([\s\S]*)$/.exec(text.trim());
+  const m = /^([A-Za-z\u0370-\u03ff][\w\u0370-\u03ff]*(?:\.[^\s.:=()[\],+*/^]+)?)\s*:=([\s\S]*)$/.exec(text.trim());
   if (!m || /^[a-z]\d+$/i.test(m[1]!)) return null;
   return { name: m[1]!.toLowerCase(), body: m[2]!.trim().replace(/^=+\s*/, "") };
 }
@@ -228,6 +228,10 @@ export type ListsEffect = { recalc: true } | { error: string } | { dataLoss: { o
 export function listsKey(p: ListsPage, key: Key): { page: ListsPage; effect: ListsEffect } {
   const done = (page: ListsPage, effect: ListsEffect = null) => ({ page, effect });
   if (p.mode) return modeKey(p, key);
+  // Several lines (or tab-separated cells) pasted from outside fill one cell each, down and across from
+  // the selection, as TI's software does with a column copied from a spreadsheet; into an open edit
+  // they stay one piece of text.
+  if (key.k === "paste" && key.grid && !p.edit) return done(pasteCells(p, key.grid), { recalc: true });
   // A picked row or column lets go at the next key; ▼ from a picked column comes back to its name, as on the handheld.
   if (p.pick) {
     const { pick: _, ...rest } = p;
@@ -537,6 +541,35 @@ export function pasteCells(p: ListsPage, grid: string[][]): ListsPage {
   let out: ListsPage = { ...p, pick: undefined, block: undefined };
   grid.forEach((cells, r) => cells.forEach((text, c) => left + c < COLS && (out = setRaw(out, top + r, left + c, text))));
   return out;
+}
+
+/**
+ * Clipboard text as rows of cells, or null when it's a single value: a line is a row and a tab starts the
+ * next cell, as spreadsheets copy them. One trailing line break is dropped (Excel ends with one); text
+ * whose every line break is doubled (paragraphs, as a web page or a document copies a list) is a row a
+ * paragraph, so its blank lines don't become empty cells.
+ */
+export function clipboardGrid(raw: string): string[][] | null {
+  let text = raw.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+  const breaks = text.match(/\n+/g) ?? [];
+  if (!text.includes("\t") && breaks.length && breaks.every((b) => b.length >= 2)) text = text.replace(/\n+/g, "\n");
+  const grid = text.split("\n").map((line) => line.split("\t").map((cell) => cell.trim()));
+  return grid.length > 1 || (grid[0]?.length ?? 0) > 1 ? grid : null;
+}
+
+/** Cells as the system clipboard takes them: a line a row, tabs between its cells. */
+export const gridText = (cells: string[][]) => cells.map((r) => r.join("\t")).join("\n");
+
+/**
+ * What a menu's Paste puts in the cells: the system clipboard's text (`raw`),
+ * each cell read by `read` as Ctrl+V reads it, a single value being one cell.
+ * The cells last copied here are used as they were taken when the clipboard
+ * still holds them, is empty, or can't be read (null). Null with neither.
+ */
+export function cellsToPaste(raw: string | null, copied: { cells: string[][]; text: string } | null, read: (text: string) => string): string[][] | null {
+  const text = raw?.replace(/\r\n?/g, "\n") ?? "";
+  if (!text.trim() || text === copied?.text) return copied?.cells ?? null;
+  return clipboardGrid(text)?.map((row) => row.map(read)) ?? [[read(text)]];
 }
 
 // ---- Color ▸ Fill Color, Text Color
@@ -865,6 +898,32 @@ export function setStatColumns(p: ListsPage, col: number, labels: string[], form
 export const STAT_FORMULA =
   /^=\s*(OneVar|TwoVar|LinRegMx|LinRegBx|MedMed|QuadReg|CubicReg|QuartReg|PowerReg|ExpReg|LnReg|SinReg|Logistic|LogisticD|MultReg|zInterval|tInterval|zInterval_2Samp|tInterval_2Samp|zInterval_1Prop|zInterval_2Prop|LinRegtIntervals|MultRegIntervals|zTest|tTest|zTest_2Samp|tTest_2Samp|zTest_1Prop|zTest_2Prop|χ²GOF|χ²2way|FTest_2Samp|LinRegtTest|MultRegTests|ANOVA|ANOVA2way)\s*\(/;
 
+/**
+ * A procedure's column formula as the handheld writes it (checked on a real
+ * CX II CAS): =LinRegMx(xs,ys,1): CopyVar Stat.RegEqn,'f1: CopyVar Stat., Stat2.
+ * The procedure, then the copies made each time it's worked out: its equation
+ * as a function (the ' keeps f1 from being cell F1), and all its results as a
+ * group of their own, stat2.
+ */
+export function statFormula(run: string, group: number, saveAs?: string): string {
+  return `=${run}${saveAs ? `: CopyVar Stat.RegEqn,'${saveAs}` : ""}: CopyVar Stat., Stat${group}.`;
+}
+
+/** That formula's parts: the procedure (with its =) and the CopyVar commands after it, as the engine takes them. */
+export function statFormulaParts(formula: string): { run: string; copies: string[] } {
+  const [run = "", ...copies] = formula.split(/\s*:\s*(?=CopyVar\b)/i);
+  return { run, copies: copies.map((c) => c.trim().replace(/^CopyVar\s+Stat\./i, "CopyVar stat.").replace(/'/g, "").replace(/,\s*Stat(\d+)\.$/i, ",stat$1.")) };
+}
+
+/** The number the next result's group takes: one past every group there is, by the names defined and the sheets' own formulas, as the handheld counts them. */
+export function nextStatGroup(names: Iterable<string>, sheets: ListsPage[]): number {
+  let last = 0;
+  const seen = (m: RegExpMatchArray | null) => m && (last = Math.max(last, Number(m[1])));
+  for (const n of names) seen(/^stat(\d+)(?:\.|_results_)/.exec(n));
+  for (const p of sheets) for (const c of p.cols) seen(/,\s*Stat(\d+)\.\s*$/i.exec(c.formula ?? ""));
+  return last + 1;
+}
+
 /** Numbers in a column, for the statistics dialogs (cells that aren't numbers are skipped). */
 export function columnNumbers(c: ListsColumn | undefined): number[] {
   if (!c) return [];
@@ -918,6 +977,14 @@ export function withRefs(formula: string, value: (row: number, col: number) => s
 export type Evaluate = (text: string) => Promise<{ ok: boolean; text: string; definitions: string[] }>;
 
 /**
+ * What the sheet's procedures stored (stat., stat1. …), in the order they
+ * ran, and whether any came out differently from what its column showed:
+ * the handheld runs one again only when its data change, so an edit that
+ * changes none leaves stat. with whatever has it.
+ */
+export type SheetStats = { definitions: string[]; changed: boolean };
+
+/**
  * Whole-column references (a[], b[]) as list literals of the columns'
  * numbers, as the handheld lets formulas and the statistics dialogs name an
  * unnamed column.
@@ -969,7 +1036,7 @@ export function typedNumberShown(text: string, settings: Pick<Settings, "mode" |
   return den === 1n ? `${num}` : `${num}/${den}`;
 }
 
-export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Promise<string[] | null>): Promise<{ page: ListsPage; definitions: string[] }> {
+export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Promise<string[] | null>): Promise<{ page: ListsPage; definitions: string[]; stats: SheetStats }> {
   // A cell worked out: a formula (=…), or a linked cell (name:=…), whose variable is defined from it.
   const worked = (x: string) => x.startsWith("=") || linkOf(x) !== null;
   // A Data Capture column's cells are what it captured, never worked out again.
@@ -980,6 +1047,7 @@ export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Pro
   const linked = new Map<string, string[]>();
   const plain: string[] = [];
   const latest = new Map<string, string[]>();
+  const stats = new Map<number, string[]>();
   const valueAt = (row: number, col: number) => cols[col]?.values[row - 2] ?? "";
   const define = async (c: (typeof cols)[number]) => {
     if (!c.name) return [];
@@ -1019,9 +1087,20 @@ export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Pro
       if (!isFormula(c)) continue;
       const before = c.values.slice();
       if (c.formula) {
-        const r = await formula(c.formula, ci);
+        const procedure = STAT_FORMULA.test(c.formula);
+        const parts = procedure ? statFormulaParts(c.formula) : null;
+        const r = await formula(parts?.run ?? c.formula, ci);
         // A procedure's column shows each of its results, read back as the procedure left them.
-        const stat = statValues && STAT_FORMULA.test(c.formula) ? (r.ok ? await statValues() : null) : undefined;
+        const stat = statValues && procedure ? (r.ok ? await statValues() : null) : undefined;
+        // One that can't be worked out leaves what it stored before, as the handheld does.
+        if (parts && r.ok) {
+          const made = [...r.definitions];
+          for (const copy of parts.copies) {
+            const kept = await run(copy);
+            if (kept.ok) made.push(...kept.definitions);
+          }
+          stats.set(ci, made);
+        }
         c.values = stat !== undefined ? (stat ?? ["Error"]) : r.ok ? splitList(r.text) : ["Error"];
       }
       for (let i = 0; i < c.cells.length; i++) {
@@ -1030,6 +1109,12 @@ export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Pro
         // variable holds the cell's value (q:=a1*2 makes q 40, not a formula), as on the handheld.
         const link = linkOf(cell);
         if (link) {
+          // A variable the cell shows already keeps the digits it has beyond them (stat.r is 0.98787…, not the 0.987878 linked).
+          const held = TYPED_NUMBER.test(link.body) && !linked.has(link.name) ? await run(link.name) : null;
+          if (held?.ok && held.text === link.body) {
+            c.values[i] = held.text;
+            continue;
+          }
           const r = await run(`${link.name}:=${formulaText(`=${link.body}`, ci)}`);
           c.values[i] = r.ok ? r.text : "Error";
           if (r.ok) linked.set(link.name, r.definitions);
@@ -1056,5 +1141,9 @@ export async function recalc(p: ListsPage, run: Evaluate, statValues?: () => Pro
     cols[ci]!.values[i] = "Error";
   }
   for (const c of cols) if (moving.size && c.name && isFormula(c)) latest.set(c.name, await define(c));
-  return { page: { ...p, cols: cols.map((c) => ({ ...c })) }, definitions: [...plain, ...[...latest.values()].flat(), ...[...linked.values()].flat()] };
+  return {
+    page: { ...p, cols: cols.map((c) => ({ ...c })) },
+    definitions: [...plain, ...[...latest.values()].flat(), ...[...linked.values()].flat()],
+    stats: { definitions: [...stats.values()].flat(), changed: [...stats.keys()].some((ci) => JSON.stringify(cols[ci]!.values) !== JSON.stringify(p.cols[ci]!.values)) },
+  };
 }

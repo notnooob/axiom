@@ -16,7 +16,10 @@ import type { FnTableState } from "../table/fn-table";
  */
 
 /** The page state the menu's labels depend on. */
-export type GraphsMenuState = { axes: boolean; entryLine: boolean; grid: "none" | "dot" | "line"; table: boolean; hideAnalytic?: boolean; hideEndValues?: boolean; hideGuides?: boolean; view?: "plane" | "3d"; hideScale?: boolean; functions?: boolean; traced?: boolean; tableFocus?: boolean; tableState?: FnTableState; view3d?: View3D };
+export type GraphsMenuState = { axes: boolean; entryLine: boolean; grid: "none" | "dot" | "line"; table: boolean; hideAnalytic?: boolean; hideEndValues?: boolean; hideGuides?: boolean; view?: "plane" | "3d"; hideScale?: boolean; functions?: boolean; traced?: boolean; tableFocus?: boolean; tableState?: FnTableState; view3d?: View3D; image?: boolean };
+
+/** Select ▸ Image, greyed with no picture behind the page, as on the handheld. */
+const selectImage = (s: GraphsMenuState) => (s.image ? app("Image", "selectImage") : na("Image", "there's no image on this page"));
 
 /** A Geometry tool on the graph. */
 const geo = (label: string, tool: string) => app(label, `geoTool:${tool}`);
@@ -34,8 +37,8 @@ export function graphsMenu(s: GraphsMenuState): Menu {
   return [
     sub("Actions", [
       app("Pointer", "pointer"),
-      // Image and Grid are greyed with nothing of theirs on the page, as on the handheld (checked on a real CX II CAS).
-      sub("Select", [app("Region", "selectRegion"), na("Image", "there's no image on this page"), s.grid === "none" ? na("Grid", "there's no grid showing") : app("Grid", "selectGrid")]),
+      // Image (selectImage) and Grid are greyed with nothing of theirs on the page, as on the handheld (checked on a real CX II CAS).
+      sub("Select", [app("Region", "selectRegion"), selectImage(s), s.grid === "none" ? na("Grid", "there's no grid showing") : app("Grid", "selectGrid")]),
       app("Hide/Show", "hideShow"),
       rule(app("Attributes", "attributes")),
       app("Set Conditions", "setConditions"),
@@ -155,7 +158,7 @@ function planeMenu(s: GraphsMenuState): Menu {
   return [
     sub("Actions", [
       app("Pointer", "pointer"),
-      sub("Select", [app("Region", "selectRegion"), na("Image", "there's no image on this page"), na("Grid", "there's no grid in Plane Geometry")]),
+      sub("Select", [app("Region", "selectRegion"), selectImage(s), na("Grid", "there's no grid in Plane Geometry")]),
       app("Hide/Show", "hideShow"),
       rule(app("Attributes", "attributes")),
       app("Set Conditions", "setConditions"),
@@ -336,7 +339,7 @@ export function graphsContextMenu(s: GraphsContextState, recent: { label: string
         na("Fill Color", "a graph has no inside to fill"),
         na("Text Color", "a graph has no text"),
       ]),
-      app("Conditions...", "setConditions"),
+      app("Conditions...", "graphCondPick"),
     ];
   }
   const grid = (label: string, kind: GraphsMenuState["grid"], id: string) => (s.grid === kind ? na(label, "it's the grid shown now") : app(label, id));
@@ -352,7 +355,7 @@ export function graphsContextMenu(s: GraphsContextState, recent: { label: string
       grid("Show Lined Grid", "line", "viewLinedGrid"),
       app(s.entryLine ? "Hide Entry Line" : "Show Entry Line", "viewEntryLine"),
     ]),
-    sub("Select", [app("Region", "selectRegion"), na("Image", "there's no image on this page"), s.grid === "none" ? na("Grid", "there's no grid showing") : app("Grid", "selectGrid")]),
+    sub("Select", [app("Region", "selectRegion"), selectImage(s), s.grid === "none" ? na("Grid", "there's no grid showing") : app("Grid", "selectGrid")]),
     windowZoom(),
     app("Text", "graphText"),
     app("Delete all", "deleteAll"),

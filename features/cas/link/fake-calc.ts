@@ -31,11 +31,14 @@ export function solidScreen(width: number, height: number, bpp: number, pixel: n
 export class FakeCalc {
   files = new Map<string, Uint8Array>([["/Examples/Welcome.tns", Uint8Array.from({ length: 3000 }, (_, i) => i % 251)]]);
   dirs = new Set(["/", "/Examples"]);
+  /** Its clock, in seconds: the date a file gets when it's written (one never written has the first). */
+  now = 1_700_000_000;
+  dates = new Map<string, number>();
   private out: Uint8Array[] = [];
   private readers: ((b: Uint8Array) => void)[] = [];
   private seq = 0;
   /** What the conversation with the current service is doing. */
-  private conv: { kind: "write"; path: string; size: number; got: number[] } | { kind: "read"; data: Uint8Array } | { kind: "list"; items: [string, number, boolean][] } | null = null;
+  private conv: { kind: "write"; path: string; size: number; got: number[] } | { kind: "read"; data: Uint8Array } | { kind: "list"; items: [string, number, boolean, number?][] } | null = null;
   /** Lose the host's next stream messages, to see it try again. */
   dropAck = 0;
   /** The number of the host message it will take next (null until the first): it ignores any other, as the real one does. */
@@ -168,6 +171,7 @@ export class FakeCalc {
       conv.got.push(...d.subarray(1));
       if (conv.got.length >= conv.size) {
         this.files.set(conv.path, Uint8Array.from(conv.got));
+        this.dates.set(conv.path, this.now);
         ok();
       }
       return;
@@ -185,7 +189,7 @@ export class FakeCalc {
         items: [
           [".", 0, true],
           ...[...this.dirs].filter((q) => q !== "/" && under(q)).map((q) => [q.slice(q.lastIndexOf("/") + 1), 0, true] as [string, number, boolean]),
-          ...[...this.files].filter(([q]) => under(q)).map(([q, b]) => [q.slice(q.lastIndexOf("/") + 1), b.length, false] as [string, number, boolean]),
+          ...[...this.files].filter(([q]) => under(q)).map(([q, b]) => [q.slice(q.lastIndexOf("/") + 1), b.length, false, this.dates.get(q)] as [string, number, boolean, number?]),
         ],
       };
       return this.reply(p, Uint8Array.of(0x0d, 0x00));
@@ -193,7 +197,7 @@ export class FakeCalc {
     if (d[0] === 0x0e && conv?.kind === "list") {
       const next = conv.items.shift();
       if (!next) return this.reply(p, Uint8Array.of(0xff, 0x00));
-      return this.reply(p, new Build().u16(0x0e10).u8(0).name(next[0]).u32(next[1]).u32(1_700_000_000).u8(next[2] ? 1 : 0).zero().bytes());
+      return this.reply(p, new Build().u16(0x0e10).u8(0).name(next[0]).u32(next[1]).u32(next[3] ?? 1_700_000_000).u8(next[2] ? 1 : 0).zero().bytes());
     }
     if (d[0] === 0x0f) return ok();
     const op = s.u16();
@@ -214,13 +218,34 @@ export class FakeCalc {
     if (op === 0x2101) {
       const to = s.name();
       const f = this.files.get(path);
-      if (!f || this.files.has(to)) return no();
+      if (this.files.has(to) || this.dirs.has(to)) return no();
+      if (this.dirs.has(path)) {
+        // A folder goes with everything in it.
+        const inside = <V>(m: Map<string, V>) => [...m].forEach(([k, v]) => k.startsWith(`${path}/`) && (m.delete(k), m.set(to + k.slice(path.length), v)));
+        inside(this.files);
+        inside(this.dates);
+        [...this.dirs].forEach((d) => (d === path || d.startsWith(`${path}/`)) && (this.dirs.delete(d), this.dirs.add(to + d.slice(path.length))));
+        return ok();
+      }
+      if (!f) return no();
       this.files.delete(path);
       this.files.set(to, f);
+      this.dates.set(to, this.dates.get(path) ?? this.now);
+      return ok();
+    }
+    if (op === 0x0c01) {
+      const to = s.name();
+      const f = this.files.get(path);
+      if (!f || this.files.has(to)) return no();
+      this.files.set(to, f);
+      this.dates.set(to, this.now);
       return ok();
     }
     if (op === 0x0a03) return this.dirs.has(path) ? no() : (this.dirs.add(path), ok());
-    if (op === 0x0b03) return this.dirs.delete(path) ? ok() : no();
+    if (op === 0x0b03) {
+      if ([...this.files.keys(), ...this.dirs].some((k) => k.startsWith(`${path}/`))) return no(); // Only an empty one.
+      return this.dirs.delete(path) ? ok() : no();
+    }
     no();
   }
 }

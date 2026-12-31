@@ -8,4 +8,12 @@ describe("A Graphs function's engine definition", () => {
     expect(fnBody("x^2|0≤x≤3", DEFAULT_SETTINGS)).toMatch(/^piecewise\(/);
     expect(fnBody("x^2", DEFAULT_SETTINGS)).not.toMatch(/piecewise/);
   });
+
+  it("leaves ° and ∠ to the angle unit it's worked out in, the graph's or its table's", () => {
+    // acos(−1) is π, 180 or 200 to Giac, so x° is x in degrees and x·π/180 in radians.
+    for (const text of ["sin(x°)", "abs((2∠x))", "xʳ"]) {
+      expect(fnBody(text, DEFAULT_SETTINGS)).toContain("acos(-1)");
+      expect(fnBody(text, { ...DEFAULT_SETTINGS, angle: "deg" })).toBe(fnBody(text, { ...DEFAULT_SETTINGS, angle: "rad" }));
+    }
+  });
 });

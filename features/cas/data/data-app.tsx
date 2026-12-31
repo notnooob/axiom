@@ -175,6 +175,7 @@ export function DataStatsApp({
   toGiac,
   onAxis,
   onPage,
+  onTidy,
   onData,
   onWindow,
   onInfo,
@@ -200,6 +201,8 @@ export function DataStatsApp({
   onAxis: (axis: "x" | "y") => void;
   /** A change made on the page itself: the movable line, a text dragged, points selected. */
   onPage: (fn: (p: DataStatsPage) => DataStatsPage) => void;
+  /** A change the page makes by itself, following one the student made (else onPage). */
+  onTidy?: (fn: (p: DataStatsPage) => DataStatsPage) => void;
   /** A point dragged to new values: each list's item (from 0) and what it now holds. */
   onData?: (changes: { name: string; index: number; value: number }[]) => void;
   /** The window as drawn, for Zoom In/Out and Window Settings. */
@@ -343,12 +346,13 @@ export function DataStatsApp({
     const drop = replacedAxis(lastVars.current, now);
     if (!drop) return;
     lastVars.current = { x: drop === "x" ? undefined : now.x, y: drop === "y" ? undefined : now.y };
-    onPage((p) => ({
+    (onTidy ?? onPage)((p) => ({
       ...p,
       ...(drop === "x" ? { x: undefined, xSummary: undefined, forceX: undefined } : { y: undefined, ySummary: undefined, forceY: undefined }),
       plot: ONE_VAR.includes(p.plot) ? p.plot : "dot",
       window: undefined,
     }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onTidy changes each render
   }, [both, raw, onPage]);
   const main = lay && lay !== "bothCat" ? lay.main : null;
   const two = Boolean(lay && lay !== "bothCat" && lay.two);
@@ -475,7 +479,7 @@ export function DataStatsApp({
     const k = page.histScale === "density" ? 1 : page.histScale === "percent" ? 100 * bins.width : n * bins.width;
     return sd > 0 ? `${k}*exp(-0.5*((x-(${mean}))/${sd})^2)/(${sd}*sqrt(2*pi))` : undefined;
   }, [page.normalPdf, page.histScale, bins, values]);
-  const fnKey = JSON.stringify([normalExpr, page.functions, page.values, page.shade, w && [w.xmin, w.xmax], xs.length, page.sliders?.map((s) => s.value), reg?.eqn]);
+  const fnKey = JSON.stringify([normalExpr, page.functions, page.values, page.names?.values, page.shade, w && [w.xmin, w.xmax], xs.length, page.sliders?.map((s) => s.value), reg?.eqn]);
   useEffect(() => {
     if (!giac || !ready || !w) return;
     let cancelled = false;
@@ -491,11 +495,11 @@ export function DataStatsApp({
         }
       }
       const vals: { at: number; label: string }[] = [];
-      for (const v of page.values ?? []) {
+      for (const [i, v] of (page.values ?? []).entries()) {
         try {
           const at = parseNumbers(await giac(`evalf(${toGiac(v)})`))[0];
           // v1, v2 … as the handheld names them: v1:=5. (checked on a real CX II CAS).
-          if (at !== undefined) vals.push({ at, label: `v${vals.length + 1}:=${labelNumber(at, page.digits)}` });
+          if (at !== undefined) vals.push({ at, label: `${page.names?.values?.[i] ?? `v${vals.length + 1}`}:=${labelNumber(at, page.digits)}` });
         } catch {
           // A value that doesn't work out isn't drawn.
         }
@@ -665,7 +669,7 @@ export function DataStatsApp({
     // The page's picture, behind everything; boxed while Select Image moves it.
     if (page.image && picture) {
       const { x, y, w: iw, aspect } = page.image;
-      const [px, py, pw] = [x * size.w, y * size.h, iw * size.w];
+      const [px, py, pw] = page.image.page ? [x * room.w - layout.L, y * room.h, iw * room.w] : [x * size.w, y * size.h, iw * size.w];
       g.drawImage(picture, px, py, pw, pw * aspect);
       if (page.imageSel) {
         g.strokeStyle = "#1f4fd8";
@@ -1460,7 +1464,7 @@ export function DataStatsApp({
       curve((x) => m * x + b, "#555");
       hitLine({ at: "movable" }, (x) => m * x + b);
       // Named as the handheld defines it, m1(x):=1.14583·x−3.8125, the intercept left off at 0 (checked on a real CX II CAS).
-      labels.push({ text: `m1(x):=${labelNumber(m, page.digits)}·x${b ? `${b < 0 ? "−" : "+"}${labelNumber(Math.abs(b), page.digits)}` : ""}`, colour: "#555", under: { at: "movable" } });
+      labels.push({ text: `${page.names?.movable ?? "m1"}(x):=${labelNumber(m, page.digits)}·x${b ? `${b < 0 ? "−" : "+"}${labelNumber(Math.abs(b), page.digits)}` : ""}`, colour: "#555", under: { at: "movable" } });
     }
     if (extra.shade) {
       let drawn = false;
@@ -1487,7 +1491,7 @@ export function DataStatsApp({
       f.forEach(([x, y], j) => (j && Number.isFinite(y) ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))));
       g.stroke();
       // f1, f2 … as the handheld names them: f1(x):=x+2 (checked on a real CX II CAS).
-      labels.push({ text: `f${i + 1}(x):=${page.functions?.[i]}`, colour: FN, under: { at: "function", i } });
+      labels.push({ text: `${page.names?.functions?.[i] ?? `f${i + 1}`}(x):=${page.functions?.[i]}`, colour: FN, under: { at: "function", i } });
     });
     for (const [vi, v] of extra.values.entries()) {
       lineHits.current.push({ under: { at: "value", i: vi }, pts: [S(X(v.at), 0), S(X(v.at), plotH)] });

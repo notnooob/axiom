@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { COMMAND_WORDS, type Ast } from "./ast";
-import { ampOperandBracketed, postPrec, precOf } from "./print";
+import { ampOperandBracketed, dotted, postBracketed, precOf, SPACED } from "./print";
 
 /**
  * The 2D expression tree: what the entry line edits and what history rows
@@ -63,14 +63,14 @@ export function astToRow(a: Ast): Row {
       return [group("{", joined(a.items.map(r)))];
     case "mat":
       // A vector's r∠θ (or ρ∠θ∠φ) entries are written without brackets: [√2∠π/4 1].
-      return [{ t: "matrix", cells: a.rows.map((row) => row.map((x) => (x.k === "bin" && x.op === "∠" ? angleRow(x) : r(x)))) }];
+      return [{ t: "matrix", cells: a.rows.map((row) => row.map((x) => (x.k === "bin" && x.op === "∠" && !x.boxed ? angleRow(x) : r(x)))) }];
     case "neg":
       // −(a·b) and −a/b need no brackets; −(a+b) does.
       return [...chars("-"), ...wrapped(a.a, precOf(a.a) < 8 || a.a.k === "neg")];
     case "not":
       return [...chars("not "), ...wrapped(a.a, precOf(a.a) < 5)];
     case "post":
-      return [...wrapped(a.a, precOf(a.a) < postPrec(a.op)), ...chars(a.op)];
+      return [...wrapped(a.a, postBracketed(a.op, a.a)), ...chars(a.op)];
     case "define":
       return [...chars("Define "), ...r(a.lhs), ...chars("="), ...r(a.rhs)];
     case "call":
@@ -81,20 +81,22 @@ export function astToRow(a: Ast): Row {
       if (a.op === "∠") return [group("(", [...r(a.a), ...chars("∠"), ...r(a.b)])];
       if (a.op === "^") {
         if (a.a.k === "sym" && a.a.name === "ℯ") return [{ t: "exp", exp: r(a.b) }];
-        // A root as a base is bracketed too, as the handheld shows (√2)².
+        // A root as a base is bracketed too, as the handheld shows (√2)², and so is a decimal, (2.5)ˣ.
         const baseNeedsGroup =
-          precOf(a.a) <= 10 || a.a.k === "bin" || (a.a.k === "call" && (a.a.f === "√" || a.a.f === "root"));
+          (a.a.k === "num" && a.a.v.includes(".")) || precOf(a.a) <= 10 || a.a.k === "bin" || (a.a.k === "call" && (a.a.f === "√" || a.a.f === "root"));
         return [...wrapped(a.a, baseNeedsGroup), { t: "sup", exp: r(a.b) }];
       }
+      if (a.op.length === 2 && a.op[0] === ".") return [...wrapped(a.a, precOf(a.a) < 11), ...chars(dotted(a.op, a.a)), ...wrapped(a.b, precOf(a.b) < 11)];
       if (a.op === "&") return [...wrapped(a.a, ampOperandBracketed(a.a)), ...chars("&"), ...wrapped(a.b, ampOperandBracketed(a.b))];
       const prec = precOf(a);
       const rightTight = a.op === "-" || prec === 6;
       // In 2D a fraction groups itself, so a·(b/c) needs no brackets.
       const lp = a.a.k === "bin" && a.a.op === "/" ? 12 : precOf(a.a);
       const rp = a.b.k === "bin" && a.b.op === "/" ? 12 : precOf(a.b);
-      const left = wrapped(a.a, lp < prec);
+      const left = wrapped(a.a, lp < prec || (lp === 6 && (a.op === "=" || a.op === "≠")));
       const right = wrapped(a.b, rp < prec || (rightTight && rp === prec));
-      const op = a.op === "and" || a.op === "or" || a.op === "xor" ? ` ${a.op} ` : a.op;
+      if (a.op === "+" && a.b.k === "call" && a.b.f === "±") return [...left, ...right];
+      const op = SPACED.has(a.op) ? ` ${a.op} ` : a.op;
       return [...left, ...chars(op), ...right];
     }
   }
@@ -109,6 +111,7 @@ function callToRow(f: string, args: Ast[]): Row {
     args.forEach((x, i) => out.push(...(i ? chars(",") : []), ...r(x)));
     return out;
   }
+  if (f === "±" && a0) return [...chars("±"), ...(precOf(a0) < 8 || a0.k === "neg" ? [group("(", r(a0))] : r(a0))];
   if (f === "√" && a0) return [{ t: "sqrt", arg: r(a0) }];
   if (f === "root" && a0 && a1) return [{ t: "root", idx: r(a1), arg: r(a0) }];
   if (f === "abs" && args.length === 1 && a0) return [group("|", r(a0))];

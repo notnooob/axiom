@@ -13,7 +13,7 @@
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from "fflate";
 import { fromBase64Url, toBase64Url } from "../../files/share";
-import { read, splitValues } from "../kit/check";
+import { read, splitValues, type AngleUnit } from "../kit/check";
 
 export type Kind = "choice" | "bool" | "answer" | "work";
 export type Item = {
@@ -28,6 +28,8 @@ export type Item = {
   correct?: number;
   /** An answer question that must come with working. */
   working?: boolean;
+  /** What an answer question's angles are in, where the teacher has said (angleOf). */
+  unit?: AngleUnit;
 };
 export type Quiz = {
   title: string;
@@ -48,6 +50,8 @@ export const LINK = "#Q=";
 export const CODE = "A1.";
 
 const KINDS: Kind[] = ["choice", "bool", "answer", "work"];
+/** As a link counts them: a question with no unit ends before it, as every one did before there were units. */
+const UNITS: AngleUnit[] = ["rad", "deg"];
 const MAX_ITEMS = 100;
 const MAX_TEXT = 4000;
 const MAX_OPTIONS = 26;
@@ -64,13 +68,13 @@ const DICT = strToU8(
 
 /** A quiz's identity: its title and questions, not its settings, so a time limit can change after sending. */
 export function fingerprint(q: Quiz): string {
-  const s = JSON.stringify([q.title, q.items.map((i) => [i.id, i.kind, i.q, i.options ?? [], i.a ?? "", i.correct ?? -1, i.working ? 1 : 0])]);
+  const s = JSON.stringify([q.title, q.items.map((i) => [i.id, i.kind, i.q, i.options ?? [], i.a ?? "", i.correct ?? -1, i.working ? 1 : 0, ...(i.unit ? [i.unit] : [])])]);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
   return (h >>> 0).toString(36);
 }
 
-const packQuiz = (q: Quiz) => [1, q.title, q.limit ?? 0, q.lock ? 1 : 0, q.items.map((i) => [i.id, KINDS.indexOf(i.kind), i.q, i.options ?? 0, i.a ?? "", i.correct ?? -1, i.working ? 1 : 0])];
+const packQuiz = (q: Quiz) => [1, q.title, q.limit ?? 0, q.lock ? 1 : 0, q.items.map((i) => [i.id, KINDS.indexOf(i.kind), i.q, i.options ?? 0, i.a ?? "", i.correct ?? -1, i.working ? 1 : 0, ...(i.unit ? [UNITS.indexOf(i.unit)] : [])])];
 
 /** The fragment for a quiz: #Q=<packed JSON deflated, base64url>. */
 export function quizLink(q: Quiz): string {
@@ -94,8 +98,8 @@ export function readQuizLink(hash: string): Quiz | null {
     const lock = rawLock === 1;
     const items: Item[] = [];
     for (const raw of rawItems as unknown[]) {
-      if (!Array.isArray(raw) || (raw.length !== 6 && raw.length !== 7)) return null;
-      const [id, kind, q, options, a, correct, working] = raw;
+      if (!Array.isArray(raw) || raw.length < 6 || raw.length > 8) return null;
+      const [id, kind, q, options, a, correct, working, unit] = raw;
       if (!int(id, 0, 1e9) || !int(kind, 0, KINDS.length - 1) || !str(q, MAX_TEXT) || !str(a, 2000) || !int(correct, -1, MAX_OPTIONS - 1)) return null;
       if (options !== 0 && (!Array.isArray(options) || options.length > MAX_OPTIONS || !options.every((o) => str(o, 200)))) return null;
       const k = KINDS[kind]!;
@@ -107,6 +111,7 @@ export function readQuizLink(hash: string): Quiz | null {
         ...(k === "answer" ? { a } : {}),
         ...(k === "choice" || k === "bool" ? { correct: Math.max(0, correct) } : {}),
         ...(k === "answer" && working === 1 ? { working: true } : {}),
+        ...(k === "answer" && int(unit, 0, 1) ? { unit: UNITS[unit]! } : {}),
       });
     }
     return { title, items, ...(limit ? { limit } : {}), ...(lock ? { lock } : {}) };
@@ -134,6 +139,7 @@ export function migrateQuiz(raw: unknown): Quiz {
         ...(Array.isArray(i.options) ? { options: i.options.map(String) } : {}),
         ...(typeof i.correct === "number" ? { correct: i.correct } : {}),
         ...(i.working ? { working: true } : {}),
+        ...(i.unit && UNITS.includes(i.unit) ? { unit: i.unit } : {}),
       };
     }),
   };
@@ -194,4 +200,24 @@ export function isMathsAnswer(text: string): boolean {
   const words = parts.flatMap((p) => p.match(/[a-zA-Z]+/g) ?? []);
   if (words.some((w) => w.length > 1 && !NAMES.test(w))) return false;
   return parts.every((p) => read(p) !== null && /[0-9=+\-*/^<>()[\],.]/.test(p));
+}
+
+/** How a question says it, printed and to the student. */
+export const ANGLES: Record<AngleUnit, string> = { rad: "angles in radians", deg: "angles in degrees" };
+
+const TRIG = /\b(?:arc|a)?(?:(?:sin|cos|tan)(?![a-z])|(?:sec|csc|cot)(?=\s*[(^⁻]))/i;
+/** Whether a question's angles are worth asking about: it says degrees or radians, or has a sine in it. */
+export const hasAngles = (i: Item) => i.kind === "answer" && (Boolean(i.unit) || TRIG.test(`${i.q} ${i.a ?? ""}`) || /°|ʳ|degree|radian|\bangle\b/i.test(`${i.q} ${i.a ?? ""}`));
+
+/**
+ * What a question's angles are in: what the teacher chose, or what it says
+ * itself (a ° or "radians", or π in a sine). Undefined when neither settles it:
+ * marking then leaves an answer it would change to the teacher.
+ */
+export function angleOf(i: Item): AngleUnit | undefined {
+  if (i.unit) return i.unit;
+  const text = `${i.q} ${i.a ?? ""}`;
+  const deg = /°|\bdegrees?\b/i.test(text);
+  const rad = /ʳ|\bradians?\b/i.test(text) || new RegExp(`${TRIG.source}(?:⁻¹)?\\s*\\(?[^()]*(?:π|\\bpi\\b|\\dpi\\b)`, "i").test(text);
+  return deg === rad ? undefined : deg ? "deg" : "rad";
 }

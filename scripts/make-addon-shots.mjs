@@ -361,8 +361,15 @@ SHOTS.ai = async () => {
 
 // ————— practice —————
 
+/** Three questions missed before, as Practice keeps them (practice/review.ts). */
+const REVIEW = [
+  { topic: "trig", check: "values", form: "exact", prompt: "Solve for x, where 0 ≤ x ≤ 2π. Give every solution in radians, separated by commas.", math: "2*sin(x)=√(3)", answer: "{π/3,2*π/3}", values: ["π/3", "2*π/3"], hint: "Get sin on its own and find the first angle, then use the quadrants for the other one." },
+  { topic: "log", check: "expr", form: "exact", prompt: "Evaluate.", math: "log(125,5)", answer: "3", hint: "Ask what power of 5 gives that number." },
+  { topic: "matrix", check: "expr", form: "number", prompt: "Find the determinant.", math: "[[2,9][1,8]]", answer: "7", hint: "For [a, b; c, d] it's ad − bc." },
+];
+
 SHOTS.practice = async () => {
-  const page = await open({ addons: ["practice"], prefs: { practice: { correct: 46, best: 11 } } });
+  const page = await open({ addons: ["practice"], prefs: { practice: { correct: 46, best: 11 }, practiceReview: REVIEW } });
   // Each question by its seed (questions.ts): Math.random is fixed just while it's chosen.
   const seed = async (s, act) => {
     await page.evaluate((v) => (window.__rand = v), s / 2 ** 31);
@@ -380,7 +387,12 @@ SHOTS.practice = async () => {
     if (said.startsWith("Correct") !== right) throw new Error(`Practice marked ${text}: ${said}`);
   };
   const nextQ = (s) => seed(s, () => panel.getByRole("button", { name: /Next question/ }).click());
+  // The question's card comes first, and the last of the three totals ends the panel.
   const card = (n) => panel.locator('[data-slot="card"]').nth(n);
+  const topic = async (s, name) => {
+    await panel.getByRole("button", { name: /^(Topic|Pick a topic)/ }).click();
+    await seed(s, () => panel.getByRole("option", { name, exact: true }).click());
+  };
   /** The panel from the top of one thing to the foot of another, with the panel's own margin round them. */
   const span = async (from, to, pad = 12) => {
     const p = await panel.boundingBox();
@@ -403,7 +415,7 @@ SHOTS.practice = async () => {
   await nextQ(21000063);
   await check("x^2*ℯ^(-2x)*(3-2x)");
   await still(page, 1400);
-  let g = await grab(page, "practice-1", await span(card(3), status, 10));
+  let g = await grab(page, "practice-1", await span(card(0), status, 10));
   await frame("practice", 1, {
     caption: "Any equivalent answer counts",
     sub: "Type it your way. The calculator's own engine does the marking.",
@@ -413,11 +425,11 @@ SHOTS.practice = async () => {
 
   // 2. The hint for an antiderivative, under the question.
   await widen(page, panel, 540);
-  await seed(13000039, () => panel.getByRole("tab", { name: "Antiderivatives" }).click());
+  await topic(13000039, "Antiderivatives");
   await panel.getByRole("button", { name: /Hint/ }).click();
   await still(page, 900);
   const hint = panel.locator('[data-slot="card"]').filter({ hasText: "Hint" }).last();
-  g = await grab(page, "practice-2", await span(card(3), hint, 10));
+  g = await grab(page, "practice-2", await span(card(0), hint, 10));
   await frame("practice", 2, {
     caption: "A nudge when you're stuck",
     sub: "A hint for every question, and the answer if you really need it.",
@@ -425,21 +437,30 @@ SHOTS.practice = async () => {
     body: win(g, { fit: [340, 34, 424, 432] }),
   });
 
-  // 3. Equations: a streak of them, the last with both roots in any order.
-  await seed(10000030, () => panel.getByRole("tab", { name: "Equations" }).click());
-  await check("-5");
-  await nextQ(1000003);
-  await check("4");
-  await nextQ(14000042);
-  await check("3, -6");
-  await nextQ(17000051);
-  await check("-6, 7");
-  await still(page, 1400);
-  g = await grab(page, "practice-3", await span(panel.getByRole("tablist"), answer));
+  // 3. The topics, over an inverse to find.
+  await widen(page, panel, 420);
+  await topic(126704, "Matrices");
+  await panel.getByRole("button", { name: /^Topic/ }).click();
+  await still(page, 900);
+  g = await grab(page, "practice-3", panel);
   await frame("practice", 3, {
-    caption: "Keep the streak going",
-    sub: "Five topics, and a new question every time.",
-    body: win(g, { left: 248, top: 128, scale: 0.95 }),
+    caption: "Ten topics, endless questions",
+    sub: "From derivatives to probability and matrices, new every time.",
+    capW: 270,
+    body: win(g, { fit: [380, 30, 384, 440] }),
+  });
+  await page.keyboard.press("Escape");
+
+  // 4. Review: a trig question missed before, answered right this time.
+  await panel.getByRole("button", { name: /^Review/ }).click();
+  await check("pi/3, 2pi/3");
+  await still(page, 1400);
+  g = await grab(page, "practice-4", await span(panel.getByRole("button", { name: /^Pick a topic/ }), status, 10));
+  await frame("practice", 4, {
+    caption: "Your mistakes come back",
+    sub: "What you miss waits in Review until you get it right.",
+    capW: 270,
+    body: win(g, { fit: [370, 34, 394, 432] }),
   });
   await page.context().close();
 };
@@ -1332,7 +1353,7 @@ async function hxDress(page) {
   );
 
   // My Documents' copies of three of them, as opening them from the handheld leaves them: one the same
-  // (same size, the handheld's date), one changed here since (newer, its own bytes), the rest only on the handheld.
+  // (same size, the handheld's date), one changed here since (newer, marked edited), the rest only on the handheld.
   await page.evaluate(async () => {
     const files = await import("/features/cas/files/store.ts");
     const calc = window.__fakeCalc;
@@ -1343,8 +1364,7 @@ async function hxDress(page) {
     }
     const mine = "/Maths Methods/Calculus revision.tns";
     const m = calc.files.get(mine);
-    const edited = Uint8Array.from([...m, ...m.subarray(0, 211)]);
-    await files.put({ path: at(mine), type: "file", bytes: edited, size: edited.length, modified: Date.now() - 3_600_000, calc: mine });
+    await files.put({ path: at(mine), type: "file", bytes: m, edited: true, size: m.length, modified: Date.now() - 3_600_000, calc: mine });
   });
 }
 
@@ -1387,12 +1407,13 @@ SHOTS["handheld-extended"] = async () => {
   const look = page.getByRole("dialog", { name: "Look inside" });
   await look.getByText(/entries/).waitFor({ timeout: 20_000 });
   await still(page, 1000);
-  const g2 = await grab(page, "handheld-extended-2b", look);
+  // Its middle can fall between two pixels: a pixel in from its top and foot, no page shows at its edge.
+  const g2 = await grab(page, "handheld-extended-2b", await part(page, look, { y0: 1, y1: -1 }));
   void list;
   await frame("handheld-extended", 2, {
     caption: "See inside a document before you open it",
     sub: "Its pages and first entries, read straight off the cable.",
-    body: win(g, { left: 40, top: 142, scale: 0.86 }) + win(g2, { right: 40, top: 172, scale: 1, z: 2, radius: 24 }),
+    body: win(g, { left: 40, top: 142, scale: 0.86 }) + win(g2, { right: 40, bottom: 20, scale: 0.94, z: 2, radius: 24 }),
   });
   await look.getByRole("button", { name: "Close", exact: true }).click();
   await page.waitForTimeout(500);

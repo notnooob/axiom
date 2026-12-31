@@ -424,7 +424,7 @@ function TooltipRoot({
   // label covers nothing interactive, so that tap passes through to what it hit.
   // Escape is a key press, so the label goes at once.
   const dismiss = useCallback((reason: DismissReason) => finish(reason === "escape"), [finish]);
-  useDismiss(open, dismiss, anchorObject, { ignore: insideTooltip });
+  useDismiss(open, dismiss, anchorObject, { ignore: insideTooltip, focus: false });
 
   const onContentEnter = useCallback(() => {
     stopGrace();

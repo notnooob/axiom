@@ -23,15 +23,18 @@ const subOf = (m: Menu, label: string) => m.find((it) => it.label === label)?.it
 describe("Graphs ctrl menu by what the pointer is over", () => {
   it("over the axes", () => {
     const m = menu({ kind: "axes" });
-    expect(read(m)).toEqual(["Recent ▸", "~Attributes", "Hide/Show ▸", "Window / Zoom ▸", "Pin", "Color ▸", "~Conditions..."]);
+    expect(read(m)).toEqual(["Recent ▸", "~Attributes", "Hide/Show ▸", "Window / Zoom ▸", "Pin", "Color ▸", "Conditions..."]);
     expect(read(subOf(m, "Hide/Show"))).toEqual(["Hide Axes", "~Hide Grid", "Show Dot Grid", "Show Lined Grid"]);
     expect(read(subOf(m, "Color"))).toEqual(["Line Color ▸", "~Fill Color", "~Text Color"]);
     expect(read(menu({ kind: "axes" }, { ...page(), pinAxes: true }))[4]).toBe("Unpin");
   });
   it("over an axis' end value or tick number", () => {
-    const m = menu({ kind: "value", end: true });
-    expect(read(m)).toEqual(["Recent ▸", "~Attributes", "Hide", "~Delete", "~Store", "Variables ▸", "~Pin", "~Attach", "~Detach", "~Conditions..."]);
+    const m = menu({ kind: "value", end: true, part: "axis:xmax" });
+    expect(read(m)).toEqual(["Recent ▸", "~Attributes", "Hide", "~Delete", "~Store", "Variables ▸", "~Pin", "~Attach", "~Detach", "Conditions..."]);
     expect(read(subOf(m, "Variables"))).toEqual(["~Unlink", "~Link To:"]);
+  });
+  it("over an axis' name", () => {
+    expect(read(menu({ kind: "axisName", part: "axis:y" }))).toEqual(["Recent ▸", "~Hide", "~Delete", "~Calculate", "~Convert to geometric", "~Pin", "~Attach", "~Detach", "Color ▸", "Conditions..."]);
   });
   it("over a function's graph, with Pin live, reading Unpin once it's pinned", () => {
     const m = menu({ kind: "fn", n: 1 });
@@ -40,7 +43,7 @@ describe("Graphs ctrl menu by what the pointer is over", () => {
   });
   it("over a parametric curve: no Analyze Graph, Trace All or Pin", () => {
     const m = menu({ kind: "par", n: 1 });
-    expect(read(m)).toEqual(["Recent ▸", "~Label", "~Attributes", "Hide", "Delete", "Edit Relation", "Trace ▸", "~Analyze Graph", "Table ▸", "~Pin", "Color ▸", "~Conditions..."]);
+    expect(read(m)).toEqual(["Recent ▸", "~Label", "~Attributes", "Hide", "Delete", "Edit Relation", "Trace ▸", "~Analyze Graph", "Table ▸", "~Pin", "Color ▸", "Conditions..."]);
     expect(read(subOf(m, "Trace"))).toEqual(["Graph Trace", "~Trace All", "Trace Step...", "Path Plot", "Path Setup..."]);
     expect(read(subOf(m, "Table"))).toEqual(["Split-screen Table", "~Remove Table"]);
   });
@@ -50,16 +53,16 @@ describe("Graphs ctrl menu by what the pointer is over", () => {
   });
   it("over a graph's label", () => {
     const m = menu({ kind: "label", of: { kind: "fn", n: 1 } });
-    expect(read(m)).toEqual(["Recent ▸", "Hide", "Delete", "~Calculate", "~Convert to geometric", "Pin", "~Attach", "~Detach", "Color ▸", "~Conditions..."]);
+    expect(read(m)).toEqual(["Recent ▸", "Hide", "Delete", "~Calculate", "~Convert to geometric", "Pin", "~Attach", "~Detach", "Color ▸", "Conditions..."]);
   });
   it("over a text: no Color", () => {
     const m = menu({ kind: "text", i: 0 });
-    expect(read(m)).toEqual(["Recent ▸", "~Hide", "Delete", "Calculate", "~Convert to geometric", "Pin", "~Attach", "~Detach", "~Conditions..."]);
+    expect(read(m)).toEqual(["Recent ▸", "~Hide", "Delete", "Calculate", "~Convert to geometric", "Pin", "~Attach", "~Detach", "Conditions..."]);
   });
   it("over one of several selected objects", () => {
     const p = clickObj(clickObj(page(), { kind: "text", i: 0 }), { kind: "label", of: { kind: "fn", n: 1 } });
     const m = menu(menuFor(p, { kind: "text", i: 0 }), p);
-    expect(read(m)).toEqual(["~Group", "Delete", "Pin", "Color ▸", "~Conditions..."]);
+    expect(read(m)).toEqual(["~Group", "Delete", "Pin", "Color ▸", "Conditions..."]);
     expect(read(subOf(m, "Color"))).toEqual(["Line Color ▸", "~Fill Color", "~Text Color"]);
   });
   it("over empty graph paper, Hide Selection once something is selected", () => {

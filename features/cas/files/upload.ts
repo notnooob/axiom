@@ -16,23 +16,40 @@ export function zipPaths(names: string[]): Map<string, string> {
   return new Map(keep.map((n) => [n, n.slice(strip)]));
 }
 
-/** Add uploaded files to a folder; a .zip is unpacked. Returns how many files were added. */
-export async function addFiles(folder: string, files: File[]): Promise<number> {
+/**
+ * Add uploaded files to a folder; a .zip is unpacked. Returns how many files were
+ * added, and the names of those that couldn't be read: one of them, in a backup
+ * folder say, doesn't keep the rest out. One that takes the place of a document here is a new document (`made`), so a
+ * folder backup keeps the old one's copy.
+ */
+export async function addFiles(folder: string, files: File[]): Promise<{ added: number; refused: string[] }> {
   let added = 0;
+  const refused: string[] = [];
+  const add = async (path: string, bytes: Uint8Array) => {
+    let r: FileRecord;
+    try {
+      r = record(path, bytes);
+    } catch {
+      refused.push(nameOf(path));
+      return;
+    }
+    await put({ ...r, made: Date.now() });
+    added++;
+  };
   for (const f of files) {
     const bytes = new Uint8Array(await f.arrayBuffer());
     if (f.name.toLowerCase().endsWith(".zip")) {
-      const zip = unzipSync(bytes);
-      for (const [member, rel] of zipPaths(Object.keys(zip))) {
-        await put(record(join(folder, rel), zip[member]!));
-        added++;
+      let zip: Record<string, Uint8Array>;
+      try {
+        zip = unzipSync(bytes);
+      } catch {
+        refused.push(f.name);
+        continue;
       }
-    } else {
-      await put(record(join(folder, f.name), bytes));
-      added++;
-    }
+      for (const [member, rel] of zipPaths(Object.keys(zip))) await add(join(folder, rel), zip[member]!);
+    } else await add(join(folder, f.name), bytes);
   }
-  return added;
+  return { added, refused };
 }
 
 /**

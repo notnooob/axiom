@@ -539,6 +539,7 @@ export function PopoverTrigger({ children }: PopoverTriggerProps) {
     }),
     // Above the goo layer (z-[-1]) so the neck reads behind it.
     className: cn("relative z-0", childProps.className as string | undefined),
+    id: childProps.id ?? `${ctx.contentId}-trigger`,
     "aria-haspopup": "dialog",
     "aria-expanded": ctx.open,
     "aria-controls": ctx.open ? ctx.contentId : undefined,
@@ -658,6 +659,19 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
       ? makeHoverHandlers(panelHover, openHoverSoon, scheduleClose)
       : {};
 
+  // Axiom: a clicked popover takes the focus, once it's placed and shown, since its panel is at the end of the
+  // page, where Tab from the button never led. Closed by something in it (a choice, Save), it hands the focus back.
+  const takesFocus = open && layout !== null && triggerMode === "click";
+  useEffect(() => {
+    if (!takesFocus) return;
+    const panel = contentRef.current;
+    panel?.focus({ preventScroll: true });
+    return () => {
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || panel?.contains(focused)) triggerRef.current?.focus({ preventScroll: true });
+    };
+  }, [takesFocus, contentRef, triggerRef]);
+
   // Match the server and first client render, then attach the portal after
   // hydration. This preserves SSR without regenerating the page on the client.
   if (!portalReady) return null;
@@ -751,6 +765,8 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
             ref={measureRef}
             id={contentId}
             role="dialog"
+            aria-labelledby={triggerRef.current?.id}
+            tabIndex={-1}
             {...hoverHandlers}
             style={{
               position: "absolute",

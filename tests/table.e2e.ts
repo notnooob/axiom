@@ -63,6 +63,20 @@ describe("function table", () => {
     await expect(table(screen).getByRole("gridcell", "9.")).toBeVisible();
   });
 
+  test("Edit Expression in the split-screen table changes the graph's label too", async ({ app, screen, browser }) => {
+    await openGraphs(app, screen);
+    await graphSquare(screen);
+    await keys(screen, "Control+t");
+    await screen.getByRole("group", "Keypad").getByRole("button", "menu").tap();
+    await screen.getByRole("menuitem", /^2 Table/).tap();
+    await screen.getByRole("menuitem", /^4 Edit Expression/).tap();
+
+    await keys(screen, "x", "+", "7", "Enter");
+
+    await expect(table(screen).getByRole("gridcell", "11.")).toBeVisible();
+    await expect.poll(() => browser.evaluate(() => document.querySelector('[data-gobj="label:f1"]')?.textContent ?? "")).toMatch(/^f1\(x\)=x\+7/);
+  });
+
   test("Delete Column on the x column is refused, and on a function's column takes it away", async ({ app, screen }) => {
     await openGraphs(app, screen);
     await graphSquare(screen);

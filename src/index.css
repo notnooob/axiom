@@ -11,6 +11,8 @@
 @custom-variant sideways (@media (orientation: landscape) and (max-height: 499.98px) and (max-width: 1023.98px));
 
 @theme {
+  /* The page's quiet text, lighter than Tailwind's own so it's 4.5:1 on every dark surface it sits on. */
+  --color-neutral-500: #929292;
   --color-bg: #121212;
   --color-surface: #1c1c1c;
   --color-surfaceDeep: #e9e0cb;
@@ -65,6 +67,7 @@
   --color-casF4: #c96a00;
   --color-casF5: #7b2fbf;
   --color-casF6: #00838f;
+  --color-casF7: #993300;
   --color-fg: #261f18;
   --color-hoverFill: #ece5d4;
   --color-subtleBorder: #e3dac7;
@@ -192,13 +195,15 @@ body {
 /*
   Reduced motion: the computer's setting, unless Handheld Setup's Animations
   says otherwise (data-motion on <html>: "on" ignores the setting, "off"
-  reduces motion whatever it says).
+  reduces motion whatever it says). A transition is none at all, not a very
+  short one: that ran on everything, visibility too, and a menu still hidden
+  for a frame as it opened couldn't take the focus.
 */
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="on"]) *,
   :root:not([data-motion="on"]) *::before,
   :root:not([data-motion="on"]) *::after {
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
     animation-duration: 0.01ms !important;
   }
   /* Reduced, not none: the chrome's surfaces still fade, without moving. */
@@ -210,7 +215,7 @@ body {
 :root[data-motion="off"] *,
 :root[data-motion="off"] *::before,
 :root[data-motion="off"] *::after {
-  transition-duration: 0.01ms !important;
+  transition-duration: 0s !important;
   animation-duration: 0.01ms !important;
 }
 :root[data-motion="off"] :is(.ui-pop, .ui-modal, .ui-backdrop, .ui-sheet, .ui-rise, .ui-fade, .ui-swap) {
@@ -455,6 +460,57 @@ body {
   --glass-border: rgb(255 255 255 / 0.08);
   --glass-strong-bg: rgb(28 28 28 / 0.6);
   --glass-thin-bg: rgb(21 21 21 / 0.45);
+}
+/*
+  Secondary text is as faint as text here gets: faded further (beUI's text-muted-foreground/60) it falls under
+  4.5:1 on the dark panels and the cream alike, so it's drawn at its full colour. In the utilities' own layer, so
+  a hover's colour still wins.
+*/
+@layer utilities {
+  :is([class^="text-muted-foreground/"], [class*=" text-muted-foreground/"]),
+  [class*="placeholder:text-muted-foreground/"]::placeholder {
+    color: var(--muted-foreground);
+  }
+}
+/*
+  A panel in a light theme (addons/kit/panel.tsx, tone "light"; Paper's cream). The tints that say right,
+  wrong, a hint or a link are picked to glow on the dark panels, so here each becomes its own deep shade: all of
+  it at least 4.5:1 on the cream.
+*/
+[data-tone="light"] {
+  --color-amber-100: var(--color-amber-800); --color-amber-200: var(--color-amber-800); --color-amber-300: var(--color-amber-800); --color-amber-400: var(--color-amber-800); --color-amber-500: var(--color-amber-800); --color-amber-600: var(--color-amber-800);
+  --color-blue-100: var(--color-blue-800); --color-blue-200: var(--color-blue-800); --color-blue-300: var(--color-blue-800); --color-blue-400: var(--color-blue-800); --color-blue-500: var(--color-blue-800); --color-blue-600: var(--color-blue-800);
+  --color-cyan-100: var(--color-cyan-800); --color-cyan-200: var(--color-cyan-800); --color-cyan-300: var(--color-cyan-800); --color-cyan-400: var(--color-cyan-800); --color-cyan-500: var(--color-cyan-800); --color-cyan-600: var(--color-cyan-800);
+  --color-emerald-100: var(--color-emerald-800); --color-emerald-200: var(--color-emerald-800); --color-emerald-300: var(--color-emerald-800); --color-emerald-400: var(--color-emerald-800); --color-emerald-500: var(--color-emerald-800); --color-emerald-600: var(--color-emerald-800);
+  --color-red-100: var(--color-red-800); --color-red-200: var(--color-red-800); --color-red-300: var(--color-red-800); --color-red-400: var(--color-red-800); --color-red-500: var(--color-red-800); --color-red-600: var(--color-red-800);
+  --color-rose-100: var(--color-rose-800); --color-rose-200: var(--color-rose-800); --color-rose-300: var(--color-rose-800); --color-rose-400: var(--color-rose-800); --color-rose-500: var(--color-rose-800); --color-rose-600: var(--color-rose-800);
+  --color-sky-100: var(--color-sky-800); --color-sky-200: var(--color-sky-800); --color-sky-300: var(--color-sky-800); --color-sky-400: var(--color-sky-800); --color-sky-500: var(--color-sky-800); --color-sky-600: var(--color-sky-800);
+  --color-teal-100: var(--color-teal-800); --color-teal-200: var(--color-teal-800); --color-teal-300: var(--color-teal-800); --color-teal-400: var(--color-teal-800); --color-teal-500: var(--color-teal-800); --color-teal-600: var(--color-teal-800);
+}
+[data-tone="light"] ::placeholder {
+  color: var(--muted-foreground);
+}
+/*
+  The hairlines and washes the panels draw in faint white (border-white/8, hover:bg-white/4) and their wells in
+  faint black, which on cream would be nothing and mud: white becomes a near-black brown, and black a tan. A hairline
+  is the cream's own, one that answers the pointer its stronger one. What's painted on a picture or a solid colour
+  (white text, a black screen) keeps both as they are.
+*/
+[data-tone="light"] {
+  --color-white: #140a00;
+  --color-black: #bfa477;
+  /* The browser's own parts too: a search box's ✕, scroll bars. */
+  color-scheme: light;
+}
+[data-tone="light"] :is([class^="border-white/"], [class*=" border-white/"]) {
+  border-color: var(--border);
+}
+[data-tone="light"] [class*="hover:border-white/"]:hover {
+  border-color: var(--border-strong);
+}
+[data-tone="light"] :is([class*="text-white"], [class~="bg-black"]) {
+  --color-white: #fff;
+  --color-black: #000;
 }
 /*
   AI mode's live view: a turning light round the screen the agent is working

@@ -8,11 +8,13 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS } from "../engine/evaluate";
 import { encodeSource } from "../engine/program";
+import { packStats } from "../engine/stat-members";
+import { giacName } from "../engine/translate";
 import { newPage, type CasDocument } from "../state/document";
 import { decodeTns } from "./decode";
 import { exportTns, pendingVar } from "./export";
 import { statements, type SymEntry } from "./import";
-import { definedVars, fromSymChars, storedValueKey, storesToValue, symType, tiValue, toSymChars, typedLines, withStoredValues } from "./sym";
+import { definedVars, fromSymChars, listDigits, listVars, sameValue, storedValueKey, storesToValue, symName, symType, tiName, tiValue, toSymChars, typedLines, withStoredValues } from "./sym";
 
 const src = (text: string) => `src_${/Define\s+(?:Lib\w+\s+)?(\w+)/.exec(text)![1]}_:="${encodeSource(text)}"`;
 
@@ -44,6 +46,16 @@ describe("TI's variables to statements", () => {
     });
   });
 
+  it("puts a value that names another variable first, so it stays as the file has it", () => {
+    const sym = new Map<string, SymEntry>([
+      ["a", { t: "3", v: "5" }],
+      ["b", { t: "4", v: "a^2" }],
+      ["f", { t: "6", p: "x", v: "a*x" }],
+      ["w", { t: "4", v: "a=1 and b=2" }],
+    ]);
+    expect(statements(sym).run).toEqual(["w:=a=1 and b=2", "b:=a^2", "a:=5", "Define f(x)=a*x"]);
+  });
+
   it("keeps a library function's or program's access from its flags", () => {
     const sym = new Map<string, SymEntry>([
       ["pub", { t: "6", f: "65536", p: "x", v: "Func\n:Return x+1\n:EndFunc" }],
@@ -65,11 +77,16 @@ describe("TI's variables to statements", () => {
     expect(statements(sym).run).toEqual(["Define LibPub area(r)=π*r^2", "Define LibPriv half(x)=x/2"]);
     // Opened here, the engine keeps the one line as typed in the function's source.
     const vars = definedVars(["area(r):={return(pi*r^2);}", src("Define LibPub area(r)=π*r^2"), "half(x):={return(x/2);}", src("Define LibPriv half(x)=x/2")]);
-    expect(vars.get("area")).toMatchObject({ t: 6, f: 65536, params: "r" });
-    expect(vars.get("half")).toMatchObject({ t: 6, f: 196608, params: "x" });
-    expect(vars.get("area")!.value).toContain("Return π*r^2");
+    expect(vars.get("area")).toEqual({ t: 6, f: 65536, params: "r", value: "π*r^2" });
+    expect(vars.get("half")).toEqual({ t: 6, f: 196608, params: "x", value: "x/2" });
     // Never opened, it goes back on one line with its flag.
     expect(pendingVar("Define LibPub area(r)=π*r^2")).toEqual(["area", { t: 6, f: 65536, params: "r", value: "π*r^2" }]);
+  });
+
+  it("writes approx in a function as approx, from what was typed or from the engine's own", () => {
+    const vars = definedVars([src("Define h(x)=approx(x/3)"), "h(x_p_):=x_p_*0.333333333333", "old(x):=max(evalf(x),2)"]);
+    expect(vars.get("h")).toEqual({ t: 6, params: "x", value: "approx(x/3)" });
+    expect(vars.get("old")).toEqual({ t: 6, params: "x", value: "max(2,approx(x))" });
   });
 
   it("reads TI's own characters for 𝑖, ℯ, ᵀ, ᴇ and the derivative", () => {
@@ -130,7 +147,7 @@ describe("the engine's definitions to TI's variables", () => {
 
   it("types a value as TI does", () => {
     expect([symType("{1}"), symType("[[1]]"), symType("−2.5"), symType("2/3"), symType("x+1"), symType('"s"')]).toEqual([1, 2, 3, 3, 4, 5]);
-    expect(tiValue("[[1,2,3]]")).toBe("[1,2,3]");
+    expect(tiValue("[[1,2,3]]")).toBe("[[1,2,3]]");
   });
 
   it("keeps a typed block's comments and indents", () => {
@@ -181,6 +198,23 @@ describe("the engine's definitions to TI's variables", () => {
   });
 });
 
+describe("a condition kept in a variable", () => {
+  const defs = ["w:='(x=1) and (y=2)'", "l:='[x=1,2]'", "x:=5"];
+  it("is written as the handheld keeps it", () => {
+    const vars = definedVars(defs);
+    expect(vars.get("w")).toEqual({ t: 4, value: "x=1 and y=2" });
+    expect(vars.get("l")).toEqual({ t: 1, value: "{x=1,2}" });
+  });
+  it("is its own value, never read back from the engine", () => expect([...storesToValue(defs)]).toEqual([]));
+});
+
+describe("a matrix of one row", () => {
+  it("goes over as the matrix it is, and a list stored over it as a list", () => {
+    const defs = ["cas_row_m_:=1", "m:=[1,2]", "cas_row_c_:=1", "c:='[x=1,2]'", "l:=[1,2]", "cas_row_n_:=1", "n:=[1,2]", "cas_row_n_:=0", "n:=[3,4]"];
+    expect([...definedVars(defs)].map(([n, v]) => [n, v.t, v.value])).toEqual([["m", 2, "[[1,2]]"], ["c", 2, "[[x=1,2]]"], ["l", 1, "{1,2}"], ["n", 1, "{3,4}"]]);
+  });
+});
+
 describe("a variable worked out from others", () => {
   const defs = ["a:=5", "b:=a^2", "c:=(x^2)+q", "f(x_p_):=a*x_p_", "s:=\"a b\"", "d:=2.5e-3", "e_:=a+1"];
 
@@ -198,6 +232,25 @@ describe("a variable worked out from others", () => {
     expect(definedVars(out).get("f")).toMatchObject({ t: 6, value: "a*x" });
     // A value read for other definitions (another problem's a) isn't used.
     expect(withStoredValues(["a:=7", "b:=a^2"], values)).toEqual(["a:=7", "b:=a^2"]);
+  });
+});
+
+describe("a problem's lists", () => {
+  it("are the variables left holding one, not a matrix, a function or one purged or replaced", () => {
+    const defs = ["la:=[1,2]", 'cs:=["a","b"]', "m:=[[1,2],[3,4]]", "cas_row_r_:=1", "r:=[1,2]", "f(x_p_):=[x_p_,1]", "lb:=[3]", "purge(lb)", "lc:=[4]", "lc:=5", "ld:=1", "ld:=[6]"];
+    expect([...listVars(defs)]).toEqual([["la", "[1,2]"], ["cs", '["a","b"]'], ["ld", "[6]"]]);
+  });
+
+  it("are read back once worked out, {1,2.5}*1.5 as much as la*2, and not as typed", () => {
+    expect([...storesToValue(["la:=[1,2.5]", "lb:=[1,2.5] .* 1.5", "lc:=1.5*[1,2]", "ld:=[-1,2.5e-3,\"a-b\"]"]).keys()]).toEqual(["lb", "lc"]);
+  });
+
+  it("keep the handheld's 14 digits of a decimal, and an exact number as it is", () => {
+    expect(listDigits("[0.333333333333,2.0,1/3]", "[0.33333333333333331,2.0000000000000000,0.33333333333333331]")).toBe("[0.33333333333333,2.0,1/3]");
+    expect(listDigits("[1.5e-20,-0.25]", "[1.5000000000000000e-20,-0.25]")).toBe("[1.5e-20,-0.25]");
+    expect(listDigits('["a",1.5]', '["a",1.5]')).toBeNull();
+    expect(listDigits("[1.5*x,2]", "[1.5*x,2.0]")).toBeNull();
+    expect(listDigits("5.5", "5.5")).toBeNull();
   });
 });
 
@@ -247,5 +300,57 @@ describe("a variable's flags and colour from a .tns", () => {
     const xml = problem1(doc);
     expect(xml).toContain('<e t="6" f="0" c="255"><n>f1</n>');
     expect(xml).not.toContain("<n>f2</n>");
+  });
+});
+
+describe("a dotted group's variables (stat., tvm. and a data set's run1.)", () => {
+  // The types, names and values as a real CX II CAS saves them.
+  it("come across as statements and go back as the entries they were", () => {
+    const sym = new Map<string, SymEntry>([
+      ["stat.r²", { t: "3", v: "0.89661157648479" }],
+      ["stat.resid", { t: "1", v: "{0.5,−1.25}" }],
+      ["stat.regeqn", { t: "6", p: "x", v: "1.5*x+−0.25" }],
+      ["stat1.x̄", { t: "3", v: "4.5" }],
+      ["tvm.n", { t: "3", v: "10" }],
+      ["run1.time", { t: "1", f: "262144", v: "{0,1,2.5}" }],
+    ]);
+    const { run, skipped } = statements(sym);
+    expect([run, skipped]).toEqual([["stat.r²:=0.89661157648479", "stat.resid:={0.5,−1.25}", "Define stat.regeqn(x)=1.5*x+−0.25", "stat1.x̄:=4.5", "tvm.n:=10", "run1.time:={0,1,2.5}"], 0]);
+    expect(run.map((s) => pendingVar(s)!.slice(0, 1)[0])).toEqual([...sym.keys()]);
+  });
+
+  it("leave the handheld's own working out: stat.stat, a sequence's first terms, what a differential equation was drawn from", () => {
+    const sym = new Map<string, SymEntry>([["stat.stat", { t: "6", p: "x", v: "0" }], ["u1.initialterms", { t: "1", f: "256", v: "{1}" }], ["de1.y1_01", { t: "6", p: "x", v: "x" }], ["de1.x_01", { t: "1", f: "262400", v: "" }]]);
+    expect(statements(sym)).toEqual({ run: [], skipped: 0 });
+  });
+
+  it("are written from what the engine holds", () => {
+    expect([...definedVars([`${giacName("tvm.n")}:=10`, `${giacName("stat.x̄")}:=4.5`, `${giacName("stat.regeqn")}(x):=1.5*x-0.25`, `purge(${giacName("tvm.n")})`])]).toEqual([
+      ["stat.x̄", { t: 3, value: "4.5" }],
+      ["stat.regeqn", { t: 6, params: "x", value: "1.5*x-0.25" }],
+    ]);
+  });
+
+  it("reads TI's names, and knows two results are the same however their decimals are written", () => {
+    expect(["stat1.Σx²", "stat.\uF003", "stat.\uF004", "stat.\uF044diff", "stat.\uF021"].map(symName)).toEqual(["stat1.Σx²", "stat.x̄", "stat.ȳ", "stat.p̂diff", "stat.f"]);
+    expect(sameValue('[["n",8.]["b",−0.5]]', '[["n",8.0]["b",-0.5]]')).toBe(true);
+    expect(sameValue('[["n",8.]]', '[["n",9.]]')).toBe(false);
+  });
+
+  it("keeps the ² of stat.r² a letter of its name both ways", () => {
+    expect(tiName("stat.p̂")).toBe("stat.\uF044");
+    expect(definedVars([`t:="x̄"`]).get("t")).toEqual({ t: 5, value: '"\uF003"' });
+    expect([tiName("stat.r²"), symName(tiName("stat.Σx²"))]).toEqual(["stat.r²", "stat.Σx²"]);
+  });
+
+  it("writes a statistics command's results as the variables they are, and not one the command cleared", () => {
+    const line = packStats({ rows: [["Title", "Linear Regression (mx+b)"], ["RegEqn", "m*x+b"], ["m", 1.05], ["b", 2.7123456789012345], ["r²", 0.98], ["Resid", [0.5, -3]]], regEqn: "1.05*x+2.7123456789012345" });
+    const vars = definedVars([`${giacName("stat.n")}:=8.0`, line]);
+    expect(vars.get("stat.b")).toEqual({ t: 3, value: "2.7123456789012" });
+    expect(vars.get("stat.r²")?.value).toBe("0.98");
+    expect(vars.get("stat.resid")).toEqual({ t: 1, value: "{0.5,-3.}" });
+    expect(vars.get("stat.regeqn")).toEqual({ t: 6, params: "x", value: "1.05*x+2.7123456789012" });
+    expect(vars.get("stat.results")?.t).toBe(2);
+    expect([vars.has("stat.n"), vars.has("stat.stat"), vars.has("stat_results_")]).toEqual([false, false, false]);
   });
 });

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Key } from "../keys";
 import { newPage, type GraphsPage } from "../state/document";
 import { graphKey, startZoomAt, startZoomBox, zoomBoxAt } from "./graph-keys";
-import { boxWindow, pixelAt, pixelOf, STANDARD, windowNumber } from "./model";
+import { boxWindow, pixelAt, pixelOf, STANDARD, wheelZoom, windowNumber } from "./model";
 
 const graphed = (): GraphsPage => ({ ...(newPage("graphs") as GraphsPage), functions: [{ n: 1, text: "x^2" } as GraphsPage["functions"][number]], editing: null });
 const press = (p: GraphsPage, ...keys: Key["k"][]) => keys.reduce((q, k) => graphKey(q, { k } as Key).page, p);
@@ -67,5 +67,14 @@ describe("Zoom – In about the pointer", () => {
   it("starts at the middle, wherever the pointer was", () => {
     const s = startZoomAt({ ...graphed(), ptr: { x: 0.1, y: 0.9 } }, 1 / 2).zoomBox!;
     expect(pixelOf(STANDARD, s.x, s.y)).toEqual([159, 106]);
+  });
+});
+
+describe("the wheel over the graph", () => {
+  it("keeps what's under the pointer where it is, on each axis by its own width", () => {
+    const w = wheelZoom({ ...STANDARD, xmin: -10, xmax: 10, ymin: -2, ymax: 2 }, 5, 1, false);
+    expect((5 - w.xmin) / (w.xmax - w.xmin)).toBeCloseTo(0.75);
+    expect((1 - w.ymin) / (w.ymax - w.ymin)).toBeCloseTo(0.75);
+    expect([w.xmax - w.xmin, w.ymax - w.ymin]).toEqual([expect.closeTo(20 / 1.15), expect.closeTo(4 / 1.15)]);
   });
 });

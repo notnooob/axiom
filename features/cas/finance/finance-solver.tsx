@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { cn } from "@/shared/lib/utils";
 import { formatFloat } from "../engine/format";
+import { giacName } from "../engine/translate";
 import type { Key } from "../keys";
 import { DropArrow, DropdownList, listKeyPress, openList, type ListState } from "../menus/dropdown";
 import { ScrollBar } from "../menus/scroll";
@@ -11,7 +12,9 @@ import { solveTvm, type TvmField } from "./tvm";
 /**
  * Finance Solver: a full-screen form of N,
  * I(%), PV, Pmt, FV, PpY, CpY and PmtAt. Enter on any of the first five
- * works it out from the others. Values stay between openings, as on the
+ * works it out from the others and stores all eight in the problem's tvm.
+ * variables (tvm.n, tvm.i …), which the form is filled from the next time
+ * it's opened: values typed and not solved with are gone, as on the
  * handheld. Changing PpY sets CpY to match.
  */
 type Field = { key: TvmField | "ppy" | "cpy" | "at"; label: string; help: string };
@@ -28,11 +31,15 @@ const FIELDS: Field[] = [
 ];
 
 /**
- * `full` keeps a solved value at full precision behind its 12-digit display,
- * as the handheld does, so solving back for another field comes out exact.
- * Editing a field drops its full value.
+ * `full` keeps a solved value at full precision behind its 14-digit display,
+ * so solving back for another field comes out exact. Editing a field drops
+ * its full value. `solved` is the field last worked out, until one is edited:
+ * the tvm. variables hold what the form shows.
  */
-export type FinanceState = { values: string[]; full?: (number | undefined)[]; focus: number; fresh: boolean; list?: ListState | null };
+export type FinanceState = { values: string[]; full?: (number | undefined)[]; focus: number; fresh: boolean; list?: ListState | null; solved?: number };
+
+/** The variable each field is stored in, in the fields' order. */
+export const TVM_VARS = ["tvm.n", "tvm.i", "tvm.pv", "tvm.pmt", "tvm.fv", "tvm.ppy", "tvm.cpy", "tvm.pmtat"];
 
 /** PmtAt's dropdown. */
 const AT = 7;
@@ -42,7 +49,7 @@ export const PMT_AT = ["END", "BEGIN"];
 export function financePick(s: FinanceState, i: number): FinanceState {
   const v = PMT_AT[i];
   if (!s.list || v === undefined) return { ...s, list: null };
-  return { ...s, list: null, focus: AT, fresh: true, values: s.values.map((x, k) => (k === AT ? v : x)) };
+  return { ...s, list: null, focus: AT, fresh: true, solved: undefined, values: s.values.map((x, k) => (k === AT ? v : x)) };
 }
 
 export const newFinance = (): FinanceState => ({
@@ -51,10 +58,54 @@ export const newFinance = (): FinanceState => ({
   fresh: true,
 });
 
-/** Numbers as the handheld fills them in: up to 12 significant digits, with the decimal point. */
-const show = (v: number) => formatFloat(v, 12);
+/** Numbers as the handheld fills them in: up to 14 significant digits, with the decimal point. */
+const show = (v: number) => formatFloat(v, 14);
 
-export type FinanceResult = { state: FinanceState | null; error?: string };
+/** A field's text as a number. */
+const number = (text: string) => Number(text.replace("−", "-"));
+
+/**
+ * What a field shows: every digit while it's the one being edited, the document's Display Digits
+ * otherwise (checked on a real CX II CAS). A whole number stays as it was typed.
+ */
+export function financeText(s: FinanceState, i: number, digits: number): string {
+  const text = s.values[i] ?? "";
+  return i === s.focus || !/[.Eᴇ]/.test(text) || !Number.isFinite(number(text)) ? text : formatFloat(number(text), digits);
+}
+
+/** What the form stores as it works a field out: each tvm. variable's name in the engine and its value, a whole number exact as typed and anything else a decimal. */
+export function tvmDefinitions(s: FinanceState): string[] {
+  return TVM_VARS.map((name, i) => {
+    const text = (s.values[i] ?? "").replace("−", "-");
+    const v = i === AT ? String(PMT_AT.indexOf(text)) : /^-?\d+$/.test(text) ? text : decimal(s.full?.[i] ?? Number(text));
+    return `${giacName(name)}:=${v}`;
+  });
+}
+/** A decimal of 14 digits as Giac reads one: 20.0, not 20. */
+const decimal = (v: number) => {
+  const t = String(Number(v.toPrecision(14)));
+  return /[.e]/.test(t) ? t : `${t}.0`;
+};
+
+/**
+ * The form as it opens: each field from its tvm. variable (values, each as the engine gives it, a whole
+ * number exact), 0. or 1 where there's none. One that isn't a number the form can use puts every
+ * field back to its default, and bad names it (checked on a real CX II CAS).
+ */
+export function financeFrom(values: ReadonlyMap<string, string>): { state: FinanceState; bad?: string } {
+  const state = newFinance();
+  for (const [i, name] of TVM_VARS.entries()) {
+    const text = values.get(name);
+    if (text === undefined) continue;
+    const v = Number(text);
+    if (!text.trim() || !Number.isFinite(v) || ((i === 5 || i === 6) && !(v > 0)) || (i === AT && v !== 0 && v !== 1)) return { state: newFinance(), bad: name };
+    state.values[i] = i === AT ? PMT_AT[v]! : /^-?\d+$/.test(text) ? text : show(v);
+  }
+  return { state };
+}
+
+/** define: what to store in the engine, once a field has been worked out. */
+export type FinanceResult = { state: FinanceState | null; error?: string; define?: string[] };
 
 export function financeKeyPress(s: FinanceState, key: Key): FinanceResult {
   if (s.list) {
@@ -73,7 +124,7 @@ export function financeKeyPress(s: FinanceState, key: Key): FinanceResult {
       values[6] = v;
       full[6] = undefined;
     }
-    return { state: { ...s, values, full, fresh: false } };
+    return { state: { ...s, values, full, fresh: false, solved: undefined } };
   };
   const current = s.fresh ? "" : (s.values[s.focus] ?? "");
   switch (key.k) {
@@ -106,7 +157,7 @@ export function financeKeyPress(s: FinanceState, key: Key): FinanceResult {
       if (field.key === "ppy" || field.key === "cpy" || field.key === "at") {
         return { state: { ...s, focus: (s.focus + 1) % n, fresh: true } };
       }
-      const num = (i: number) => s.full?.[i] ?? Number((s.values[i] ?? "").replace("−", "-"));
+      const num = (i: number) => s.full?.[i] ?? number(s.values[i] ?? "");
       const t = {
         n: num(0),
         i: num(1),
@@ -125,7 +176,8 @@ export function financeKeyPress(s: FinanceState, key: Key): FinanceResult {
       if (!Number.isFinite(v)) return { state: s, error: "Error: No solution found" };
       const full = [...(s.full ?? [])];
       full[s.focus] = v;
-      return { state: { ...s, values: s.values.map((x, i) => (i === s.focus ? show(v) : x)), full, fresh: true } };
+      const next = { ...s, values: s.values.map((x, i) => (i === s.focus ? show(v) : x)), full, fresh: true, solved: s.focus };
+      return { state: next, define: tvmDefinitions(next) };
     }
     default:
       return { state: s };
@@ -134,6 +186,7 @@ export function financeKeyPress(s: FinanceState, key: Key): FinanceResult {
 
 export function FinanceSolver({
   state,
+  digits,
   onFocus,
   onOpenList,
   onPick,
@@ -141,6 +194,8 @@ export function FinanceSolver({
   onCloseList,
 }: {
   state: FinanceState;
+  /** The document's Display Digits. */
+  digits: number;
   onFocus: (i: number) => void;
   /** PmtAt clicked: its list opens. */
   onOpenList: () => void;
@@ -185,7 +240,8 @@ export function FinanceSolver({
           const at = f.key === "at";
           return (
             <div key={f.key} className="contents">
-              <label className="whitespace-nowrap text-right text-casLabel">{f.label}</label>
+              {/* Once a field is worked out the labels are bold and its own is boxed, until one is edited: what's shown is what the tvm. variables hold. */}
+              <label className={cn("justify-self-end whitespace-nowrap px-[0.6cqw] text-casLabel", state.solved !== undefined && "font-bold", state.solved === i && "border-[0.4cqw] border-casLabel")}>{f.label}</label>
               <button
                 type="button"
                 tabIndex={-1}
@@ -200,7 +256,7 @@ export function FinanceSolver({
               >
                 <span className={cn("flex min-w-0 flex-1 items-center px-[1.2cqw]", spinner && "justify-center")}>
                   <span className={cn(focused && state.fresh && !at && "bg-casSelectSoft", at && "text-casLabel")}>
-                    {state.values[i]}
+                    {financeText(state, i, digits)}
                   </span>
                   {focused && !at && (
                     <span className="ml-px h-[4cqw] w-px bg-casInk motion-safe:animate-casblink" />
@@ -225,8 +281,17 @@ export function FinanceSolver({
       <ScrollBar target={list} />
       </div>
       <div className="flex h-[16cqw] shrink-0 flex-col items-center justify-center gap-[1.4cqw] mx-[1.6cqw] border-t-[0.5cqw] border-casRule text-casLabel">
-        {solvable && <span>Enter works this one out from the others</span>}
-        <span>{field.help}</span>
+        {solvable && state.solved === state.focus ? (
+          <>
+            <span>Stored for this problem in</span>
+            <span>tvm.n, tvm.i, tvm.pv, tvm.pmt, …</span>
+          </>
+        ) : (
+          <>
+            {solvable && <span>Enter works this one out from the others</span>}
+            <span>{field.help}</span>
+          </>
+        )}
       </div>
       {state.list && (
         <DropdownList

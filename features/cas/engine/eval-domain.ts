@@ -207,7 +207,8 @@ function partText(p: Part, v: string, show: (t: string) => string): string {
 export async function domainCommand(input: Ast, call: Ast, giac: Giac, settings: Settings, evaluate: (text: string) => Promise<EvalResult>): Promise<EvalResult | null> {
   if (!(call.k === "call" && call.f === "domain" && call.args.length === 2)) return null;
   const [e, v] = call.args as [Ast, Ast];
-  if (v.k !== "sym") return null;
+  // g(2) of g(x)=domain(1/x,x) too.
+  if (v.k !== "sym") return { ok: false, input, error: "Error: Expected a variable name" };
   // A user's function is worked out first, so it's its rule that's looked at.
   let expr = e;
   let userCall = false;

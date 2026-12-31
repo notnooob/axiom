@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test, describe } from "@e2e-dev/web";
 import { expect } from "e2e";
-import { openCalculator } from "./helpers";
+import { keyWithAnswer, openCalculator, slowEngine } from "./helpers";
 
 // What only the browser can prove: a key goes through the shell, the Giac
 // worker evaluates it and the screen shows what the handheld would. `npm test`
@@ -99,6 +99,45 @@ describe("calculator", () => {
     await expect(screen.getByRole("status")).toHaveText("f(9). Result: 81");
   });
 
+  // The handheld keeps a definition as typed, though the engine has put the 2 in already.
+  test("Recall Definition brings back q(x):=x*k|k=2 with its condition", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await calculator.pressSequentially("Define q(x)=x*k|k=2");
+    await calculator.press("Enter");
+
+    for (const k of ["Control+m", "1", "2", "Enter", "Enter"]) await calculator.press(k);
+
+    await expect(screen.getByRole("status")).toHaveText("Define q(x)=x*k|k=2. Result: Done");
+    await expect(calculator).toContainText(/k\s*=\s*2[\s\S]*k\s*=\s*2/);
+  });
+
+  // The handheld keeps the condition, whatever x is given after.
+  test("answers x+y|w with 3 after w:=x=1 and y=2, though x is then given 5", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    for (const line of ["w:=x=1 and y=2", "x:=5", "x+y|w"]) {
+      await calculator.pressSequentially(line);
+      await calculator.press("Enter");
+    }
+
+    await expect(screen.getByRole("status")).toHaveText("x+y|w. Result: 3");
+  });
+
+  // A function may Disp on the handheld, and what it shows is above the answer.
+  test("shows what a function Disps above its answer", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await calculator.pressSequentially('Define f(x)=Func:Disp "in",x:Return x+1:EndFunc');
+    await calculator.press("Enter");
+    await screen.getByRole("status").filter({ hasText: "Done" }).waitFor();
+    await calculator.pressSequentially("f(3)+1");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toContainText("Result: 5");
+    await expect(calculator).toContainText(/in\s*3/);
+  });
+
   test("a leading minus works on the last answer, shown in place of ans", async ({ app, screen }) => {
     await openCalculator(app, screen);
     const calculator = screen.getByRole("application", "CAS calculator");
@@ -159,12 +198,50 @@ describe("calculator", () => {
     await expect(screen.getByRole("status")).toHaveText("intDiv(-7,2). Result: -3");
   });
 
+  test("refuses x|l[1], a list's item for the condition", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await calculator.pressSequentially("l:={x=1,2}");
+    await calculator.press("Enter");
+    await screen.getByRole("status").filter({ hasText: "Result: {x=1,2}" }).waitFor();
+
+    await calculator.pressSequentially("x|l[1]");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("alertdialog", "Error")).toContainText("Store it in a variable first");
+  });
+
+  test("refuses dim(65), a number where dim takes text, a list or a matrix", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    await calculator.pressSequentially("dim(65)");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("alertdialog", "Error")).toContainText("Expected text, a list or a matrix");
+  });
+
   test("lists domain( in the Catalog", async ({ app, screen }) => {
     await openCalculator(app, screen);
 
     await screen.getByRole("group", "Keypad").getByRole("button", /^Catalog/).tap();
 
     await expect(screen.getByRole("dialog", "Catalog").getByRole("option", "domain(")).toBeVisible();
+  });
+
+  test("works 5 nand 3 out bit by bit, nand picked from the Catalog", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    await calculator.press("5");
+    await screen.getByRole("group", "Keypad").getByRole("button", /^Catalog/).tap();
+    const nand = screen.getByRole("dialog", "Catalog").getByRole("option", "nand");
+    await nand.tap();
+    await calculator.press("Enter");
+    await calculator.press("3");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("5 nand 3. Result: -2");
   });
 
   test("converts 1_m to feet with ▶ from the Catalog's Units tab", async ({ app, screen }) => {
@@ -328,5 +405,224 @@ describe("calculator", () => {
     await calculator.press("Enter");
 
     await expect(screen.getByRole("status")).toHaveText(/^solve\(x\^\(?2\)?\+2[·*]?x=3,x\)\. Result: x=-3 or x=1$/);
+  });
+  test("reads [1,2;3,4] as a matrix with a row after the semicolon", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "[1,2;3,4]") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("[1,2;3,4]. Result: [[1,2][3,4]]");
+  });
+
+  test("refuses rows of different lengths, [1,2;3], as a Syntax error", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "[1,2;3]") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("alertdialog", "Error")).toContainText("Syntax");
+  });
+
+  test("gives every place sin(x) is least, not one of them", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "fMin(sin(x),x)") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("fMin(sin(x),x). Result: x=(4*n1-1)*π/2");
+  });
+
+  test("says there's no maximum where a wave's peaks keep growing", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "fMax(x*sin(x),x)") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toContainText("No maximum found");
+  });
+
+  test("gives every solution of a sine equation with a decimal", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "solve(sin(x)=0.3,x)") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("solve(sin(x)=0.3,x). Result: x=6.28319*n1+0.304693 or x=6.28319*n1+2.8369");
+  });
+
+  test("works gcd out for each number in a list", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "gcd({12,18},6)") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("gcd({12,18},6). Result: {6,6}");
+  });
+
+  test("answers sign(0) with ±1 and works on with it", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "sign(0)") await calculator.press(k);
+    await calculator.press("Enter");
+    await screen.getByRole("status").filter({ hasText: "Result: ±1" }).waitFor();
+    for (const k of "*3") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toContainText("Result: ±3");
+  });
+
+  test("keeps the 2 of 2x+0.5 exact", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "2x+0.5") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("2x+0.5. Result: 2*x+0.5");
+  });
+
+  test("multiplies two matrices cell by cell with .*", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "[1,2].*[3,4]") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toContainText("Result: [3,8]");
+  });
+
+  test("writes sin(x)cos(x)'s derivative with one square, 2cos(x)²−1", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+
+    for (const k of "derivative(sin(x)*cos(x),x)") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toContainText("Result: 2*(cos(x))^2-1");
+  });
+
+  // The handheld drops what's typed while it works; here it waits its turn. Either way no two lines run together.
+  test("finds a density's median, then gives ∞ for an integral past a pole", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    const status = screen.getByRole("status");
+
+    // The first used to lose the engine, and the second was undef.
+    for (const k of "solve(integral(piecewise(x/8,0<x and x<4,0),x,0,m)=0.5,m)") await calculator.press(k);
+    await calculator.press("Enter");
+    await expect(status).toContainText("Result: m=2.82843");
+    for (const k of "integral(1/(x-2.5)/(x-2.5),x,1,3)") await calculator.press(k);
+    await calculator.press("Enter");
+
+    await expect(status).toContainText("Result: ∞");
+  });
+
+  test("takes a second entry typed while the first is being worked out as an entry of its own", async ({ app, screen, browser }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await browser.evaluate(slowEngine, 60);
+
+    await calculator.pressSequentially("x:=5");
+    await calculator.press("Enter");
+    await calculator.pressSequentially("x+100");
+    await calculator.press("Enter");
+    await calculator.pressSequentially("x*3");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("x*3. Result: 15");
+    await expect(calculator).toContainText(/\+\s*100[\s\S]*105/);
+  });
+
+  // The answer is worked out, but React hasn't drawn it: a key then went on the end of the line just entered.
+  test("takes a key pressed as the answer arrives as the start of the next entry", async ({ app, screen, browser }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await browser.evaluate(keyWithAnswer, "7");
+    const enter = async (n: number) => {
+      await calculator.pressSequentially(`x:=${n}`);
+      await calculator.press("Enter");
+      await expect(screen.getByRole("status")).toHaveText(`x:=${n}. Result: ${n}`);
+    };
+    // Once the engine is up: how many answers it gives for such a line, then the key with the last of the next one's.
+    await enter(4);
+    await browser.evaluate(() => void ((window as { engineAnswers?: string }).engineAnswers = "count"));
+    await enter(5);
+    await browser.evaluate(() => void ((window as { engineAnswers?: string }).engineAnswers = "press"));
+    await enter(6);
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("7. Result: 7");
+  });
+
+  test("stops a program that never ends at Esc, and answers the next entry", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    for (const line of ["n:=1", "Define q()=Prgm:While n>0:n:=n+1:EndWhile:EndPrgm"]) {
+      await calculator.pressSequentially(line);
+      await calculator.press("Enter");
+    }
+    await calculator.pressSequentially("q()");
+    await calculator.press("Enter");
+    await expect(screen.getByRole("status")).toHaveText("Working. Esc stops it.");
+
+    await calculator.press("Escape");
+    await expect(screen.getByRole("status")).toHaveText("Error: Break");
+    for (const k of ["Enter", "Control+a", "Backspace", "2", "+", "2", "Enter"]) await calculator.press(k);
+
+    await expect(screen.getByRole("status")).toHaveText("2+2. Result: 4");
+  });
+
+  test("keeps what the Finance Solver worked out in tvm.fv and the rest, listed by var and there when it's opened again", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    const solver = screen.getByRole("dialog", "Finance Solver");
+
+    // Menu 8 1: N 10, I 5, PV −1000, Pmt 0, and Enter on FV.
+    await screen.getByRole("group", "Keypad").getByRole("button", "menu").tap();
+    for (const k of ["8", "1"]) await calculator.press(k);
+    for (const k of ["1", "0", "Tab", "5", "Tab", "-", "1", "0", "0", "0", "Tab", "0", "Tab", "Enter"]) await calculator.press(k);
+    await expect(solver).toContainText("1628.8946267774");
+    await calculator.press("Escape");
+    await screen.getByRole("group", "Keypad").getByRole("button", /^var/).tap();
+    await expect(screen.getByRole("menuitem")).toHaveCount(8);
+    await screen.getByRole("menuitem", /tvm\.fv/).tap();
+    await calculator.press("Enter");
+    await expect(screen.getByRole("status")).toHaveText("tvm.fv. Result: 1628.89");
+
+    // Stored by hand, tvm.n is what the form opens with.
+    for (const k of [..."tvm.n:=20", "Enter"]) await calculator.press(k);
+    await expect(screen.getByRole("status")).toHaveText("tvm.n:=20. Result: 20");
+    await screen.getByRole("group", "Keypad").getByRole("button", "menu").tap();
+    for (const k of ["8", "1"]) await calculator.press(k);
+    await expect(solver).toContainText("N: 20");
+    await expect(solver).toContainText("FV: 1628.89");
+  });
+
+  test("var lists each stat. variable a regression left, and types the one picked", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    const status = screen.getByRole("status");
+    await calculator.pressSequentially("LinRegBx {1,2,3},{2,4,5}");
+    await calculator.press("Enter");
+    await status.filter({ hasText: "LinRegBx" }).waitFor();
+    await screen.getByRole("group", "Keypad").getByRole("button", /^var/).tap();
+    await screen.getByRole("menuitem", "stat.resid, list").waitFor();
+
+    // Up from the first goes round to the last: yreg, xreg, values, stat, results, resid, then the equation.
+    for (let i = 0; i < 7; i++) await calculator.press("ArrowUp");
+    await status.filter({ hasText: "stat.regeqn, function. 6 of 12" }).waitFor();
+    await calculator.press("Enter");
+    await calculator.pressSequentially("2");
+    await calculator.press("Enter");
+
+    await expect(status).toHaveText("stat.regeqn(2). Result: 3.66667");
   });
 });

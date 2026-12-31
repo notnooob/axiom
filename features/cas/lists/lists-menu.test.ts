@@ -26,7 +26,7 @@ describe("the formula row's context menu", () => {
   it("is the handheld's list, cut and copy greyed while the row is empty", () => {
     const m = listsContextMenu(page({ sel: { row: 1, col: 0 } }), { row: 1 });
     expect(m.map((i) => i.label)).toEqual(["Cut", "Copy", "Paste", "Variables", "Symbols...", "Math Templates...", "Generate Sequence", "Data Capture", "Clear Data", "Resize", "Summary Plot", "Quick Graph", "Color"]);
-    expect([grey(m, "Cut"), grey(m, "Copy"), grey(m, "Paste"), grey(m, "Clear Data"), grey(m, "Symbols..."), grey(m, "Math Templates...")]).toEqual([true, true, true, false, false, false]);
+    expect([grey(m, "Cut"), grey(m, "Copy"), grey(m, "Paste"), grey(m, "Clear Data"), grey(m, "Symbols..."), grey(m, "Math Templates...")]).toEqual([true, true, false, false, false, false]);
     expect(m.filter((i) => i.rule).map((i) => i.label)).toEqual(["Variables", "Resize"]);
   });
 
@@ -39,7 +39,7 @@ describe("the formula row's context menu", () => {
 describe("a cell's context menu", () => {
   it("greys Cut and Copy on an empty cell", () => {
     const m = listsContextMenu(page(), { row: 2 });
-    expect([grey(m, "Cut"), grey(m, "Copy"), grey(m, "Paste")]).toEqual([true, true, true]);
+    expect([grey(m, "Cut"), grey(m, "Copy"), grey(m, "Paste")]).toEqual([true, true, false]);
     const full = listsContextMenu(page({ cols: data() }), { row: 2 });
     expect([grey(full, "Cut"), grey(full, "Copy")]).toEqual([false, false]);
   });
@@ -125,6 +125,11 @@ describe("the other context menus", () => {
   it("gives a block Fill, Delete Cells and Sort", () => {
     const m = listsContextMenu(page({ cols: data(), sel: { row: 3, col: 0 }, block: { row: 4, col: 1 } }), { row: 3, block: { top: 3, bottom: 4, left: 0, right: 1 } });
     expect(m.map((i) => i.label)).toEqual(["Cut", "Copy", "Paste", "Fill", "Delete Cells", "Sort", "Color"]);
+  });
+
+  it("never greys Paste: what's on the computer's clipboard isn't known until it's read", () => {
+    const at = (p: Partial<ListsPage>) => grey(listsContextMenu(page(p), { row: p.sel?.row ?? 2 }), "Paste");
+    expect([at({}), at({ sel: { row: 0, col: 0 } }), at({ sel: { row: 1, col: 0 } }), at({ pick: "row" }), at({ pick: "col" })]).toEqual(Array(5).fill(false));
   });
 
   it("greys Cut and Copy on an empty picked column", () => {

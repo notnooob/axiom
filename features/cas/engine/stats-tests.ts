@@ -7,7 +7,7 @@
  * the handheld's command takes them, and returns the rows of stat.results.
  */
 import { chiTail, fCdf, fTail, normCdf, normInv, symmetricP, tCdf, tInv } from "./distributions";
-import { frequencies, type StatResult, type StatRow } from "./stats";
+import { frequencies, num as coefficient, type StatResult, type StatRow } from "./stats";
 
 export type Arg = number | number[] | number[][] | undefined;
 
@@ -87,7 +87,7 @@ function zInterval2(a: Arg[]): StatResult {
       ["Title", "2-Sample z Interval"],
       ["CLower", diff - me],
       ["CUpper", diff + me],
-      ["x̄1-x̄2", diff],
+      ["x̄Diff", diff],
       ["ME", me],
       ["x̄1", d.m1],
       ["x̄2", d.m2],
@@ -140,16 +140,16 @@ function tInterval2(a: Arg[]): StatResult {
       ["Title", "2-Sample t Interval"],
       ["CLower", diff - me],
       ["CUpper", diff + me],
-      ["x̄1-x̄2", diff],
+      ["x̄Diff", diff],
       ["ME", me],
       ["df", df],
       ["x̄1", d.m1],
       ["x̄2", d.m2],
       ["sx1", d.s1],
       ["sx2", d.s2],
+      ...(sp !== undefined ? ([["sp", sp]] as StatRow[]) : []),
       ["n1", d.n1],
       ["n2", d.n2],
-      ...(sp !== undefined ? ([["sp", sp]] as StatRow[]) : []),
     ],
   };
 }
@@ -195,6 +195,8 @@ function zTest2(a: Arg[]): StatResult {
       ...(d.data ? ([["sx1", d.s1], ["sx2", d.s2]] as StatRow[]) : []),
       ["n1", d.n1],
       ["n2", d.n2],
+      ["σ1", s1],
+      ["σ2", s2],
     ],
   };
 }
@@ -215,9 +217,9 @@ function tTest2(a: Arg[]): StatResult {
       ["x̄2", d.m2],
       ["sx1", d.s1],
       ["sx2", d.s2],
+      ...(sp !== undefined ? ([["sp", sp]] as StatRow[]) : []),
       ["n1", d.n1],
       ["n2", d.n2],
-      ...(sp !== undefined ? ([["sp", sp]] as StatRow[]) : []),
     ],
   };
 }
@@ -313,12 +315,12 @@ function chi2way(a: Arg[]): StatResult {
   const df = (r - 1) * (c - 1);
   return {
     rows: [
-      ["Title", "χ² 2-way"],
+      ["Title", "χ² 2-way Test"],
       ["χ²", chi],
       ["PVal", chiTail(chi, df)],
       ["df", df],
-      ["ExpMat", expMat],
-      ["CompMat", compMat],
+      ["ExpMatrix", expMat],
+      ["CompMatrix", compMat],
     ],
   };
 }
@@ -347,15 +349,12 @@ function linFit(xs: number[], ys: number[], f: Arg) {
   return { a: a0, b, n, mx, sxx, s, df, r, resid, seSlope: s / Math.sqrt(sxx) };
 }
 
-const regRows = (fit: ReturnType<typeof linFit>): StatRow[] => [
-  ["RegEqn", "a+b*x"],
-  ["a", fit.a],
-  ["b", fit.b],
+const fitRows = (fit: ReturnType<typeof linFit>): StatRow[] => [
   ["r²", fit.r * fit.r],
   ["r", fit.r],
   ["Resid", fit.resid],
 ];
-const regEqnOf = (fit: { a: number; b: number }) => `${fit.a}+${fit.b}*x`;
+const regEqnOf = (fit: { a: number; b: number }) => `${coefficient(fit.a)}+${coefficient(fit.b)}*x`;
 
 function linRegTTest(a: Arg[]): StatResult {
   const fit = linFit(list(a[0]), list(a[1]), a[2]);
@@ -391,15 +390,17 @@ function linRegTIntervals(a: Arg[]): StatResult {
     const me = tInv((1 + c) / 2, fit.df) * fit.seSlope;
     return {
       rows: [
-        ["Title", "Linear Reg t Intervals"],
-        ...regRows(fit).slice(0, 3),
+        ["Title", "Linear Reg t Interval"],
+        ["RegEqn", "a+b*x"],
         ["CLower", fit.b - me],
         ["CUpper", fit.b + me],
+        ["b", fit.b],
         ["ME", me],
         ["df", fit.df],
-        ["SESlope", fit.seSlope],
         ["s", fit.s],
-        ...regRows(fit).slice(3),
+        ["SESlope", fit.seSlope],
+        ["a", fit.a],
+        ...fitRows(fit),
       ],
       regEqn: regEqnOf(fit),
     };
@@ -413,9 +414,10 @@ function linRegTIntervals(a: Arg[]): StatResult {
   const sePred = fit.s * Math.sqrt(1 + 1 / fit.n + (xv - fit.mx) ** 2 / fit.sxx);
   return {
     rows: [
-      ["Title", "Linear Reg t Intervals"],
-      ...regRows(fit).slice(0, 3),
+      ["Title", "Linear Reg t Interval"],
+      ["RegEqn", "a+b*x"],
       ["ŷ", yhat],
+      ["df", fit.df],
       ["CLower", yhat - tq * se],
       ["CUpper", yhat + tq * se],
       ["ME", tq * se],
@@ -424,9 +426,10 @@ function linRegTIntervals(a: Arg[]): StatResult {
       ["UpperPred", yhat + tq * sePred],
       ["MEPred", tq * sePred],
       ["SEPred", sePred],
-      ["df", fit.df],
-      ["s", fit.s],
-      ...regRows(fit).slice(3),
+      ["a", fit.a],
+      ["b", fit.b],
+      ...fitRows(fit),
+      ["xval", xv],
     ],
     regEqn: regEqnOf(fit),
   };
@@ -480,8 +483,9 @@ function multFit(y: number[], xs: number[][]) {
   return { X, b, yhat, resid, sse, sst, n, k, dfErr, s, inv, R2: 1 - sse / sst };
 }
 
-const multEqn = (k: number) => ["b0", ...Array.from({ length: k }, (_, i) => `b${i + 1}*x${i + 1}`)].join("+");
-const multEqnOf = (b: number[]) => [String(b[0]), ...b.slice(1).map((v, i) => `${v}*x${i + 1}`)].join("+");
+/** The table's equation, the same however many x lists there are. */
+const MULT_EQN = "b0+b1*x1+b2*x2+...";
+const multEqnOf = (b: number[]) => [coefficient(b[0]!), ...b.slice(1).map((v, i) => `${coefficient(v)}*x${i + 1}`)].join("+");
 
 /** MultReg Y, X1[, X2 …]. */
 function multReg(a: Arg[]): StatResult {
@@ -489,11 +493,11 @@ function multReg(a: Arg[]): StatResult {
   return {
     rows: [
       ["Title", "Multiple Linear Regression"],
-      ["RegEqn", multEqn(fit.k)],
+      ["RegEqn", MULT_EQN],
       ...fit.b.map((v, i): StatRow => [`b${i}`, v]),
-      ["R²", fit.R2],
       ["ŷList", fit.yhat],
       ["Resid", fit.resid],
+      ["R²", fit.R2],
     ],
     // Save RegEqn to: the fitted equation in x1, x2 …, as the handheld saves it.
     regEqn: multEqnOf(fit.b),
@@ -514,12 +518,12 @@ function multRegTests(a: Arg[]): StatResult {
   const dw = sum(fit.resid.slice(1).map((e, i) => (e - fit.resid[i]!) ** 2)) / fit.sse;
   return {
     rows: [
-      ["Title", "Multiple Reg Tests"],
-      ["RegEqn", multEqn(fit.k)],
+      ["Title", "Multiple Reg Test"],
+      ["RegEqn", MULT_EQN],
       ["F", F],
       ["PVal", fTail(F, dfReg, fit.dfErr)],
       ["R²", fit.R2],
-      ["AdjR²", 1 - ((1 - fit.R2) * (fit.n - 1)) / fit.dfErr],
+      ["adjR²", 1 - ((1 - fit.R2) * (fit.n - 1)) / fit.dfErr],
       ["s", fit.s],
       ["DW", dw],
       ["dfReg", dfReg],
@@ -559,7 +563,7 @@ function multRegIntervals(a: Arg[]): StatResult {
   return {
     rows: [
       ["Title", "Multiple Reg Intervals"],
-      ["RegEqn", multEqn(fit.k)],
+      ["RegEqn", MULT_EQN],
       ["ŷ", yhat],
       ["dfError", fit.dfErr],
       ["CLower", yhat - tq * se],
@@ -609,7 +613,7 @@ function anova(a: Arg[]): StatResult {
   const tq = tInv(0.975, dfe);
   return {
     rows: [
-      ["Title", "One-Way ANOVA"],
+      ["Title", "ANOVA"],
       ["F", F],
       ["PVal", fTail(F, df, dfe)],
       ["df", df],
@@ -619,9 +623,9 @@ function anova(a: Arg[]): StatResult {
       ["SSError", sse],
       ["MSError", mse],
       ["sp", sp],
-      ["xbarlist", groups.map((g) => g.mean)],
       ["CLowerList", groups.map((g) => g.mean - (tq * sp) / Math.sqrt(g.n))],
       ["CUpperList", groups.map((g) => g.mean + (tq * sp) / Math.sqrt(g.n))],
+      ["x̄List", groups.map((g) => g.mean)],
     ],
   };
 }
@@ -667,7 +671,7 @@ function anova2way(a: Arg[]): StatResult {
     const mse = sse / dfe;
     return {
       rows: [
-        ["Title", "Two-Way ANOVA"],
+        ["Title", "ANOVA 2-Way"],
         ...out("", ftest(ssCol, c - 1, mse, dfe)),
         ...out("Block", ftest(ssBlock, len - 1, mse, dfe)),
         ["dfError", dfe],
@@ -696,7 +700,7 @@ function anova2way(a: Arg[]): StatResult {
   const mse = sse / dfe;
   return {
     rows: [
-      ["Title", "Two-Way ANOVA"],
+      ["Title", "ANOVA 2-Way"],
       ...out("Col", ftest(ssCol, c - 1, mse, dfe)),
       ...out("Row", ftest(ssRow, levRow - 1, mse, dfe)),
       ...out("Interact", ftest(ssInt, (c - 1) * (levRow - 1), mse, dfe)),
@@ -820,7 +824,7 @@ function sinReg(a: Arg[]): StatResult {
       ["d", D],
       ["Resid", xs.map((x, i) => ys[i]! - model(p, x))],
     ],
-    regEqn: `${A}*sin(${B}*x+${C})+${D}`,
+    regEqn: `${coefficient(A)}*sin(${coefficient(B)}*x+${coefficient(C)})+${coefficient(D)}`,
   };
 }
 
@@ -878,11 +882,11 @@ function logistic(a: Arg[], withD: boolean): StatResult {
   return {
     rows: [
       ["Title", withD ? "Logistic Regression (d≠0)" : "Logistic Regression (d=0)"],
-      ["RegEqn", withD ? "c/(1+a*e^(-b*x))+d" : "c/(1+a*e^(-b*x))"],
+      ["RegEqn", withD ? "c/(1+a*ℯ^(-b*x))+d" : "c/(1+a*ℯ^(-b*x))"],
       ...names.map((n, i): StatRow => [n, p[i]!]),
       ["Resid", x0.map((x, i) => y0[i]! - model(p, x))],
     ],
-    regEqn: `${p[2]}/(1+${p[0]}*ℯ^(-${p[1]}*x))${withD ? `+${p[3]}` : ""}`,
+    regEqn: `${coefficient(p[2]!)}/(1+${coefficient(p[0]!)}*ℯ^(-${coefficient(p[1]!)}*x))${withD ? `+${coefficient(p[3]!)}` : ""}`,
   };
 }
 

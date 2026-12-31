@@ -31,6 +31,8 @@ export interface DismissOptions {
   outsidePress?: boolean;
   /** Return true for an outside target that should *not* dismiss. */
   ignore?: (target: Element) => boolean;
+  /** Axiom: false when focus never moves into the overlay, as a tooltip. Default true. */
+  focus?: boolean;
 }
 
 // preventDefault on pointerdown does not suppress the click that follows, so
@@ -86,6 +88,7 @@ export function useDismiss(
     focusOutside = false,
     outsidePress = true,
     ignore,
+    focus = true,
   }: DismissOptions = {},
 ) {
   // Read through refs, so a callback rebuilt each render neither re-binds the
@@ -102,7 +105,7 @@ export function useDismiss(
     const inside = (target: Node) =>
       Boolean(ref?.current?.contains(target)) ||
       (target instanceof Element && Boolean(ignoreRef.current?.(target)));
-    const layer: Layer = { contains: inside, escape: dismissOnEscape };
+    const layer: Layer = { contains: inside, escape: dismissOnEscape, focus };
     const closeLayer = openLayer(layer);
     const onKey = (event: KeyboardEvent) => {
       if (!dismissOnEscape || event.key !== "Escape" || !ownsEscape(layer, event)) return;
@@ -133,5 +136,5 @@ export function useDismiss(
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("focusin", onFocus);
     };
-  }, [open, ref, behavior, dismissOnEscape, focusOutside, outsidePress]);
+  }, [open, ref, behavior, dismissOnEscape, focusOutside, outsidePress, focus]);
 }

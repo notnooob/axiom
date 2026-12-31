@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { Key } from "../keys";
 import { newPage, type GraphsPage } from "../state/document";
-import { deY, graphKey, graphTableKey, openParametric, openPolar, openPSurface, openScatter, PLOT_PARAMS, traceMove } from "./graph-keys";
+import { familySizes, graphName, graphText } from "./family";
+import { deY, graphKey, graphTableKey, openParametric, openPolar, openPSurface, openScatter, PLOT_PARAMS, startTool, traceMove } from "./graph-keys";
 import { parNames, STANDARD } from "./model";
 
 const graphs = () => newPage("graphs") as GraphsPage;
@@ -115,5 +116,58 @@ describe("parametric and polar curves", () => {
   });
   it("gives x1 and r1 engine names of their own", () => {
     expect(parNames(3, 1)).not.toEqual(parNames(3, 1, true));
+  });
+});
+
+describe("an eccentricity being put on the graph", () => {
+  const value = { kind: "value" as const, rel: 1, value: 0.5, title: "eccentricity", at: [-7, 5] as [number, number] };
+  const page = { ...graphs(), editing: null, marks: [value], placing: true };
+  it("moves with the arrows, and Enter leaves it there", () => {
+    let p: GraphsPage = page;
+    for (const k of ["right", "right", "down"] as const) p = graphKey(p, { k }).page;
+    expect(p.marks).toEqual([{ ...value, at: [-6, expect.closeTo(5 - 40 / 90)] }]);
+    p = graphKey(p, { k: "enter" }).page;
+    expect(p.placing).toBeUndefined();
+    expect(graphKey(p, { k: "right" }).page.marks).toBe(p.marks);
+  });
+  it("stays where it is once anything else is begun", () => {
+    expect(graphKey({ ...page, zoomBox: { x: 0, y: 0 } }, { k: "right" }).page.marks).toBe(page.marks);
+    expect(graphKey({ ...page, editing: 1 }, { k: "right" }).page.marks).toBe(page.marks);
+  });
+});
+
+describe("a family of graphs", () => {
+  it("is asked about, traced and analysed one graph at a time", () => {
+    const page = { ...graphs(), functions: [{ n: 1, text: "{1,2,3}*x", row: [] }] };
+    const tool = startTool(page, "analyzeZero");
+    expect(tool.tool).toMatchObject({ kind: "bounds", stage: "graph", fn: 1.001 });
+    expect(graphKey(tool, { k: "down" }).page.tool).toMatchObject({ fn: 1.002 });
+    expect(graphKey(tool, { k: "up" }).page.tool).toMatchObject({ fn: 1.003 });
+    expect([1, 1.002, 12.013].map(graphName)).toEqual(["f1", "f1_2", "f12_13"]);
+  });
+  it("is known by what was drawn where the list is only named", () => {
+    const page = { ...graphs(), functions: [{ n: 1, text: "a*x", row: [] }, { n: 2, text: "{1,2}*x", row: [] }, { n: 3, text: "x", row: [] }] };
+    expect(startTool(page, "analyzeZero").tool).toMatchObject({ fn: 1 });
+    const families = familySizes(page, [{ n: 1.001 }, { n: 1.002 }, { n: 2.001 }, { n: 2.002 }, { n: 3 }]);
+    expect(families).toEqual({ 1: 2 });
+    const drawn = { ...page, families };
+    const tool = startTool(drawn, "analyzeZero");
+    expect(tool.tool).toMatchObject({ fn: 1.001 });
+    expect(graphKey(tool, { k: "down" }).page.tool).toMatchObject({ fn: 1.002 });
+    expect(graphText(drawn, 1.002)).toBe("(a*x)[2]");
+    // One hidden, so not drawn, keeps its count; one drawn as a single graph has none.
+    expect(familySizes(drawn, [{ n: 3 }])).toEqual({ 1: 2 });
+    expect(familySizes(drawn, [{ n: 1 }])).toBeUndefined();
+  });
+});
+
+describe("dy/dx", () => {
+  it("leaves the slope where the point is on enter, and ends", () => {
+    const page = { ...graphs(), functions: [{ n: 1, text: "x^2", row: [] }] };
+    const tool = startTool(page, "analyzeDydx");
+    expect(tool.tool).toEqual({ kind: "dydx", fn: 1, x: 0 });
+    const moved = graphKey({ ...tool, tool: { kind: "dydx", fn: 1, x: 2 } }, { k: "enter" });
+    expect(moved.effect).toEqual({ slope: { fn: 1, x: 2 } });
+    expect(moved.page.tool).toBeNull();
   });
 });

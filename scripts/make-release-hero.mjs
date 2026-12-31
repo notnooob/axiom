@@ -4,11 +4,12 @@
  * thing the release brings, drawn from real pieces of the app. Writes
  * assets/changelog/v<version>/hero.png (2400 × 1500), in the folder that holds the release's
  * other pictures; the release's first line in CHANGELOG.md names it. Each release rewrites the captures and the layout below for its own features
- * (0.4.0's and 0.4.1's are in git history).
+ * (earlier ones are in git history).
  *
- * 0.5.0 is the calculator closer to the handheld: units, Math Actions, 3D Graphing, Notes'
- * maths in 2D, Graphs and Geometry pages saved to .tns, and the phone's compact keypad.
- * Run `npm run dev`, then `node scripts/make-release-hero.mjs 0.5.0 "December 2026"`. The
+ * 0.6.0 is answers like the handheld's, and work that's kept: a plot's regression results as
+ * variables, every solution of a trig equation, families of graphs, exact conics, the folder
+ * backup and Practice's ten topics.
+ * Run `npm run dev`, then `node scripts/make-release-hero.mjs 0.6.0 "December 2026"`. The
  * document is built through the assistant's tools, caught with a stand-in for WebMCP as
  * readme-shots.mjs does (no model or key), and each piece is captured at 2×. The layout is
  * HTML on the dev server, which lends it the page's own fonts.
@@ -71,78 +72,93 @@ await page.evaluate(() => {
 await boot();
 await page.waitForFunction(() => window.__tools?.calculate, null, { timeout: 30_000 });
 
-// Geometry, the kind of page that now saves to .tns: a triangle, its circumcircle and live measurements.
-await tool("new_document", { first_page: "geometry", name: "Release" });
-await tool("construct_geometry", {
-  objects: [
-    { type: "point", name: "A", x: -7, y: -3.5 },
-    { type: "point", name: "B", x: 7, y: -4.5 },
-    { type: "point", name: "C", x: 2, y: 5 },
-    { type: "triangle", points: ["A", "B", "C"], name: "t" },
-    { type: "perpendicular_bisector", points: ["A", "B"], name: "p1" },
-    { type: "perpendicular_bisector", points: ["B", "C"], name: "p2" },
-    { type: "intersection", of: ["p1", "p2"], name: "O" },
-    { type: "circle", points: ["O"], through: "A" },
-    { type: "angle", points: ["B", "A", "C"] },
-    { type: "area", of: ["t"] },
-  ],
-});
-await shot(screen(), "geometry");
-
-// Graphs, the other page that now saves to .tns, with Graph Trace stopped at a maximum.
-await tool("add_page", { app: "graphs" });
-await tool("plot_function", { expression: "x^3/4-x^2-x/2+3" });
-await tool("set_window", { xmin: -3.5, xmax: 5.5, ymin: -4, ymax: 5 });
-await tool("run_menu", { menu: "page", path: ["Trace", "Graph Trace"] });
-for (let i = 0; i < 40 && !(await screen().innerText()).includes("maximum"); i++) {
-  await page.keyboard.press("ArrowLeft");
-  await page.waitForTimeout(120);
-}
-await shot(screen(), "graphs");
-await page.keyboard.press("Escape");
-
-// Units of measure, converted with ▶.
+// A plot with its regression, then the results it leaves under var on a Calculator page.
+await tool("new_document", { first_page: "lists", name: "Release" });
+await tool("set_list", { name: "birth", values: ["30", "38", "38", "43", "34", "42", "31", "32", "26", "34"] });
+await tool("set_list", { name: "life", values: ["66", "54", "43", "42", "49", "45", "64", "61", "61", "66"] });
+await tool("add_page", { app: "datastats" });
+await tool("configure_data_stats", { x: "birth", y: "life", plot: "scatter", regression: "LinRegBx" });
+await shot(screen(), "plot");
 await tool("add_page", { app: "calculator" });
-await tool("calculate", { entries: ["60_mph▶_kph", "100_°C▶_°F", "70_kg*9.8_m/_s^2", "1_m▶_ft", "4_ft*3_ft"] });
-await shot(screen(), "units");
-
-// Math Actions, from the entry line's ctrl menu.
-await tool("add_page", { app: "calculator" });
-await tool("type_keys", { keys: "x^2-6x+5" });
-await tool("type_keys", { keys: "{ctxmenu}" });
-await page.keyboard.press("Enter");
-await shot(screen(), "actions");
-await page.keyboard.press("Escape");
+await tool("calculate", { entries: ["stat.r", "stat.r²"] });
+await tool("type_keys", { keys: "{vars}" });
+await shot(screen(), "vars");
 await page.keyboard.press("Escape");
 
-// Notes, its maths boxes in 2D.
-await tool("add_page", { app: "notes" });
-await tool("write_notes", {
-  paragraphs: ["Area under y = x² from 0 to 3:", "[[∫(x^2,x,0,3)]]", "Where the gradient is ½:", "[[solve(d(x^3/6,x)=1/2,x)]]"],
-});
-await shot(screen(), "notes");
+// Every solution of a trig equation, and what a domain keeps of them.
+await tool("new_document", { first_page: "calculator", name: "Release", unsaved: "discard" });
+await tool("calculate", { entries: ["solve(sin(x)=1/2,x)", "solve(y=(x-1)^2+3,x)", "tan(x)*cos(x)"] });
+await shot(screen(), "solve");
 
-// 3D Graphing: a saddle.
+// A function that gives a list is a family.
 await tool("add_page", { app: "graphs" });
-await tool("run_menu", { menu: "page", path: ["View", "3D Graphing"] });
-await tool("type_keys", { keys: "{enter}" });
-await tool("type_keys", { keys: "(x^2-y^2)/4{enter}" });
-await shot(screen(), "3d");
+await tool("plot_function", { expression: "{1,2,3,4}*sin(x)" });
+await tool("set_window", { xmin: -5, xmax: 5, ymin: -5, ymax: 5 });
+await shot(screen(), "family");
 
-// A phone: the compact keypad under the screen, with QWERTY letters.
-const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, serviceWorkers: "block", colorScheme: "dark" });
-const mobile = await phone.newPage();
-await mobile.goto(URL, { waitUntil: "domcontentloaded" });
-await mobile.evaluate(() => {
+// Analyze Conics: an ellipse with its foci and axes.
+await tool("add_page", { app: "graphs" });
+await tool("run_menu", { menu: "page", path: ["Graph Entry/Edit", "Relation"] });
+await tool("type_keys", { keys: "x^2/16+y^2/9=1{enter}" });
+await tool("set_window", { xmin: -6, xmax: 6, ymin: -4, ymax: 4 });
+for (const what of ["Foci", "Vertices"]) await tool("run_menu", { menu: "page", path: ["Analyze Graph", "Analyze Conics", what] });
+await shot(screen(), "conic");
+
+// Settings ▸ Backup with a folder chosen. The browser's folder picker can't be driven, so it
+// hands back a folder in the page's own private file system, as tests/backup.e2e.ts does.
+const own = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, serviceWorkers: "block", colorScheme: "dark" });
+await own.addInitScript(() => {
+  Object.assign(window, { showDirectoryPicker: async () => (await navigator.storage.getDirectory()).getDirectoryHandle("School backup", { create: true }) });
+  if ("FileSystemHandle" in window) Object.assign(FileSystemHandle.prototype, { queryPermission: async () => "granted", requestPermission: async () => "granted" });
+});
+const settings = await own.newPage();
+await settings.goto(URL, { waitUntil: "domcontentloaded" });
+await settings.getByText("Engine ready").first().waitFor({ timeout: 60_000 });
+await settings.getByRole("button", { name: "Settings" }).first().click();
+await settings.getByRole("button", { name: "Choose a folder" }).click();
+const kept = settings.getByText(/^Backed up today/).first();
+await kept.waitFor({ timeout: 30_000 });
+await kept.scrollIntoViewIfNeeded();
+await settings.mouse.move(0, 0);
+await settings.waitForTimeout(900);
+await kept.locator("xpath=ancestor::div[contains(@class,'grid')][2]").screenshot({ path: `${TMP}/backup.png` });
+console.log("captured backup");
+
+// Practice, its panel tall enough for a marked question and the topics' button.
+const learn = await browser.newContext({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2, serviceWorkers: "block", colorScheme: "dark" });
+await learn.addInitScript(() => {
+  const real = Math.random;
+  Math.random = () => (window.__rand != null ? window.__rand : real());
+});
+const practice = await learn.newPage();
+await practice.goto(URL, { waitUntil: "domcontentloaded" });
+await practice.evaluate(() => {
   localStorage.clear();
-  localStorage.setItem("axiom.setup", JSON.stringify({ keypad: "QWERTY", keypadStyle: "Compact" }));
+  localStorage.setItem("axiom.addons", JSON.stringify(["practice"]));
+  localStorage.setItem("axiom.practice", JSON.stringify({ correct: 46, best: 11 }));
 });
-await mobile.reload({ waitUntil: "domcontentloaded" });
-await mobile.waitForFunction(() => !document.getElementById("boot"), null, { timeout: 60_000 });
-await mobile.getByText("Engine ready").first().waitFor({ timeout: 60_000 }).catch(() => undefined);
-await mobile.waitForTimeout(1500);
-await mobile.screenshot({ path: `${TMP}/phone.png` });
-console.log("captured phone");
+await practice.reload({ waitUntil: "domcontentloaded" });
+await practice.getByText("Engine ready").first().waitFor({ timeout: 60_000 });
+await practice.locator('[data-addon-icon="practice"]').first().click();
+const panel = practice.locator('aside[aria-label="Practice"]').first();
+await panel.waitFor();
+await panel.getByRole("button", { name: /^(Topic|Pick a topic)/ }).click();
+await practice.waitForTimeout(900);
+await panel.screenshot({ path: `${TMP}/practice.png` });
+await practice.keyboard.press("Escape");
+// A question picked by its seed (questions.ts), answered in a form of the student's own.
+await practice.evaluate((v) => (window.__rand = v), 1000003 / 2 ** 31);
+await panel.getByRole("button", { name: /Skip/ }).click();
+await practice.evaluate(() => (window.__rand = null));
+await panel.getByLabel("Your answer").fill("24(4x+5)^5");
+await panel.getByRole("button", { name: "Check" }).click();
+const marked = panel.locator('p[role="status"]').filter({ hasText: "Correct" });
+await marked.waitFor({ timeout: 20_000 });
+await practice.mouse.move(0, 0);
+await practice.waitForTimeout(1500);
+const [box, card, said] = [await panel.boundingBox(), await panel.locator('[data-slot="card"]').first().boundingBox(), await marked.boundingBox()];
+await practice.screenshot({ path: `${TMP}/marked.png`, clip: { x: box.x, y: card.y - 12, width: box.width, height: said.y + said.height + 12 - (card.y - 12) } });
+console.log("captured practice");
 }
 
 // ── The layout ────────────────────────────────────────────────────────────────
@@ -170,26 +186,25 @@ const html = `<!doctype html><html><head><style>
   .crop img { display: block; width: 100% }
 </style></head><body><div class="grid">
 
-  <!-- Left: units, then Graphs and Geometry to .tns. -->
-  <div class="t white top" style="left:0; top:0; width:456px; height:404px">
-    <div class="cap">Units, as on the handheld</div>
-    <div class="crop" style="position:absolute; width: 396px; left: 30px; top: 82px"><img src="${img("units")}"></div>
+  <!-- Left: every solution, then a plot's regression results under var. -->
+  <div class="t white top" style="left:0; top:0; width:456px; height:348px">
+    <div class="cap">Every solution, not just one</div>
+    <div class="crop" style="position:absolute; width: 396px; left: 30px; top: 82px; height: 236px"><img src="${img("solve")}"></div>
   </div>
-  <div class="t top" style="left:0; top:420px; width:456px; height:548px">
-    <div class="cap">Graphs and Geometry to .tns</div>
-    <div class="crop" style="position:absolute; width: 330px; left: 28px; top: 84px"><img src="${img("graphs")}"></div>
-    <div class="crop" style="position:absolute; width: 330px; left: 98px; top: 264px"><img src="${img("geometry")}"></div>
+  <div class="t top" style="left:0; top:364px; width:456px; height:604px">
+    <div class="cap">Your plot's results, everywhere</div>
+    <div class="crop" style="position:absolute; width: 340px; left: 24px; top: 84px"><img src="${img("plot")}"></div>
+    <div class="crop" style="position:absolute; width: 340px; left: 92px; top: 318px"><img src="${img("vars")}"></div>
   </div>
 
-  <!-- Centre: Math Actions and 3D over the wordmark, the version and Notes under it. -->
+  <!-- Centre: families and conics over the wordmark, the version and the backup under it. -->
   <div class="t top" style="left:472px; top:0; width:304px; height:290px">
-    <div class="cap">Math Actions</div>
-    <!-- Zoomed to the menu, so its items read at the tile's size. -->
-    <div class="crop" style="position:absolute; width: 264px; left: 20px; top: 82px; height: 180px"><img style="width: 118%; max-width: none" src="${img("actions")}"></div>
+    <div class="cap">Families of graphs</div>
+    <div class="crop" style="position:absolute; width: 264px; left: 20px; top: 82px; height: 184px"><img style="margin-top: -24px" src="${img("family")}"></div>
   </div>
   <div class="t top" style="left:792px; top:0; width:304px; height:290px">
-    <div class="cap">3D Graphing</div>
-    <div class="crop" style="position:absolute; width: 264px; left: 20px; top: 82px; height: 186px"><img style="width: 120%; max-width: none; margin: -30px 0 0 -12%" src="${img("3d")}"></div>
+    <div class="cap">Exact conics</div>
+    <div class="crop" style="position:absolute; width: 264px; left: 20px; top: 82px; height: 184px"><img style="margin-top: -24px" src="${img("conic")}"></div>
   </div>
 
   <div class="t" style="left:472px; top:306px; width:624px; height:396px; justify-content:center; background:
@@ -208,7 +223,7 @@ const html = `<!doctype html><html><head><style>
     <div style="position:relative; white-space: nowrap; font-size: ${mark.length > 3 ? 104 : 124}px; font-weight: 700; letter-spacing: -0.045em; line-height: 1;
       background: linear-gradient(180deg, #f4fbff 0%, #b9defc 100%); -webkit-background-clip: text; color: transparent;
       filter: drop-shadow(0 6px 24px #0a2a6a88)">Axiom ${mark}</div>
-    <div style="position:relative; margin-top: 18px; font-size: 28px; font-weight: 500; color: #d9ecff; letter-spacing: -0.01em">Closer to the handheld</div>
+    <div style="position:relative; margin-top: 18px; font-size: 28px; font-weight: 500; color: #d9ecff; letter-spacing: -0.01em">Answers you can count on</div>
   </div>
 
   <div class="t" style="left:472px; top:718px; width:304px; height:250px; justify-content:center; gap: 14px">
@@ -218,16 +233,17 @@ const html = `<!doctype html><html><head><style>
       <div style="font-size: 22px; color: #a3a3a3; margin-top: 2px">${MONTH}</div>
     </div>
   </div>
-  <div class="t top" style="left:792px; top:718px; width:304px; height:250px">
-    <div class="cap">Notes maths in 2D</div>
-    <!-- The page's body only, zoomed to its text: its tab bar is the other tiles' too. -->
-    <div class="crop" style="position:absolute; width: 264px; left: 20px; top: 82px; height: 146px"><img style="width: 160%; max-width: none; margin: -36px 0 0 -4px" src="${img("notes")}"></div>
+  <div class="t top" style="left:792px; top:718px; width:304px; height:250px; background: #111">
+    <div class="cap">Backs itself up</div>
+    <!-- Zoomed to the folder and its buttons, so they read at the tile's size. -->
+    <div style="position:absolute; width: 272px; left: 20px; top: 96px; height: 84px; overflow: hidden"><img style="display:block; width: 142%; max-width: none" src="${img("backup")}"></div>
   </div>
 
-  <!-- Right: the phone. Its caption sits at the foot: What's new puts its close button over this tile's top corner. -->
+  <!-- Right: Practice. Its caption sits at the foot: What's new puts its close button over this tile's top corner. -->
   <div class="t blue bottom" style="left:1112px; top:0; width:456px; height:968px">
-    <div class="crop" style="position:absolute; width: 380px; left: 38px; top: 34px; border-radius: 34px; background: #111"><img src="${img("phone")}"></div>
-    <div class="cap" style="position:relative">Made for your phone</div>
+    <div class="crop" style="position:absolute; width: 392px; left: 32px; top: 32px; height: 540px; border-radius: 22px; background: #111"><img src="${img("practice")}"></div>
+    <div class="crop" style="position:absolute; width: 392px; left: 32px; top: 590px; height: 264px; border-radius: 22px; background: #111"><img src="${img("marked")}"></div>
+    <div class="cap" style="position:relative">Practice, now ten topics</div>
   </div>
 </div></body></html>`;
 

@@ -491,7 +491,12 @@ export function SelectContent({ className, children }: SelectContentProps) {
     const h = node.offsetHeight;
     const below = window.innerHeight - rect.bottom;
     const above = rect.top;
-    setPlacement(below < h + 16 && above > below ? "top" : "bottom");
+    // Axiom: inside a panel that scrolls (a phone's sheet), what goes past the scroller's top can't
+    // be reached, so the list only goes up when it fits there; below, the panel scrolls to it.
+    let scroller = trigger.parentElement;
+    while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const reach = scroller ? above - scroller.getBoundingClientRect().top + scroller.scrollTop : above;
+    setPlacement(below < h + 16 && above > below && reach >= h ? "top" : "bottom");
   }, [open, ctx.triggerId, setPlacement]);
 
   const isTop = ctx.placement === "top";

@@ -480,6 +480,7 @@ export function NotesApp({
     emit();
   };
 
+  const turn = useRef<ReturnType<Evaluate>>(Promise.resolve({ ok: true, text: "" }));
   const work = async (box: HTMLElement, approx: boolean) => {
     const input = (box.querySelector("[data-in]")?.textContent ?? "").replace(/​/g, "").trim();
     const out = box.querySelector<HTMLElement>("[data-out]");
@@ -489,7 +490,8 @@ export function NotesApp({
       emit();
       return;
     }
-    const r = await evaluate(input, approx);
+    // One box at a time: the next may use what this one stores.
+    const r = await (turn.current = turn.current.then(() => evaluate(input, approx)));
     out.textContent = r.text;
     out.toggleAttribute("data-error", !r.ok);
     // The warning that came with the result, for Show Warning Info.
@@ -542,11 +544,17 @@ export function NotesApp({
     insertHtml(mathBoxHtml({ math: "" }, true));
   };
 
+  /** Enter in a box: worked out, and left at once, since what's typed meanwhile is no part of it. */
+  const workOut = (box: HTMLElement, approx: boolean) => {
+    void work(box, approx);
+    stepOut(box);
+  };
+
   const evaluateHere = (approx: boolean) => {
     restore();
     const box = boxAtCaret();
     if (box) {
-      void work(box, approx).then(() => stepOut(box));
+      workOut(box, approx);
       return true;
     }
     return false;
@@ -953,7 +961,7 @@ export function NotesApp({
           // Enter in a box works it out (Ctrl+Enter for a decimal) and steps out of it; it never splits the box.
           e.preventDefault();
           e.stopPropagation();
-          if (box.dataset.math !== undefined) void work(box, e.ctrlKey || e.metaKey).then(() => stepOut(box));
+          if (box.dataset.math !== undefined) workOut(box, e.ctrlKey || e.metaKey);
           else after(box);
         }}
         onBlur={(e) => {

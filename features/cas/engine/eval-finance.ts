@@ -8,7 +8,6 @@
 import { mapAst, sym, type Ast } from "../math/ast";
 import { print } from "../math/print";
 import { evaluate, type EvalResult, type Giac, type Settings } from "./evaluate";
-import { loadStats } from "./eval-stats";
 import { finance, FINANCE, type FinanceArg, type FinanceValue } from "./finance";
 import { shownDecimal } from "./format";
 import { RENAME_IN, toGiac, translate } from "./translate";
@@ -159,24 +158,4 @@ export function numericFinance(a: Ast): boolean {
     return x;
   });
   return found;
-}
-
-/**
- * CopyVar stat.RegEqn,f1: how the regression wizard saves the equation. The
- * handheld's wizard pastes LinRegMx X,Y,1: CopyVar stat.RegEqn,f1:
- * stat.results, so f1 becomes the latest regression's
- * function, at full precision, and every Graphs page plots it. Other copies
- * aren't done here yet.
- */
-export async function copyVar(input: Extract<Ast, { k: "call" }>, giac: Giac, settings: Settings): Promise<EvalResult> {
-  const [from, to] = input.args;
-  if (!(input.args.length === 2 && from?.k === "sym" && from.name === "stat.regeqn" && to?.k === "sym"))
-    return { ok: false, input, error: "Error: Not available here yet" };
-  const store = await loadStats(giac);
-  if (!store?.regEqn) return { ok: false, input, error: "Error: Undefined variable" };
-  const def = await evaluate(`Define ${to.name}(x)=${store.regEqn}`, giac, { settings, nested: true });
-  if (!def.ok) return { ...def, input };
-  const n = /^f(\d+)$/.exec(to.name);
-  const output = sym("Done");
-  return { ok: true, input, output, outputText: print(output), definition: def.definition, regEqn: n ? { n: Number(n[1]), text: store.regEqn } : undefined };
 }

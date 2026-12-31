@@ -41,6 +41,139 @@
 
 ## Uncommitted
 
+## [v0.6.0](https://github.com/notnooob/axiom/compare/v0.5.0...v0.6.0) — 2026-12-31
+
+![Axiom 0.6: every solution of a sine equation in the Calculator; a Data & Statistics plot with its regression line, and the stat. variables it leaves in the var menu; a family of four graphs from one function; an ellipse with its exact foci and vertices; a folder that backs your documents up; and Practice with its ten topics and a question answered, round the words Axiom 0.6, answers you can count on](assets/changelog/v0.6.0/hero.png)
+
+We're excited to bring you Axiom 0.6, just in time for the new year. We put thousands of entries through a real CX II CAS and through Axiom, side by side, and fixed most of what didn't match, so the answers you practise with are much closer to the ones you'll see in the exam room. Draw a regression line and its results are there in every app, as `stat.r`, `stat.RegEqn` and the rest. Undo now works in spreadsheets and plots, your documents can back themselves up to a folder, and a whole Graphs page, sequences and 3D included, opens on your handheld. Here's what's new.
+
+### Results you can use anywhere
+
+- **A regression's results are variables:** Show a regression on a Data & Statistics plot and `stat.r`, `stat.r²`, `stat.RegEqn`, `stat.Resid` and the others are ready on your Calculator page, just as on the handheld. They follow the plot's data.
+- **The var menu shows everything:** Press **var** to see every variable in the problem, each with an icon for what it holds: a number, a list, a matrix, a function, a program or text. Pick one to type it.
+- **Every statistics command leaves its results:** One-variable statistics, tests, confidence intervals, ANOVA and all the regressions. `f1(x):=stat.RegEqn(x)` even follows your next regression.
+- **Keep more than one set:** Each result in a spreadsheet has its own group, `stat1.`, `stat2.` and so on. In the Calculator, `CopyVar stat.,stat1.` keeps a set for later.
+- **More that you can name:** The Finance Solver keeps its values as `tvm.n`, `tvm.pmt` and the rest. Plot Function, Plot Value and the movable line in Data & Statistics are `f1`, `v1` and `m1`. Polar, parametric, relation and 3D graphs work in the Calculator as `r1(θ)`, `x1(t)`, `rel1(x,y)` and `z1(x,y)`.
+- **Python joins in:** `store_value`, `store_list`, `recall_value`, `recall_list` and `eval_function` share variables between your program and the calculator.
+
+### Answers like the handheld's
+
+- **The handheld's own form:** Many more answers are written the way the handheld writes them. `tan(x)·cos(x)` is sin(x), derivatives keep their brackets, and typing one decimal no longer turns every other number in the answer into one.
+- **Every solution, not just the first:** `solve(sin(x)=0.3,x)` gives the whole family, and with a domain it tells you which n count. `fMin` and `fMax` of a repeating function give every place too.
+- **Solve that shows its conditions:** `solve(y=(x-0.5)^2+3,x)` comes with y≥3, and no solution that breaks its own condition is ever shown.
+- **Conditions you can keep:** Store `x=1 and y=2` or a whole `solve(…)` in a variable, then use it with `x+y|w`. Conditions join up as well: `x>1 and x<5` is 1<x<5.
+- **About 80 more Catalog functions:** `nand`, `nor`, `⇒`, `getType`, `format`, `ifFn`, `centralDiff`, `avgRC`, `invBinom`, `rk23` and more, each with its own Catalog entry.
+- **Quicker matrices:** Type `[1,2;3,4]`. The element-by-element operators `.+ .− .* ./ .^` work, and so does `u1(5)` for a term of a sequence you've graphed.
+- **Type as fast as you like:** Anything you type while the calculator is working waits its turn, so nothing is lost or run together. **Esc** stops a long calculation or program.
+- **Algebra and calculus in the handheld's form:** Factored answers, logarithms put together as one, antiderivatives, tangent and normal lines, and general trig solutions now read as they do on the handheld.
+
+### Graphs and Geometry
+
+- **A family of graphs from one function:** `f1(x)={1,2,3}·x` draws a graph for each number, up to 16. Use a list variable, and the family follows it as you change it.
+- **Pictures behind your graph:** Put a photo on a Graphs or Geometry page with **doc ▸ Insert ▸ Image**, then fit a curve to it.
+- **Marks that follow the graph:** Zeros, maximums, intersections, areas and slopes move with the graph when you edit it or drag a slider. **dy/dx** leaves its point and slope on the page.
+- **Colour that means something:** **Set Conditions** can now pick an object's line and fill colour from an expression, on functions, relations, curves, sequences, drawings, text and 3D graphs.
+- **Exact conics:** **Analyze Conics** gives exact answers such as (√(7),0), with axes, directrices and asymptotes labelled with their equations.
+- **Plane Geometry is its own space:** It keeps its own drawings in cm, apart from what's drawn on the graph, as on the handheld.
+- **Transformed shapes have their own points:** Reflect or rotate a triangle and its corners come too, named A′, B′ and C′.
+- **Numbers, names and colours match the handheld's:** New graphs take its colour order, points and measurements sit where it puts them, and Display Digits has Auto.
+- **Labels where you click:** Label a line, circle or shape and its name goes where you point. Drag it to move it.
+- **Conditions on the axes:** Set Conditions can show, hide or colour the axes, their names and their numbers.
+- **Relations look right:** A relation's label shows its equation with real fractions and powers.
+
+### Your work is safer
+
+- **Undo in spreadsheets and plots:** **Ctrl+Z** and **Ctrl+Y** now work on Lists & Spreadsheet and Data & Statistics pages, one step at a time. Your lists go back too, so graphs and calculations follow. What you draw on a graph can be undone as well.
+
+:::board 8
+
+- **Automatic backup to a folder:** Pick a folder in **Settings ▸ Backup**, and Axiom keeps a copy of every saved document there, a few seconds after each save. It never deletes anything in that folder. To restore, drop the files back onto Axiom. This needs Chrome or Edge on a computer.
+
+:::board 11
+
+- **A nudge when you need one:** If you have work that isn't backed up, Axiom reminds you, at most every two weeks. You can turn that off in the same place.
+- **Paste from Excel or Google Sheets:** A copied column or block now fills one cell per value, with **Ctrl+V** or the menus' Paste.
+
+:::board 9
+
+### Your .tns files and your handheld
+
+- **The rest of a Graphs page:** Sequences, differential equations, 3D graphs, drawings, pictures, Analyze Graph's results and conditions now save to .tns and open on a TI-Nspire. Sliders move your graphs there too.
+
+:::board 10
+
+- **More of a Geometry page:** Coordinates, equations, sliders, measurement transfers, conics and conditions go across, and still follow what they're built on.
+- **Nothing gets overwritten by surprise:** Before Axiom saves over a document on your handheld, it checks whether that copy has changed, and asks. Sync shows documents that changed on both sides, and documents you rename or move stay linked.
+- **Two files that froze the handheld are fixed:** a dot chart of categories and a histogram split by categories.
+
+### Practice and Teacher Kit
+
+- **[Practice](#addon:practice) covers ten topics:** Trigonometry, Logarithms, Probability, Statistics and Matrices join the first five.
+
+:::board 12
+
+- **Learn from your mistakes:** A question you get wrong waits in **Review** until you answer it right without looking.
+- **[Teacher Kit](#addon:teacher) sets the angle:** Give a question Radians or Degrees, and every answer is marked in that unit, whatever the student's calculator is set to.
+
+### Fixed
+
+- Integrals to ∞ or past a pole give ∞, −∞ or undef. `∫(1/x^2,x,-1,∞)` was −1.
+- Piecewise functions work in limits, sums, derivatives and integrals, so you can solve for a median.
+- Binomial, geometric and Poisson probabilities are 0 for what can't happen.
+- `factor(x^4-1.)` no longer loses a factor, and `cPolyRoots` no longer loses complex roots.
+- `nSolve` gives the same answer every time, and never gives a root of ℯ^x=0.
+- Real mode refuses every answer that isn't real.
+- Products to ∞ are worked out as limits: `Π((k+1)/k,k,1,∞)` is ∞.
+- `tangentLine(log(x),x,2)` works, and a variable called e stays e in a sum of fractions.
+- Units work inside your own functions: with `g(x):=2_m*x`, `g(3)` is 6 m.
+- `nCr`, `nPr`, `gcd` and the distributions work through a list.
+- A function with ° in it, or with a derivative or integral, is right after the angle setting changes.
+- A graph that uses your own variable is right whatever the variable is called.
+- A sequence can use another sequence.
+- A Graphs page with its own Graphing Angle is drawn and traced in it.
+- What you draw on a graph follows both axes, so a circle becomes an ellipse when the scales differ.
+- Several loci on one page no longer freeze Axiom.
+- A document shared while tracing opens with its curves.
+- Settings and the add-on store can be reached at every width in every theme, and add-ons open beside the screen on a phone held sideways.
+- Faded text is easier to read in every theme, above all in Paper.
+- Tab stays inside an open dialog, and closing it puts you back where you were.
+- Escape at Save As keeps your document open.
+- When one of several files can't be read, the others are still added.
+- Many more details of .tns files come through both ways: labels and where they sit, axes and settings, programs with ʳ or ᵍ, and plots of lists worked out from others.
+- A menu opened just as another closes no longer stays invisible.
+- `v_i:=2.5` stored 2, as did any name ending in `_d`, `_f`, `_i`, `_l`, `_s` or `_v`.
+- Square matrices work in functions such as `√` and `sin`, and the t distribution takes fractional degrees of freedom.
+- Exact mode gives fractions from `normCdf`, `eigVl` and unit conversions.
+- A spreadsheet cell linked to a variable no longer rounds it.
+- Dragging a label or measurement on a Geometry page is one undo step.
+
+### Good to know
+
+- **`[[1,2],[3,4]]` is now a Syntax error,** as on the handheld. Type `[1,2;3,4]` or `[[1,2][3,4]]`. Practice and Teacher Kit still accept it.
+- **Transformations take the centre, mirror or vector first,** then the shape, as on the handheld.
+- **More is refused, as on the handheld:** `true*3`, storing over a graphed function, `i` or `π` as a variable, and a function given the wrong kind of value, such as `dim(65)`. Saved documents still open and work. A program that uses `i` as a variable needs it renamed before you store it again.
+- **Geometry Angle on Auto follows your document's angle,** so an angle stored on a Radian page is now in radians.
+- **A few things still can't go to .tns,** such as a second page's different differential equations. Axiom names anything it leaves out when you save.
+- **Deleting a graph deletes its function,** as on the handheld, so `f1(2)` no longer works once f1's graph is gone.
+
+### Under the hood
+
+- Engine: a function's typed definition is kept beside it as `src_<name>_` (`engine/eval-source.ts`), and conditions are `engine/conditions.ts`, `eval-conditions.ts` and `eval-given.ts`. The Catalog's additions are `engine/catalog-functions.ts` and `eval-catalog.ts`. How an answer is written has files of its own (`mixed.ts`, `phase.ts`, `trig.ts`, `eval-quotient.ts`, `eval-derivative.ts`, `eval-integral.ts`).
+- `scripts/check-cas-correctness.mjs` loads the calculator through Vite, and `npm test` runs a short version of it.
+- Handheld: `link/seen.ts` remembers what the handheld's file was when both sides last matched, and every write there reads the file back first.
+- Undo: `state/undo.ts` records a sheet's and a plot's steps, and `settleUndo` in `cas-app.tsx` brings the engine's variables back in step. Spreadsheet recalculation and variable-following (`recalcLists`, `followLists`) share one queue, and an out-of-date run no longer writes over newer cells.
+- Backup: `files/backup-plan.ts`, `files/backup-folder.ts`, `files/backup.ts` and `screen/backup-settings.tsx`; Back Up Everything shares the first. PRIVACY.md and /privacy cover the folder.
+- `.tns`: `tns/geographer-write.ts` writes sequences, custom plots and the problem's system of differential equations, `tns/graph3d.ts` writes and reads 3D Graphing, `tns/marks.ts` what Analyze Graph, Conics and dy/dx marked, and `tns/geometry-write.ts` a Geometry page and what's drawn on a graph; `tns/geographer.ts` reads them. Hidden objects an export adds are in `HELPER_COLOUR`, and `withoutHelpers` folds them back.
+- Geometry: `resolve()` in `geometry/model.ts` works a locus out from only what its traced point depends on. `graphAngleOf` and `geoAngleOf` are the only places a page's angle is worked out, and `CasEngine.giacIn(angle)` runs commands in it.
+- Graphs: `graphs/surd.ts` holds exact square-root arithmetic for `graphs/conics.ts`, and `refused3d` in `graphs/view3d.ts` says what a 3D graph can't use.
+- `engine/eval-families.ts` (every solution of a trig equation), `engine/eval-extremum.ts` (`fMin` and `fMax`) and `engine/eval-parts.ts` (`expr`, `string`, functions over a list) are new. `scripts/check-cas-correctness.mjs` runs as it is again, expects what the handheld answers for a stored variable, and checks `fMin` and `fMax` of repeating functions.
+- The first-visit keypad chooser (`screen/keypad-choice.tsx`) is valid markup.
+- Practice: marking is in `practice/mark.ts`, and `AXIOM_BENCH=1 npx vitest run features/cas/addons/practice/mark` checks it on the real engine.
+- Statistics: `engine/stat-members.ts` is what a statistics command leaves. The document keeps one line for each group, and running it makes every variable. `data/stat-vars.ts` gives a plot's regression as its command, `data/plotted.ts` names what else is plotted, and `graphs/variables.ts` lists a page's graphs as functions. The var menu is `menus/variables.ts`.
+- `engine/eval-arguments.ts` is the table of what each Catalog function takes, checked only as an entry is typed. `engine/eval-square.ts` works out functions of a matrix, and `engine/eigen.ts` gives eigenvectors the handheld's signs.
+- `.tns`: dotted variables (`stat.`, `tvm.`, `run1.`) go both ways through `tns/sym.ts`.
+- `scripts/make-release-hero.mjs` draws 0.6.0's hero from the running app.
+
 ## [v0.5.0](https://github.com/notnooob/axiom/compare/v0.4.1...v0.5.0) — 2026-12-13
 
 ![Axiom 0.5: units of measure converted in the Calculator; Math Actions in the ctrl menu; a saddle in 3D Graphing; a Graphs page traced to its maximum and a Geometry construction, both of which now save to .tns; Notes maths boxes drawn in 2D; and the compact keypad on a phone, round the words Axiom 0.5, closer to the handheld](assets/changelog/v0.5.0/hero.png)

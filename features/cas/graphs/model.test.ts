@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Tests for the Graphs model's pure helpers.
 import { describe, expect, it } from "vitest";
-import { autoScale, dataWindow, endNumber, fitLastX, fitOvershoot, fitWindow, isStandardWindow, marksAfterEdit, placePointLabels, STANDARD, windowInput, windowNumber, windowText, windowValue, withAutoScales, zoomAbout, zoomed } from "./model";
+import { chars } from "../math/tree";
+import { autoScale, dataWindow, endNumber, fitLastX, fitOvershoot, fitWindow, isStandardWindow, labelRow, pageNumber, placePointLabels, relationMarks, sameMark, STANDARD, tickNumber, windowTick, windowInput, windowNumber, windowText, windowValue, withAutoScales, zoomAbout, zoomed, belowOthers } from "./model";
 
 describe("placePointLabels", () => {
   type Box = { left: number; top: number; w: number };
@@ -30,23 +31,91 @@ describe("placePointLabels", () => {
   });
 });
 
-describe("marksAfterEdit", () => {
-  const page = {
-    functions: [
-      { n: 1, text: "x^2-4" },
-      { n: 2, text: "x" },
-    ],
-    marks: [
-      { kind: "point" as const, fn: 1, x: 2, y: 0 },
-      { kind: "point" as const, fn: 2, x: 0, y: 0 },
-      { kind: "area" as const, fn: 2, other: 1, a: 0, b: 1, value: 1 },
-    ],
-  };
-  it("drops the old function's points and areas when it changes", () => {
-    expect(marksAfterEdit(page, 1, "x^2-9")).toEqual([page.marks[1]]);
+describe("placePointLabels with labels as wide as a tilted conic's", () => {
+  type Box = { left: number; top: number; w: number; h: number };
+  const apart = (a: Box, b: Box) => a.left >= b.left + b.w || b.left >= a.left + a.w || a.top >= b.top + b.h || b.top >= a.top + a.h;
+  // x²+x·y+3·y²=9's vertices and foci on a page 640 by 424, each written with roots of roots.
+  const pts = [[419, 236, 395, 62], [221, 188, 395, 62], [404, 232, 325, 62], [236, 192, 325, 62]].map(([x, y, w, h]) => ({ x: x!, y: y!, w: w!, h: h! }));
+
+  it("goes farther out sooner than over another label, a dot or the graph's own name, and says so", () => {
+    const name = { left: 396, top: 180, w: 222, h: 28 };
+    const at = placePointLabels(pts, 640, 424, 4.5, [name]);
+    const boxes = at.map((a, i) => ({ left: a.left, top: a.top, w: pts[i]!.w, h: pts[i]!.h }));
+    boxes.forEach((b, i) => {
+      expect(b.left >= 0 && b.top >= 0 && b.left + b.w <= 640 && b.top + b.h <= 424).toBe(true);
+      expect(apart(b, name)).toBe(true);
+      for (const p of pts) expect(apart(b, { left: p.x - 4, top: p.y - 4, w: 8, h: 8 })).toBe(true);
+      for (const c of boxes.slice(i + 1)) expect(apart(b, c)).toBe(true);
+    });
+    expect(at.some((a) => a.far)).toBe(true);
   });
-  it("keeps everything when the expression is the same", () => {
-    expect(marksAfterEdit(page, 1, "x^2-4")).toBe(page.marks);
+
+  describe("with more of them than there's room for (everything about a tilted hyperbola)", () => {
+    const name = { left: 366, top: 8, w: 274, h: 28, must: true };
+    const line = (y1: number, y2: number, w: number) => ({ x: 0, y: 0, w, h: 60, along: [0, y1, 640, y2] as [number, number, number, number] });
+    const crowd = [
+      { x: 316, y: 206, w: 88, h: 48 },
+      ...pts,
+      line(77, 340, 260), line(424, 0, 270), line(424, 40, 470), line(380, 0, 470), line(380, 30, 230), line(300, 60, 230),
+      { x: 410, y: 167, w: 214, h: 60 }, { x: 222, y: 244, w: 214, h: 60 },
+    ].map((p, i) => ({ ...p, i, drop: i > 10 ? "latus rectum" : `${i}` }));
+    const at = placePointLabels(crowd, 640, 424, 4.5, [name]);
+    const boxes = at.flatMap((a, i) => (a.hidden ? [] : [{ left: a.left, top: a.top, w: crowd[i]!.w, h: crowd[i]!.h }]));
+
+    it("leaves some out, so the rest can be read, and none covers the graph's name", () => {
+      const over = (a: Box, b: Box) => Math.max(0, Math.min(a.left + a.w, b.left + b.w) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.top + a.h, b.top + b.h) - Math.max(a.top, b.top));
+      expect(boxes.length).toBeGreaterThan(5);
+      boxes.forEach((b, i) => {
+        for (const c of [name, ...boxes.slice(i + 1)]) expect(over(b, c)).toBeLessThanOrEqual(0.05 * Math.min(b.w * b.h, c.w * c.h));
+      });
+    });
+
+    it("leaves out a length said twice first, then what was marked longest ago", () => {
+      // Room for two of these three.
+      const left = (drops: string[]) => placePointLabels(drops.map((drop, i) => ({ x: 110, y: 65, w: 214, h: 60, i, drop })), 222, 130, 1).map((a) => !!a.hidden);
+      expect(left(["focus", "latus rectum", "latus rectum"])).toEqual([false, true, false]);
+      expect(left(["focus", "axis", "latus rectum"])).toEqual([true, false, false]);
+    });
+
+    it("leaves nothing out that has room, nor a label that may not be", () => {
+      expect(placePointLabels(crowd.slice(0, 3), 640, 424, 4.5, [name]).some((a) => a.hidden)).toBe(false);
+      expect(placePointLabels(crowd.map(({ drop: _, ...p }) => p), 640, 424, 4.5, [name]).some((a) => a.hidden)).toBe(false);
+    });
+  });
+
+  it("writes a line's equation beside the line, somewhere clear", () => {
+    const lines = [[0, 140, 640, 290], [270, 424, 370, 0]].map((e) => ({ x: 0, y: 0, w: 130, h: 30, along: e as [number, number, number, number] }));
+    const at = placePointLabels(lines, 640, 424, 4.5, [{ left: 340, top: 90, w: 300, h: 60 }]);
+    const [a, b] = at.map((p) => ({ ...p, w: 130, h: 30 }));
+    expect(apart(a!, b!)).toBe(true);
+    expect(apart(b!, { left: 340, top: 90, w: 300, h: 60 })).toBe(true);
+  });
+});
+
+describe("belowOthers (a relation's or a curve's label where a function's already is)", () => {
+  const f3 = { left: 397, top: 40, w: 130, h: 50 };
+  it("goes below what's there, and what's below that", () => {
+    const f4 = { left: 420, top: 95, w: 80, h: 20 };
+    expect(belowOthers({ left: 397, top: 10, w: 160, h: 50 }, [f4, f3], 424)).toEqual({ left: 397, top: 115 });
+  });
+  it("stays put where it's clear, or where there's no room below", () => {
+    expect(belowOthers({ left: 200, top: 10, w: 160, h: 50 }, [f3], 424)).toEqual({ left: 200, top: 10 });
+    expect(belowOthers({ left: 397, top: 10, w: 160, h: 50 }, [f3], 120)).toEqual({ left: 397, top: 10 });
+  });
+});
+
+describe("what Analyze Conics marked", () => {
+  const focus = (rel: number, x: number) => ({ kind: "point" as const, fn: 0, rel, x, y: 0, title: "focus" });
+  const axis = { kind: "line" as const, rel: 1, a: 0, b: 1, c: 0, title: "axis of symmetry" };
+  it("goes with the relation it was found on, and leaves another's and a function's", () => {
+    const zero = { kind: "point" as const, fn: 1, x: 2, y: 0 };
+    expect(relationMarks([focus(1, 3), axis, focus(2, 3), zero], 1)).toEqual([focus(2, 3), zero]);
+  });
+  it("is the same mark again when the item is picked twice", () => {
+    expect(sameMark(focus(1, 3), focus(1, 3 + 1e-12))).toBe(true);
+    expect(sameMark(focus(1, 3), focus(1, -3))).toBe(false);
+    expect(sameMark(axis, { ...axis })).toBe(true);
+    expect(sameMark(axis, { ...axis, title: "asymptote" })).toBe(false);
   });
 });
 
@@ -151,11 +220,69 @@ describe("Zoom – In and Out to 14 digits (checked on a real CX II CAS)", () =>
   });
 });
 
+describe("pageNumber (checked on a real CX II CAS)", () => {
+  const shown = (digits: string | undefined, ...vs: number[]) => vs.map((v) => pageNumber({ gsettings: { digits } }, v));
+  it("keeps Fix's places, going to scientific form where they'd show nothing or there are over 12 digits", () => {
+    expect(shown("Fix 1", 0.9, -1.73, 0, 1e-16, 0.045, 11111111.01, 1.11111e13)).toEqual(["0.9", "-1.7", "0.0", "0.0", "4.5E-2", "11111111.0", "1.1E+13"]);
+    expect(shown("Fix 5", 0.9, 1.11111e-5, 11111111.01)).toEqual(["0.90000", "0.00001", "11111111.0100"]);
+    expect(shown("Fix 0", 0.9, -1.73, 9e11)).toEqual(["9.E-1", "-2.", "900000000000."]);
+  });
+  it("in Float n goes to scientific form from 10^n up and under 10^−n, and keeps at most n places between", () => {
+    expect(shown("Float 4", 11111111.01, 99999.61, 12345.678, 9999.61, 9994.123, 1234.5678, 99.9961)).toEqual(["1.111E+7", "1E+5", "1.235E+4", "10000", "9994", "1235", "100"]);
+    expect(shown("Float 4", 0.12345678, 0.0123456, 0.000123456, 0.0000523456, -1.23456e-9)).toEqual(["0.1235", "0.0123", "0.0001", "5.235E-5", "-1.235E-9"]);
+    expect(shown("Float", 11111111.01, 999999.43, 0.0123456, 0.00000123456, 1.23456e12)).toEqual(["1.11111E+7", "999999", "0.012346", "0.000001", "1.23456E+12"]);
+    expect(shown("Float 2", 1234.5, 99.9961, 9999.61, -0.017636571, 0.00123)).toEqual(["1.2E+3", "100", "1E+4", "-0.02", "1.2E-3"]);
+    expect(shown("Float 12", 11111111.012, 0.0000523456)).toEqual(["11111111.012", "0.0000523456"]);
+  });
+  it("is Float 4 unless chosen, and Float alone is 6", () => {
+    expect([shown(undefined, 8.60232526), shown("Float 3", 8.60232526), shown("Float", 8.60232526)]).toEqual([["8.602"], ["8.6"], ["8.60233"]]);
+  });
+});
+
+describe("labelRow (checked on a real CX II CAS)", () => {
+  const label = (text: string, digits?: string) => labelRow(chars(text), digits).map((n) => (n.t === "ch" ? n.c : "?")).join("");
+  it("writes an expression's decimals to the page's digits, and its whole numbers as they are", () => {
+    expect([label("5.123456+0.0123456*x"), label("-1.2E7*x"), label("4E14+1000000.*x"), label("2.50-1.5E-8*x"), label("12000000*x+v1")]).toEqual(["5.123+0.0123*x", "-1.2E7*x", "4.E14+1.E6*x", "2.5-1.5E−8*x", "12000000*x+v1"]);
+    expect([label("-1.2E7*x", "Fix 1"), label("4E14+x/12345678.9", "Fix 1"), label("0.0123456*x", "Fix 4")]).toEqual(["-12000000.0*x", "4.0E14+x/12345678.9", "0.0123*x"]);
+  });
+  it("and those in a power or a fraction", () => {
+    const row = labelRow([...chars("x"), { t: "sup", exp: chars("2.718281828") }, { t: "frac", num: chars("1.00001"), den: [] }], "Float 4");
+    expect(row).toEqual([...chars("x"), { t: "sup", exp: chars("2.718") }, { t: "frac", num: chars("1."), den: [] }]);
+  });
+});
+
 describe("endNumber (checked on a real CX II CAS)", () => {
+  it("goes to scientific form from 100000 up and under 0.0001, and to two figures below 1", () => {
+    expect([1e8, 6.6e14, -123456.789, 99999.994, -99999.999, 12345.678, 5e4].map(endNumber)).toEqual(["1E+8", "6.6E+14", "-1.23E+5", "99999.99", "-1E+5", "12345.68", "50000"]);
+    expect([0.123456, -0.0123456, 0.0101, 0.00012345, 1.23456e-5, 0].map(endNumber)).toEqual(["0.12", "-0.012", "0.01", "0.00012", "1.23E-5", "0"]);
+  });
+  it("writes a tick spacing the student set to the page's digits, one it picked as an end", () => {
+    const tick = (xscl: number, digits?: string, fixed = true) => tickNumber({ window: { ...STANDARD, xscl, fixed: { x: fixed } }, gsettings: { digits } }, "x");
+    expect([tick(2.34567), tick(1234.567), tick(12345.67), tick(123456.7), tick(1), tick(2.34567, "Fix 1"), tick(1e7, undefined, false)]).toEqual(["2.346", "1235.", "1.235E4", "1.23E+5", "1", "2.3", "1E+7"]);
+  });
+  it("rounds an analytic window's first tick as measured from its low end", () => {
+    expect([windowTick(2.345, -20.996), windowTick(2.345, -10.365), windowTick(2.355, -10.385), windowTick(1.115, -7.375), windowTick(1.255, -7.625), windowTick(1.23456e-5, -1e9)]).toEqual(["2.34", "2.35", "2.36", "1.12", "1.25", "1.23E-5"]);
+  });
   it("writes an axis end to two decimal places", () => {
     expect([endNumber(40 / 3), endNumber(4.1887902047864), endNumber(-13.0012137898067), endNumber(107.0197745302515), endNumber(42.6), endNumber(-64), endNumber(-2 * Math.PI * 2)]).toEqual([
       "13.33", "4.19", "-13", "107.02", "42.6", "-64", "-12.57",
     ]);
+  });
+  it("writes one below 0.1 to two figures, and a very large or small one as a power of ten", () => {
+    expect([-20.484, 0.123456, -0.04567, 0.00712, 0.0007123, 0.00004123, -0.00002, 54321.6, -200000, 543216, 0, -0.0001].map(endNumber)).toEqual([
+      "-20.48", "0.12", "-0.046", "0.0071", "0.00071", "4.12E-5", "-2E-5", "54321.6", "-2E+5", "5.43E+5", "0", "-0.0001",
+    ]);
+  });
+});
+
+describe("tickNumber (checked on a real CX II CAS)", () => {
+  it("writes the first tick's number in the page's Display Digits", () => {
+    const at = (digits?: string) => (v: number) => tickNumber({ window: { ...STANDARD, yscl: v, fixed: { x: true, y: true } }, gsettings: { digits } }, "y");
+    expect([1, 2.345, 123.456, 0.03125, 0.00123, 0.00012345, 0.0000123456, 0.00001, 1234.567, 12345.67, 20000, 120000].map(at())).toEqual([
+      "1", "2.345", "123.5", "0.0313", "0.0012", "0.0001", "1.2E-5", "1.E-5", "1235.", "1.235E4", "20000", "1.2E+5",
+    ]);
+    expect([1.2345678, 12345.67].map(at("Float 6"))).toEqual(["1.23457", "12345.7"]);
+    expect([2.5, 0.25, 12300].map(at("Fix 3"))).toEqual(["2.500", "0.250", "12300"]);
   });
 });
 

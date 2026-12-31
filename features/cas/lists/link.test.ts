@@ -117,6 +117,16 @@ describe("linked cells", () => {
     expect(refused.refused).toEqual(["q"]);
   });
 
+  it("links to a statistic, and leaves the digits it has beyond those shown", async () => {
+    expect(linkOf("stat.x̄:=5")).toEqual({ name: "stat.x̄", body: "5" });
+    expect(linkOf("stat.r²:=0.5")).toEqual({ name: "stat.r²", body: "0.5" });
+    const ran: string[] = [];
+    const engine: Evaluate = async (text) => (ran.push(text), { ok: true, text: "0.987878", definitions: [] });
+    const r = await recalc(page([{ cells: ["stat.r:=0.987878"] }]), engine);
+    expect(r.page.cols[0]!.values).toEqual(["0.987878"]);
+    expect(ran.filter((t) => t.includes(":="))).toEqual([]);
+  });
+
   it("lets go of a variable that's deleted, keeping its last value", () => {
     const p = page([{ cells: ["s:=5"], values: ["5"] }]);
     expect(followVariables(p, () => null).page.cols[0]!.cells).toEqual(["5"]);

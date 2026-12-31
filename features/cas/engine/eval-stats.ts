@@ -8,13 +8,14 @@
 import { mapAst, parse, sym, type Ast } from "../math/ast";
 import { print } from "../math/print";
 import type { EvalResult, Giac, Settings } from "./evaluate";
+import { defines } from "./eval-parts";
 import { EngineError, formatFloat } from "./format";
 import {
+  decimalText,
   frequencies,
   meanInterval,
   meanTest,
-  memberName,
-  oneVar,
+  fiveNumSummary, oneVar,
   propInterval,
   propStatistic,
   propTest,
@@ -28,7 +29,9 @@ import {
   type StatRow,
 } from "./stats";
 import { corrMat, statProcedure, TEST_COMMANDS, type Arg } from "./stats-tests";
-import { translate } from "./translate";
+import { decodeSource, sourceVar } from "./program";
+import { isMatrix, packStats, paramsOf, resultRows, statCommands, statParts, storeOf, unpackStats, valueAst, type StatStore } from "./stat-members";
+import { giacName, toGiac, translate, userName } from "./translate";
 
 /**
  * OneVar, TwoVar and the regressions. Lists can be typed ({1,2,3}) or named;
@@ -79,6 +82,7 @@ export async function statistics(input: Extract<Ast, { k: "call" }>, giac: Giac,
      * regression wizard saves RegEqn with CopyVar, not with a 4th argument).
      * A Category with no Include after it is ignored, as it was before.
      */
+    let left: boolean[] | null = null;
     const included = async (xs: number[], freq: number[] | number, category?: Ast, include?: Ast) => {
       const codes = async (a: Ast) => {
         const v = await values(a).catch(() => undefined);
@@ -89,7 +93,8 @@ export async function statistics(input: Extract<Ast, { k: "call" }>, giac: Giac,
       const inc = include && (await codes(include));
       if (!cat || !inc) return freq;
       if (cat.length !== xs.length) throw new EngineError("Error: Sizes do not match");
-      return frequencies(xs, freq).map((w, i) => (inc.includes(cat[i]!) ? w : 0));
+      left = cat.map((c) => !inc.includes(c));
+      return frequencies(xs, freq).map((w, i) => (left![i] ? 0 : w));
     };
     // From a list: its mean, size and sample sd, weighted by an optional frequency list.
     const fromData = (xs: number[], f: number[] | number | undefined) => {
@@ -175,6 +180,9 @@ export async function statistics(input: Extract<Ast, { k: "call" }>, giac: Giac,
       const args: Arg[] = [];
       for (const a of input.args) args.push(await arg(a));
       result = statProcedure(input.f, args);
+      const [xs, ys, , f] = args as [number[], number[], Arg, number[] | number | undefined];
+      if (input.f === "SinReg") result.extra = [["XReg", xs], ["YReg", ys]];
+      if (input.f.startsWith("Logistic")) result = withData(result, xs, ys, f ?? 1);
     } else if (input.f === "OneVar") {
       const first = await values(a0);
       // OneVar n, List1, …, Listn (the wizard's Num of Lists): each list's results, a column of the table each.
@@ -182,21 +190,23 @@ export async function statistics(input: Extract<Ast, { k: "call" }>, giac: Giac,
         const each: StatResult[] = [];
         for (const a of input.args.slice(1)) each.push(oneVar(asList(await values(a))));
         result = each[0]!;
-        const definition = await storeStats(result, giac);
-        const output: Ast = {
-          k: "mat",
-          rows: result.rows.map(([label], i) => [{ k: "str", v: label }, ...each.map((r) => statCell(r.rows[i]![1], settings.digits, (v) => listAst(v, settings.digits)))]),
-        };
+        // The title is on the first column alone.
+        const also = each.slice(1).map((r) => r.rows.map(([, v], i) => (i ? v : "_____")));
+        const definition = await storeStats(result, giac, also);
+        const output: Ast = { k: "mat", rows: result.rows.map(([label, v], i) => [{ k: "str", v: label }, ...[v, ...also.map((c) => c[i]!)].map((x) => statCell(x, settings.digits, (l) => listAst(l, settings.digits)))]) };
         return { ok: true, input, output, outputText: print(output), definition };
       }
       // OneVar List[, Freq[, Category, Include]].
       const xs = asList(first);
       result = oneVar(xs, await included(xs, (await values(a1)) ?? 1, a2, a3));
+    } else if (input.f === "FiveNumSummary") {
+      const xs = asList(await values(a0));
+      result = fiveNumSummary(xs, await included(xs, (await values(a1)) ?? 1, a2, a3));
     } else {
       // TwoVar and the regressions: X, Y[, [Freq][, Category, Include]].
       const [xs, ys] = [asList(await values(a0)), asList(await values(a1))];
       const freq = await included(xs, (await values(a2)) ?? 1, a3, a4);
-      result = input.f === "TwoVar" ? twoVar(xs, ys, freq) : regression(input.f, xs, ys, freq);
+      result = input.f === "TwoVar" ? twoVar(xs, ys, freq) : withData(regression(input.f, xs, ys, freq), xs, ys, freq, left);
     }
     const definition = await storeStats(result, giac);
     const output = statTable(result.rows, settings.digits, (v) => listAst(v, settings.digits));
@@ -220,14 +230,7 @@ const numCell = (v: number, digits: number): Ast => {
   return shown !== "0." && Number(full) !== Number(shown) ? { k: "num", v: shown, full } : { k: "num", v: shown };
 };
 
-/** |v| written out in full, still a decimal (11., not 11): the digits stat.x̄ and the other results keep. */
-function decimalText(v: number): string {
-  const t = String(Math.abs(v)).replace("e+", "E").replace("e", "E");
-  return /[.E]/.test(t) ? t : `${t}.`;
-}
 const listAst = (v: number[], digits: number): Ast => ({ k: "list", items: v.map((x) => numCell(x, digits)) });
-
-const isMatrix = (v: StatRow[1]): v is number[][] => Array.isArray(v) && Array.isArray(v[0]);
 
 /** The results as the two-column matrix stat.results is: [["Title",…]["x̄",22.6364]…]. */
 function statTable(rows: StatRow[], digits: number, list: (v: number[]) => Ast): Ast {
@@ -239,106 +242,85 @@ function statCell(v: StatRow[1], digits: number, list: (v: number[]) => Ast): As
   return typeof v === "string" ? { k: "str", v } : isMatrix(v) ? { k: "mat", rows: v.map((r) => r.map((x) => numCell(x, digits))) } : Array.isArray(v) ? list(v as number[]) : numCell(v, digits);
 }
 
-/**
- * The latest statistics results, kept in Giac so that a restart's replay of
- * the definitions brings them back and clearing the calculator clears them:
- * stats.ts's rows and the regression equation, as JSON in a base64 string
- * (Giac rewrites some characters inside its strings, a brace among them).
- */
-const STAT_STORE = "stat_results_";
-type StatStore = { rows: StatRow[]; regEqn?: string };
+/** A regression with the data it used, stored as stat.XReg, stat.YReg and stat.FreqReg: undef (the handheld's void) where Category and Include left a pair out, in the residuals too. */
+function withData(r: StatResult, xs: number[], ys: number[], freq: number[] | number, left: boolean[] | null = null): StatResult {
+  const used = (v: number[]) => (left ? v.map((x, i) => (left[i] ? NaN : x)) : v);
+  return {
+    ...r,
+    rows: r.rows.map(([label, v]): StatRow => (/^Resid/.test(label) ? [label, used(v as number[])] : [label, v])),
+    extra: [["XReg", used(xs)], ["YReg", used(ys)], ["FreqReg", used(frequencies(xs, freq))]],
+  };
+}
 
-async function storeStats(result: StatResult, giac: Giac): Promise<string> {
-  const json = JSON.stringify({ rows: result.rows, regEqn: result.regEqn } satisfies StatStore, (_, v: unknown) =>
-    typeof v === "number" && !Number.isFinite(v) ? null : v,
-  );
-  let bytes = "";
-  for (const b of new TextEncoder().encode(json)) bytes += String.fromCharCode(b);
-  const definition = `${STAT_STORE}:="${btoa(bytes)}"`;
-  await giac(definition);
+/** The latest statistics results, kept as variables (stat-members.ts): the definition that makes them, for the document. */
+async function storeStats(result: StatResult, giac: Giac, also?: StatStore["also"]): Promise<string> {
+  const definition = packStats({ rows: result.rows, regEqn: result.regEqn, ...(also && { also }), ...(result.extra && { extra: result.extra }) });
+  await giac(statCommands(definition));
   return definition;
 }
 
-export async function loadStats(giac: Giac): Promise<StatStore | null> {
-  const raw = (await giac(STAT_STORE)).trim();
-  const m = /^"([A-Za-z0-9+/=]*)"$/.exec(raw);
-  if (!m) return null;
-  const store = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m[1]!), (c) => c.charCodeAt(0)))) as StatStore;
-  // Infinity and NaN went into the JSON as null; both show as undef.
-  for (const row of store.rows) if (row[1] === null) row[1] = NaN;
-  return store;
+/** The results a statistics command left in stat., or in the group CopyVar copied them to. */
+export async function loadStats(giac: Giac, group = "stat"): Promise<StatStore | null> {
+  return unpackStats(await giac(storeOf(group)));
+}
+
+/** The group of a name for the whole results, stat.results or stat1.values. */
+const wholeOf = (a: Ast) => (a.k === "sym" ? /^(.+)\.(results|values)$/.exec(a.name) : null);
+
+/** The results behind stat.results or stat.values, while that is still them: not deleted, nor stored over. */
+async function resultsOf(name: string, giac: Giac): Promise<StatStore | null> {
+  return (await giac(`type(${giacName(name)})`)).trim() === "vector" ? loadStats(giac, name.slice(0, name.lastIndexOf("."))) : null;
 }
 
 /**
- * The results by the name each is stored under on the handheld (stat.x̄,
- * stat.q₁x …), folded as the parser folds a typed name. RegEqn is left out:
- * stat.RegEqn is the fitted function, not the "m*x+b" the table shows.
- */
-function statMembers(store: StatStore): Map<string, StatRow[1]> {
-  const out = new Map<string, StatRow[1]>();
-  for (const [label, v] of store.rows) {
-    const name = memberName(label);
-    if (!name || name === "RegEqn") continue;
-    try {
-      const typed = parse(`stat.${name}`);
-      if (typed.k === "sym") out.set(typed.name, v);
-    } catch {
-      // Not a name a person could type.
-    }
-  }
-  return out;
-}
-
-/** A value as an expression, at full precision, still a decimal (stat.n is 11., not 11). */
-function valueAst(v: StatRow[1]): Ast {
-  if (typeof v === "string") return { k: "str", v };
-  if (isMatrix(v)) return { k: "mat", rows: v.map((r) => r.map((x) => valueAst(x))) };
-  if (Array.isArray(v)) return { k: "list", items: (v as number[]).map((x) => valueAst(x)) };
-  if (!Number.isFinite(v)) return sym("undef");
-  const n: Ast = { k: "num", v: decimalText(v) };
-  return v < 0 ? { k: "neg", a: n } : n;
-}
-
-/**
- * stat.x̄, stat.Resid, stat.RegEqn(10) …: the latest statistics results put
- * in where they're named. A name the latest command didn't store is left as
- * it is, as the handheld leaves an undefined name (stat.q1x: the handheld's
- * name is stat.Q₁X).
+ * stat.results and stat.values in the middle of an entry (dim(stat.results)),
+ * and stat.stat("x̄"), which looks a result up by the name the table gives it
+ * and is undef for any other. Every other stat. name is a variable of its own.
  */
 export async function statVariables(a: Ast, giac: Giac): Promise<Ast> {
-  let named = false;
+  const found = new Map<string, Ast>();
+  const names = new Set<string>();
   mapAst(a, (x) => {
-    if ((x.k === "sym" && x.name.startsWith("stat.")) || (x.k === "call" && x.f.startsWith("stat."))) named = true;
+    // A function looks them up when it's called.
+    if (wholeOf(x) && !defines(a)) names.add((x as { name: string }).name);
+    if (x.k === "call" && x.f.endsWith(".stat")) names.add(x.f);
     return x;
   });
-  if (!named) return a;
-  const store = await loadStats(giac);
-  if (!store) return a;
-  const members = statMembers(store);
-  const regEqn = store.regEqn ? parse(store.regEqn) : null;
-  return mapAst(a, (x) => {
-    if (x.k === "sym" && x.name === "stat.results") return { k: "mat", rows: store.rows.map(([label, v]) => [{ k: "str", v: label }, Array.isArray(v) ? { k: "str", v: "{...}" } : valueAst(v)]) };
-    if (x.k === "sym" && members.has(x.name)) return valueAst(members.get(x.name)!);
-    // stat.RegEqn is a function of x.
-    if (x.k === "call" && x.f === "stat.regeqn" && regEqn && x.args.length === 1)
-      return mapAst(regEqn, (y) => (y.k === "sym" && y.name === "x" ? x.args[0]! : y));
-    return x;
-  });
+  for (const n of names) {
+    const store = n.endsWith(".stat") ? await loadStats(giac, n.slice(0, -5)) : await resultsOf(n, giac);
+    if (!store) continue;
+    if (n.endsWith(".stat")) {
+      if ((await giac(`type(${giacName(n)})`)).trim() !== "func") continue;
+      a = mapAst(a, (x) => {
+        if (!(x.k === "call" && x.f === n && x.args.length === 1)) return x;
+        const at = x.args[0]!;
+        const row = at.k === "str" ? [...store.rows, ...(store.extra ?? [])].find(([label]) => label.split(" := ")[0] === at.v) : undefined;
+        return row ? valueAst(row[1]) : sym("undef");
+      });
+    } else {
+      const rows = resultRows(store);
+      found.set(n, { k: "mat", rows: n.endsWith(".results") ? rows : rows.map((r) => r.slice(1)) });
+    }
+  }
+  return found.size ? mapAst(a, (x) => (x.k === "sym" ? (found.get(x.name) ?? x) : x)) : a;
 }
 
 /**
  * stat.results (and an entry of it, stat.results[2,1]) answered as the
  * handheld shows it: each result at the display digits, a list as the
- * string "{...}". stat.values is the second column, a list written out in
- * full as a string.
+ * string "{...}". stat.values is what's beside the labels, a list written
+ * out in full as a string.
  */
 export async function statResults(input: Ast, giac: Giac, settings: Settings): Promise<EvalResult | null> {
   const [name, index] = input.k === "sym" ? [input.name, []] : input.k === "call" && input.f === "index" && input.args[0]?.k === "sym" ? [input.args[0].name, input.args.slice(1)] : [null, []];
-  if (name !== "stat.results" && name !== "stat.values") return null;
-  const store = await loadStats(giac);
+  if (!name || !wholeOf(sym(name))) return null;
+  const store = await resultsOf(name, giac);
   if (!store) return null;
-  const table = statTable(store.rows, settings.digits, (v) => ({ k: "str", v: name === "stat.results" ? "{...}" : print(listAst(v, settings.digits)) }));
-  let output: Ast = name === "stat.results" ? table : { k: "mat", rows: (table as { rows: Ast[][] }).rows.map((r) => [r[1]!]) };
+  const { digits } = settings;
+  const whole = (v: StatRow[1]) => statCell(v, digits, (l) => listAst(l, digits));
+  let output: Ast = name.endsWith(".results")
+    ? { k: "mat", rows: resultRows(store, whole) }
+    : { k: "mat", rows: store.rows.map(([, v], i) => [v, ...(store.also ?? []).map((c) => c[i]!)].map((x) => (Array.isArray(x) ? { k: "str", v: print(whole(x)) } : whole(x)))) };
   if (index.length) {
     const at = index.map((i) => (i.k === "num" ? Number(i.v) : NaN));
     const rows = (output as { rows: Ast[][] }).rows;
@@ -349,6 +331,92 @@ export async function statResults(input: Ast, giac: Giac, settings: Settings): P
   }
   return { ok: true, input, output, outputText: print(output) };
 }
+
+// ─── CopyVar, and a whole group's DelVar ────────────────────────────────────
+
+/** The names Giac holds in a group (stat., mine.), as Giac spells them. */
+async function groupNames(group: string, giac: Giac): Promise<string[]> {
+  const prefix = giacName(`${group}.x`).slice(0, -1);
+  return (await giac("VARS")).split(/[\[\],\s]+/).filter((n) => n.startsWith(prefix));
+}
+
+/** DelVar stat. (and any other group's name with its dot): every member's name in its place, and the results behind it. */
+export async function delGroups(input: Ast, giac: Giac): Promise<Ast> {
+  if (!(input.k === "call" && input.f === "DelVar" && input.args.some((a) => a.k === "sym" && a.name.endsWith(".")))) return input;
+  const args: Ast[] = [];
+  for (const a of input.args) {
+    if (a.k !== "sym" || !a.name.endsWith(".")) {
+      args.push(a);
+      continue;
+    }
+    const group = a.name.slice(0, -1);
+    args.push(...(await groupNames(group, giac)).map((n) => sym(n)), sym(storeOf(group)));
+  }
+  return { ...input, args };
+}
+
+/**
+ * CopyVar: a variable to another, or a whole group to another (stat.,stat1.),
+ * which keeps the members it had that the first has none of. The regression
+ * wizard saves its equation this way: it pastes LinRegMx X,Y,1: CopyVar
+ * stat.RegEqn,f1: stat.results, so f1 becomes the latest regression's
+ * function, at full precision, and every Graphs page plots it.
+ */
+export async function copyVar(input: Extract<Ast, { k: "call" }>, giac: Giac, evaluate: (text: string) => Promise<EvalResult>): Promise<EvalResult> {
+  const [from, to] = input.args;
+  const fail = (error: string): EvalResult => ({ ok: false, input, error });
+  if (input.args.length !== 2 || from?.k !== "sym" || to?.k !== "sym") return fail("Error: Argument must be a variable name");
+  const whole = from.name.endsWith(".");
+  if (whole !== to.name.endsWith(".")) return fail("Error: Argument mismatch");
+  const done = { ok: true as const, input, output: sym("Done"), outputText: "Done" };
+  if (!whole) {
+    const name = giacName(from.name);
+    // stat.RegEqn from its results, with every digit; any other function as it was typed.
+    const regEqn = from.name.endsWith(".regeqn") ? (await loadStats(giac, from.name.slice(0, -7)))?.regEqn : undefined;
+    const source = decodeSource(await giac(sourceVar(from.name)));
+    const kind = (await giac(`type(${name})`)).trim();
+    if (kind === "identifier" && (await giac(name)).trim() === name && !source) return fail("Error: Undefined variable");
+    const typed = regEqn && kind === "func" ? `(${paramsOf(regEqn).join(",")})=${regEqn}` : source ? source.slice(source.indexOf("(")) : null;
+    if (typed) {
+      const def = await evaluate(`Define ${to.name}${typed}`);
+      if (!def.ok) return { ...def, input };
+      const n = /^f(\d+)$/.exec(to.name);
+      return { ...done, definition: def.definition, definitions: def.definitions, regEqn: n && regEqn ? { n: Number(n[1]), text: regEqn } : undefined };
+    }
+    const definition = `${giacName(to.name)}:=${name}`;
+    await giac(definition);
+    return { ...done, definition };
+  }
+  const [a, b] = [from.name.slice(0, -1), to.name.slice(0, -1)];
+  const names = await groupNames(a, giac);
+  if (!names.length) return fail("Error: Undefined variable");
+  const store = await loadStats(giac, a);
+  // The results as their command left them go in the one line that makes them (stat-members.ts).
+  if (store && (await asLeft(store, a, names, giac))) {
+    const definition = packStats(store, b);
+    await giac(statCommands(definition));
+    return { ...done, definition };
+  }
+  const start = giacName(`${a}.x`).length - 1;
+  const definitions: string[] = store ? [`${storeOf(b)}:=${storeOf(a)}`] : [];
+  for (const n of names) {
+    const copy = giacName(`${b}.x`).slice(0, -1) + n.slice(start);
+    // A function's own text, or Giac would write its numbers out to fewer digits when the document is saved.
+    const own = userName(n) === `${a}.regeqn` && store?.regEqn;
+    definitions.push(own ? `${copy}(${paramsOf(own).join(",")}):=${toGiac(parse(own), settingsFree)}` : `${copy}:=${n}`);
+  }
+  for (const d of definitions) await giac(d);
+  return { ...done, definitions };
+}
+/** Whether a group's variables are just what its results made: none stored to, deleted or added since. */
+async function asLeft(store: StatStore, group: string, names: string[], giac: Giac): Promise<boolean> {
+  const parts = statParts(store, group);
+  if (names.length !== parts.length || parts.some(([n]) => !names.includes(n.split("(")[0]!))) return false;
+  // Giac keeps a decimal of 17 digits otherwise once it's stored on its own, so they're compared to 14.
+  const read = async (of: string[]) => (await giac(`[${of}]`)).replace(/\d+\.\d*(?:e[-+]?\d+)?/gi, (n) => Number(n).toPrecision(14));
+  return (await read(parts.map(([n]) => n))) === (await read(parts.map(([, v]) => v)));
+}
+const settingsFree = { angle: "rad" } as const;
 
 /** corrMat(List1, List2[, …]): the matrix of correlations between each pair of lists. */
 export async function correlationMatrix(input: Extract<Ast, { k: "call" }>, giac: Giac, settings: Settings): Promise<EvalResult> {

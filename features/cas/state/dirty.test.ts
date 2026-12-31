@@ -18,10 +18,10 @@ describe("changesContent", () => {
     expect(changesContent(d, { ...d, pages: d.pages.map((p) => ({ ...p })) })).toBe(false);
   });
 
-  it("doesn't count a Graphs page's pointer moving or a selection, but counts a pin", () => {
+  it("doesn't count a Graphs page's pointer moving, a selection or a family's size, but counts a pin", () => {
     const d = doc();
     const g = d.pages[1]! as Extract<CasDocument["pages"][number], { kind: "graphs" }>;
-    expect(changesContent(d, { ...d, pages: [d.pages[0]!, { ...g, ptr: { x: 0.6, y: 0.5 }, picked: ["f1"] }] })).toBe(false);
+    expect(changesContent(d, { ...d, pages: [d.pages[0]!, { ...g, ptr: { x: 0.6, y: 0.5 }, picked: ["f1"], families: { 1: 3 } }] })).toBe(false);
     expect(changesContent(d, { ...d, pages: [d.pages[0]!, { ...g, pinned: ["f1"] }] })).toBe(true);
   });
 

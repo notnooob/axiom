@@ -373,7 +373,7 @@ function treeXml(paras: NotesRun[][]): string {
       // Evaluated, the input is blue and goes as its text (TI lays it out again as it opens the file); not yet
       // evaluated, it's black and keeps the templates it was typed with, as TI writes one (checked on a real CX II CAS).
       const input = done
-        ? `<node name="0el" id0="${f.of({ tc: MATH_IN, font: "TI-Nspire" })}"><leaf name="0text" np="1" id0="${f.of({ tc: MATH_IN, font: "TI-Nspire" })}" pp0="${len(math)}">${esc(math)}</leaf></node>`
+        ? `<node name="0el" id0="${f.of({ tc: MATH_IN, font: "TI-Nspire" })}">${leaves(math, () => f.of({ tc: MATH_IN, font: "TI-Nspire" }))}</node>`
         : typedTree(typedRow(r.math), () => f.of({ font: "TI-Nspire" }));
       // A box never worked out (or that failed) is written as TI writes one not yet evaluated: no result, and TI works it out.
       if (!done)
@@ -382,7 +382,7 @@ function treeXml(paras: NotesRun[][]): string {
       return (
         `${gap()}<node name="0el" flags="8" id0="${box}"><mbox><attr iomode="${io}" digits="0" angle="0" symbol="1" wrap="true" warn="true" comp="2" active="${r.inactive ? "false" : "true"}" id0="${o}"/>` +
         `<out><full>${esc(shown!)}</full><warn>{}</warn><err>0</err></out></mbox>${input}` +
-        `<node name="0el" id0="${f.of({ tc: MATH_OUT, font: "TI-Nspire" })}"><leaf name="0text" readonly="1" np="1" id0="${f.of({ tc: MATH_OUT, font: "TI-Nspire" })}" pp0="${len(shown!)}">${esc(shown!)}</leaf></node></node>${gap()}`
+        `<node name="0el" id0="${f.of({ tc: MATH_OUT, font: "TI-Nspire" })}">${leaves(shown!, () => f.of({ tc: MATH_OUT, font: "TI-Nspire" }), ' readonly="1"')}</node></node>${gap()}`
       );
     }
     if ("chem" in r) {
@@ -403,6 +403,18 @@ function treeXml(paras: NotesRun[][]): string {
 }
 
 /**
+ * A box's text in TI's leaves, a string in a template of its own as the handheld
+ * writes it: "a"&"b" in one leaf opens there as ""·a·(""&"")·b·"" (checked on a real CX II CAS).
+ */
+function leaves(ti: string, id: () => number, readonly = ""): string {
+  const leaf = (t: string) => (t ? `<leaf name="0text"${readonly} np="1" id0="${id()}" pp0="${len(t)}">${esc(t)}</leaf>` : `<leaf name="0text"${readonly} np="1" id0="${id()}" pp0="0"/>`);
+  return ti
+    .split(/("(?:[^"]|"")*")/)
+    .map((t, i) => (i % 2 ? `<node name="0mline" id0="${id()}">&quot;<node name="0el" id0="${id()}">${leaf(t.slice(1, -1))}</node>&quot;</node>` : leaf(t)))
+    .join("");
+}
+
+/**
  * A box's input as typed, as TI's tree: text in leaves either side of each
  * fraction, power, square root and matrix template (inside brackets too), as
  * the handheld writes a box typed with them; any other template goes as its
@@ -414,7 +426,7 @@ function typedTree(row: Row, id: () => number): string {
   const leaf = (t: string) => {
     // A minus straight after a template subtracts, so the text is read as if it followed a number.
     const ti = out ? [...toTiText(`1${t}`)].slice(1).join("") : toTiText(t);
-    return ti ? `<leaf name="0text" np="1" id0="${id()}" pp0="${len(ti)}">${esc(ti)}</leaf>` : `<leaf name="0text" np="1" id0="${id()}" pp0="0"/>`;
+    return leaves(ti, id);
   };
   const walk = (nodes: Row) => {
     for (const n of nodes) {

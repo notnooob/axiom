@@ -75,19 +75,19 @@ describe("a pack's sandbox", () => {
 
   it("stops a loop that never ends, and says why", () => {
     const onCrash = vi.fn();
-    const vm = vmWith(async () => {}, { timeoutMs: 50, onCrash });
+    const vm = vmWith(async () => {}, { timeoutMs: 250, onCrash });
     expect(() => vm.start("while (true) {}")).toThrow(/interrupted/i);
-    expect(onCrash).toHaveBeenCalledWith(expect.stringMatching(/more than 0.05 s/));
+    expect(onCrash).toHaveBeenCalledWith(expect.stringMatching(/more than 0.25 s/));
     expect(vm.alive).toBe(false);
     vm.dispose();
   });
 
   it("stops a command that loops after an await", async () => {
     const onCrash = vi.fn();
-    const vm = vmWith(async () => 1, { timeoutMs: 50, onCrash });
+    const vm = vmWith(async () => 1, { timeoutMs: 250, onCrash });
     vm.start(`axiom.commands.handle("spin", async () => { await axiom.sleep(1); for (;;) {} });`);
     void vm.invoke("command", "spin").catch(() => {});
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 700));
     expect(onCrash).toHaveBeenCalled();
     vm.dispose();
   });

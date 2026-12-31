@@ -5,7 +5,14 @@
  * zip. Pure, so all of it is tested without a cable.
  */
 import { unzipSync, zipSync } from "fflate";
+import type { FileRecord } from "../../files/store";
 import type { Entry } from "../../link/navnet";
+import { lastSeen, listedAsSeen, type Seen } from "../../link/seen";
+import { parse } from "../../math/ast";
+import { print } from "../../math/print";
+import { rowToLinear, type Row } from "../../math/tree";
+
+export { hashBytes } from "../../link/seen";
 
 /** A size as a person reads it. */
 export function size(n: number): string {
@@ -41,25 +48,45 @@ export function crumbs(path: string): { name: string; path: string }[] {
 
 // ---------------------------------------------------------------- what to move
 
-export type LocalCopy = { path: string; calc: string; size: number; modified: number };
+/** changed: it holds changes the handheld's file doesn't have. seen: that file when the two last matched. refused: the student said not to save it to the handheld. */
+export type LocalCopy = { path: string; calc: string; size: number; modified: number; seen?: Seen; changed?: boolean; refused?: boolean };
 export type RemoteCopy = { path: string; size: number; date: number };
 
-/** One document as each side has it, and what would make them agree. */
+/** One document as each side has it, and what would make them agree. gone: it came from the handheld, which hasn't got it any more. */
 export type SyncRow = {
   path: string;
   name: string;
   local?: LocalCopy;
   remote?: RemoteCopy;
-  action: "send" | "fetch" | "same" | "both";
+  action: "send" | "fetch" | "same" | "both" | "gone";
 };
+
+/** A document in My Documents that came from the handheld, as Sync compares it. */
+export const localCopy = (r: Pick<FileRecord, "path" | "calc" | "calcSeen" | "bytes" | "size" | "modified" | "edited" | "calcPending" | "disk">): LocalCopy => ({
+  path: r.path,
+  calc: r.calc!,
+  size: r.size,
+  modified: r.modified,
+  seen: lastSeen(r),
+  // With nothing to show it was ever the handheld's file, it's the student's own.
+  changed: Boolean(r.edited || r.calcPending || !lastSeen(r)),
+  refused: r.disk === "no",
+});
+
+/** The handheld's files whose size and date don't say whether they've changed since they last matched the copy here: sync.ts reads these. */
+export function doubtful(local: LocalCopy[], remote: RemoteCopy[]): LocalCopy[] {
+  const there = new Map(remote.map((r) => [r.path, r]));
+  return local.filter((l) => there.has(l.calc) && l.seen && listedAsSeen(l.seen, there.get(l.calc)!) === null);
+}
 
 /**
  * Match My Documents' copies (records that came from the handheld) with what's
- * on it now. The handheld dates files to the second, so a second's difference
- * is the same moment. A copy made here has no date from the handheld, so a
- * different size is the only sign it changed.
+ * on it now. Each side has either changed since the two last matched or it
+ * hasn't, and only a side that hasn't is ever replaced. read: whether the
+ * doubtful files turned out to have changed; one that couldn't be read counts
+ * as changed.
  */
-export function planSync(local: LocalCopy[], remote: RemoteCopy[]): SyncRow[] {
+export function planSync(local: LocalCopy[], remote: RemoteCopy[], read: Map<string, boolean> = new Map()): SyncRow[] {
   const here = new Map(local.map((l) => [l.calc, l]));
   const there = new Map(remote.map((r) => [r.path, r]));
   const paths = [...new Set([...here.keys(), ...there.keys()])].sort((a, b) => a.localeCompare(b));
@@ -67,29 +94,18 @@ export function planSync(local: LocalCopy[], remote: RemoteCopy[]): SyncRow[] {
     const l = here.get(path);
     const r = there.get(path);
     const name = baseName(path);
-    if (l && !r) return { path, name, local: l, action: "send" as const };
+    if (l && !r) return { path, name, local: l, action: "gone" as const };
     if (!l && r) return { path, name, remote: r, action: "fetch" as const };
-    if (l!.size === r!.size && Math.abs(Math.floor(l!.modified / 1000) - r!.date) <= 1) return { path, name, local: l, remote: r, action: "same" as const };
-    // Some files carry a count where a date belongs (1 for NspireLogs.zip), so size is all there is.
-    if (r!.date <= 946_684_800) return { path, name, local: l, remote: r, action: "both" as const };
-    return Math.floor(l!.modified / 1000) > r!.date
-      ? { path, name, local: l, remote: r, action: "send" as const }
-      : { path, name, local: l, remote: r, action: "fetch" as const };
+    const asSeen = listedAsSeen(l!.seen, r!);
+    const theirs = asSeen === null ? (read.get(path) ?? true) : !asSeen;
+    return { path, name, local: l, remote: r, action: l!.changed ? (theirs ? ("both" as const) : ("send" as const)) : theirs ? ("fetch" as const) : ("same" as const) };
   });
 }
 
-// ---------------------------------------------------------------- storage
+/** What's ticked to begin with. Not one gone from the handheld: it was most likely deleted there, and would only come back. */
+export const ticked = (rows: SyncRow[]): string[] => rows.filter((r) => (r.action === "send" && !r.local?.refused) || r.action === "fetch").map((r) => r.path);
 
-/** A cheap fingerprint: enough to spot two copies of the same document. */
-export function hashBytes(b: Uint8Array): string {
-  let a = 0x811c9dc5;
-  let c = 0x01000193;
-  for (let i = 0; i < b.length; i++) {
-    a = Math.imul(a ^ b[i]!, 0x01000193) >>> 0;
-    c = (Math.imul(c + b[i]!, 0x85ebca6b) ^ (b.length - i)) >>> 0;
-  }
-  return `${a.toString(16)}-${c.toString(16)}`;
-}
+// ---------------------------------------------------------------- storage
 
 export type Hashed = { path: string; size: number; hash: string };
 
@@ -188,4 +204,14 @@ export const roomFor = (bytes: number) => bytes + 64 * 1024;
 export function warnRoom(free: number, bytes: number): string | null {
   if (free >= roomFor(bytes)) return null;
   return `There isn't room on the handheld for this: it needs ${size(roomFor(bytes))} and ${size(Math.max(0, free))} is free.`;
+}
+
+/** An entry on one line with only the brackets it needs (x^3), or as its file has it if it can't be read as maths. */
+export function onOneLine(input: Row): string {
+  const text = rowToLinear(input);
+  try {
+    return print(parse(text), { implicit: true });
+  } catch {
+    return text;
+  }
 }

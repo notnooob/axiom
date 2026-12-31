@@ -35,7 +35,7 @@ describe("χ²", () => {
   it("2-way table", () => {
     const r = statProcedure("χ²2way", [[[10, 20], [30, 40]]]);
     expect(row(r, "χ²")).toBeCloseTo(0.793651, 6);
-    expect(r.rows.find((x) => x[0] === "ExpMat")?.[1]).toEqual([[12, 18], [28, 42]]);
+    expect(r.rows.find((x) => x[0] === "ExpMatrix")?.[1]).toEqual([[12, 18], [28, 42]]);
   });
 });
 

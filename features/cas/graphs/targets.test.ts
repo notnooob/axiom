@@ -96,6 +96,18 @@ describe("Hide, Delete and Color", () => {
     expect(p.parametrics).toEqual(page().parametrics);
     expect(labelHidden(showLabel(p, { kind: "par", n: 1, polar: true }), { kind: "par", n: 1, polar: true })).toBe(false);
   });
+  it("hides and colours a sequence's or a Custom plot's label, the plot staying", () => {
+    const look = { row: [], init: "", initValues: [], depth: 0, nmin: 1, nmax: 9, nstep: 1 };
+    const q: GraphsPage = { ...page(), sequences: [{ n: 1, rhs: "n", ...look }, { n: 2, rhs: "u1(n)+1", ...look }], customPlots: [{ n: 1, x: 1, y: 2 }] };
+    const [u2, p1]: GraphObj[] = [{ kind: "label", of: { kind: "seq", n: 2 } }, { kind: "label", of: { kind: "custom", n: 1 } }];
+    expect([u2, p1].map((o) => objOf(objKey(o)))).toEqual([u2, p1]);
+    const hid = hideObj(q, p1);
+    expect([labelHidden(hid, { kind: "custom", n: 1 }), labelHidden(hid, { kind: "seq", n: 2 }), hid.customPlots]).toEqual([true, false, q.customPlots]);
+    const red = colourObjs(q, [u2, p1], "#ff0000");
+    expect([red.sequences!.map((s) => s.colour), red.customPlots![0]!.colour]).toEqual([[undefined, "#ff0000"], "#ff0000"]);
+    // Only their labels are objects here: the plots themselves can't be clicked yet.
+    expect(objOf("u2")).toBeNull();
+  });
   it("deletes graphs of every kind with their pins and the selection", () => {
     const p = deleteObjs(clickObj(togglePins(page(), [f1]), f1), [f1, { kind: "rel", n: 1 }, x1]);
     expect(p.functions.map((f) => f.n)).toEqual([2]);

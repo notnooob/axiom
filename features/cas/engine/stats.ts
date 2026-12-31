@@ -9,20 +9,22 @@
  * with r for that transformed fit.
  */
 export type StatRow = [label: string, value: number | string | number[] | number[][]];
-export type StatResult = { rows: StatRow[]; regEqn?: string };
+/** `extra`: stored, but not in the table (XReg, YReg, FreqReg). */
+export type StatResult = { rows: StatRow[]; regEqn?: string; extra?: StatRow[] };
 
 /**
  * The name a row of results is stored under, as stat.<name>: the label, or
- * its part before ":=" (sx for "sx := sₙ₋₁x"). The title and the
- * hypothesis line aren't stored.
+ * its part before ":=" (sx for "sx := sₙ₋₁x"). The title, the hypothesis
+ * line, a given σ and the X a regression's interval was asked for aren't stored.
  */
 export function memberName(label: string): string | null {
   const name = label.split(" := ")[0]!;
-  return name === "Title" || /\s/.test(name) ? null : name;
+  return /^(Title|σ[12]?|xval)$/.test(name) || /\s/.test(name) ? null : name;
 }
 
 export const STAT_COMMANDS = new Set([
   "OneVar",
+  "FiveNumSummary",
   "TwoVar",
   "LinRegMx",
   "LinRegBx",
@@ -123,6 +125,12 @@ export function oneVar(xs: number[], freq: number[] | number = 1): StatResult {
   };
 }
 
+/** FiveNumSummary: OneVar's least, quartiles and greatest alone. */
+export function fiveNumSummary(xs: number[], freq: number[] | number = 1): StatResult {
+  const five = oneVar(xs, freq).rows.filter(([label]) => /^(Min|Q|Median|Max)/.test(label));
+  return { rows: [["Title", "Five-Number Summary"], ...five] };
+}
+
 function pearson(xs: number[], ys: number[]): number {
   const mx = sum(xs) / xs.length;
   const my = sum(ys) / ys.length;
@@ -205,7 +213,13 @@ function solve3(m: number[][], v: number[]): number[] {
   return a.map((row, i) => row[n]! / row[i]!);
 }
 
-const num = (v: number) => (Number.isFinite(v) ? String(v) : "undef");
+/** |v| written out in full, still a decimal (11., not 11): the digits stat.x̄ and the other results keep. */
+export function decimalText(v: number): string {
+  const t = String(Math.abs(v)).replace("e+", "E").replace("e", "E");
+  return /[.E]/.test(t) ? t : `${t}.`;
+}
+/** A coefficient of an equation: a decimal however round it comes out, as the handheld's 2.*sin(1.0472*x-1.5708)+3. is. */
+export const num = (v: number) => (Number.isFinite(v) ? (v < 0 ? "-" : "") + decimalText(v) : "undef");
 
 export function regression(kind: string, xs: number[], ys: number[], freq: number[] | number = 1): StatResult {
   const { x, y } = pairs(xs, ys, freq);
@@ -337,6 +351,7 @@ export function regression(kind: string, xs: number[], ys: number[], freq: numbe
           ["r²", r * r],
           ["r", r],
           ["Resid", resid((v) => a * b ** v)],
+          ["ResidTrans", xs.map((v, i) => Math.log(ys[i]!) - (intercept + slope * v))],
         ],
         regEqn: `${num(a)}*(${num(b)})^x`,
       };
@@ -354,6 +369,7 @@ export function regression(kind: string, xs: number[], ys: number[], freq: numbe
           ["r²", r * r],
           ["r", r],
           ["Resid", resid((v) => a * v ** slope)],
+          ["ResidTrans", xs.map((v, i) => Math.log(ys[i]!) - (intercept + slope * Math.log(v)))],
         ],
         regEqn: `${num(a)}*x^(${num(slope)})`,
       };
@@ -370,6 +386,7 @@ export function regression(kind: string, xs: number[], ys: number[], freq: numbe
           ["r²", r * r],
           ["r", r],
           ["Resid", resid((v) => intercept + slope * Math.log(v))],
+          ["ResidTrans", resid((v) => intercept + slope * Math.log(v))],
         ],
         regEqn: `${num(intercept)}+${num(slope)}*ln(x)`,
       };
@@ -504,6 +521,7 @@ export function meanTest(mu0: number, sigma: number, mean: number, n: number, hy
       ["x̄", mean],
       ...(sx !== undefined ? ([["sx := sₙ₋₁x", sx]] as StatRow[]) : []),
       ["n", n],
+      ["σ", sigma],
     ],
   };
 }

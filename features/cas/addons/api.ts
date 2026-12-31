@@ -191,12 +191,14 @@ export type HandheldApi = {
   /** Ask the browser for a calculator (needs a click) and open it. */
   connect(): Promise<void>;
   disconnect(): Promise<void>;
-  /** Open one of its documents here; Save writes it back there. */
-  openDoc(path: string, bytes: Uint8Array): Promise<void>;
+  /** Open one of its documents here; Save writes it back there. date: the one the handheld listed for it. */
+  openDoc(path: string, bytes: Uint8Array, date?: number): Promise<void>;
+  /** The My Documents paths of the documents open here: the one on the calculator, and the one set aside while the Scratchpad is. */
+  openPaths(): string[];
   /** Keep a copy in My Documents. */
   copyDoc(path: string, bytes: Uint8Array): Promise<void>;
-  /** The document open on the calculator now, as a .tns, to send; null when there's none. */
-  outgoing(): { name: string; bytes: Uint8Array; warn?: string | null } | null;
+  /** The document open on the calculator now, as a .tns, to send; null when there's none. path: where it's saved here, when it holds nothing unsaved. */
+  outgoing(): Promise<{ name: string; bytes: Uint8Array; warn?: string | null; path?: string } | null>;
 };
 
 /** A TI-Nspire on the cable, as an add-on works it. */

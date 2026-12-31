@@ -47,11 +47,16 @@ describe("readGeoGrapher", () => {
       o("expression", { id: "20", r_expr: "", expr: "2x−1", lbl: "" }),
       o("graph", { id: "21", par: "1 20", graph_e: "", expr: "2x−1" }),
       o("point", { id: "22", point_: "", x: "51", y: "51", lbl: "P" }),
+      o("point", { id: "23", par: "1", pton_axes: "", "pton_axes.x": "2", "pton_axes.y": "2", x: "51", y: "51", lbl: "Q" }),
     ]);
     expect(g.app).toBe("graphs");
     expect(g.window).toMatchObject({ xmin: -10, xmax: 10, ymin: -5, ymax: 5 });
     expect(g.functions).toEqual([{ text: "2x-1" }]);
-    expect(g.objects).toEqual([{ id: "P", kind: "point", x: 2, y: 2 }]);
+    // A point of no axes is on the page's plane, in cm from the middle of what shows, and one of the axes on the graph.
+    expect(g.objects).toEqual([
+      { id: "P", kind: "point", x: 0.9874213836477992, y: 1.7924528301886653, plane: true },
+      { id: "Q", kind: "point", x: 2, y: 2 },
+    ]);
   });
 
   it("keeps points on objects and picks the right intersection", () => {
@@ -340,7 +345,7 @@ describe("readGeoGrapher on a Geometry page", () => {
     expect(g.lost).toBe(0);
     const ms = g.objects.filter((x) => x.kind === "measure" || x.kind === "calc").map((x) => ("at" in x && x.at ? { ...x, at: near(x.at) } : x));
     expect(ms).toEqual([
-      { id: "m1", kind: "measure", what: "length", of: ["s1"], store: "len" },
+      { id: "m1", kind: "measure", what: "length", of: ["s1"], store: "len", hang: expect.objectContaining({ dy: 2 }) },
       { id: "m2", kind: "measure", what: "area", of: ["p1"] },
       { id: "m3", kind: "measure", what: "perimeter", of: ["p1"], at: { x: 8, y: -2 } },
       { id: "n1", kind: "calc", expr: "2*len", vars: { len: "m1" }, at: { x: -5, y: -6 } },
@@ -364,7 +369,10 @@ describe("readGeoGrapher on a Geometry page", () => {
       o("text", { id: "19", par: "18", text_: "", chrs: "1 1 1 0 0 1 10 cm", atta: "1", ...box("10 cm", 55), y: "53", h: "2" }),
       o("text", { id: "20", text_: "", chrs: "1 1 2 0 0 0 hello", x: "40", y: "45", w: "3", h: "2" }),
     ]);
-    expect(g.objects.filter((x) => x.kind === "measure").map((x) => (x.kind === "measure" && x.at ? near(x.at) : undefined))).toEqual([{ x: 0, y: -3 }, { x: 0, y: 1 }, undefined]);
+    // Each hangs from the nearest place of what it measures by its box's top-left corner.
+    const corners = [...resolve(g.objects).values()].flatMap((s) => (s.t === "value" && s.hang ? [{ x: s.at.x + s.hang.x, y: s.at.y + s.hang.y }] : []));
+    const boxes = [["12.57 cm²", 50, 49], ["12.57 cm", 50, 53], ["10 cm", 55, 53]] as const;
+    expect(corners).toEqual(boxes.map(([words, x, y]) => ({ x: expect.closeTo(Number(box(words, x).x) - 50), y: expect.closeTo(y - 50) })));
     expect(g.texts).toEqual([{ x: -10, y: -5 - 0.74 * 2, text: "hello" }]);
   });
 
@@ -385,6 +393,50 @@ describe("readGeoGrapher on a Geometry page", () => {
     expect(seg?.attrs).toEqual({ colour: "Red" });
     expect(tri?.attrs).toEqual({ fill: "#0000ff" });
     expect(circ?.attrs).toEqual({ weight: "Thick", style: "Dashed" });
+  });
+});
+
+describe("readGeoGrapher on an analytic window of its own units", () => {
+  // −10…10 by −5…10 on a frame 5 cm by 5 cm: 4 units a cm across and 3 up, the origin at page (50, 50).
+  const frame = (mode: string) => [
+    o("axes_system", { id: "1", axes: "", umin: "−10", umax: "10", vmin: "−5", vmax: "10", srfx: "47.5", srfy: "48.333333333333", srfw: "5", srfh: "5", fsmo: "1", asho: "1" }),
+    o("axis", { id: "2", par: "1", xaxis: "", asho: "1" }),
+    o("axis", { id: "3", par: "1", yaxis: "", asho: "1" }),
+    o("number", { id: "4", par: "1", "axistic.ty": "0", num: "2" }),
+    o("number", { id: "5", par: "1", "axistic.ty": "1", num: "5" }),
+    o("fig", { mode }),
+  ];
+  const figure = [
+    o("point", { id: "10", par: "1", pton_axes: "", "pton_axes.x": "2", "pton_axes.y": "3", x: "50.5", y: "51", lbl: "P" }),
+    o("number", { id: "11", calc: "", num: "2" }),
+    o("circle", { id: "12", par: "10 11", circle_pr: "" }),
+    o("number", { id: "13", par: "12", area_c: "", num: "12.566370614359" }),
+    o("number", { id: "15", par: "10 1", coord_p: "", "coord_p.ty": "0", num: "2" }),
+    o("number", { id: "16", par: "10 1", coord_p: "", "coord_p.ty": "1", num: "3" }),
+    o("text", { id: "14", par: "15 16 1", an_text_: "" }),
+    // On the page, in cm.
+    o("point", { id: "20", point_: "", x: "60", y: "50", lbl: "Q" }),
+    o("point", { id: "21", point_: "", x: "63", y: "54", lbl: "R" }),
+    o("segment", { id: "22", par: "20 21", seg_pp: "" }),
+    o("number", { id: "23", par: "22", length_s: "", num: "5" }),
+  ];
+  const texts = (g: ReturnType<typeof readGeoGrapher>) => [...resolve(g.objects, { graphAngle: "rad" }).values()].flatMap((s) => (s.t === "value" ? [s.text] : []));
+
+  it("measures and labels what's in the window in its units, a typed radius too, and the page's own in cm", () => {
+    const g = readGeoGrapher([...frame("0"), ...figure]);
+    expect(g).toMatchObject({ app: "geometry", axes: true, lost: 0, unit: { x: 4, y: 3 }, window: { xmin: -10, xmax: 10, ymin: -5, ymax: 10, xscl: 2, yscl: 5 } });
+    expect(texts(g).sort()).toEqual(["(2, 3)", "12.57 u²", "5 cm"]);
+    const shapes = resolve(g.objects);
+    // Drawn where the file has it, in cm: 2 units is 0.5 cm across and 0.667 up.
+    expect(shapes.get("P")).toEqual({ t: "pt", p: { x: 0.5, y: 1 } });
+    expect(shapes.get("c1")).toEqual({ t: "circle", c: { x: 0.5, y: 1 }, r: 0.5, ry: 2 / 3 });
+  });
+
+  it("keeps a hidden window's figure as it was, for when it's shown", () => {
+    const g = readGeoGrapher([...frame("2"), ...figure]);
+    expect(g.axes).toBe(false);
+    expect(g.unit).toEqual({ x: 4, y: 3 });
+    expect(texts(g)).toContain("12.57 u²");
   });
 });
 
@@ -428,13 +480,13 @@ describe("readGeoGrapher on a Graphs page", () => {
     const g = readGeoGrapher([
       ...win({}),
       ...fn(1, 20, "x"),
-      // rel1 comes after one function: Axiom's second colour, red, is its own; rel2 is black.
-      o("graph_r", { id: "22", par: "1", graph_rg: "", rllb: "rel1", rlst: "y>x", alco: String(0xff0000 ^ 0x010000) }),
+      // rel1's is blue by its number, and rel2's would be red.
+      o("graph_r", { id: "22", par: "1", graph_rg: "", rllb: "rel1", rlst: "y>x", alco: String(0x0000ff ^ 0x010000) }),
       o("graph_r", { id: "23", par: "1", graph_rg: "", rllb: "rel2", rlst: "x=2", alco: "65536" }),
       o("graphp", { id: "24", par: "1", graphp_e: "", "graphp_e.tmin": "0", "graphp_e.tmax": "6", "graphp_e.step": "0.1", expu: "cos(t)", expv: "sin(t)", preu: "x1", alco: String(0x993300 ^ 0x010000) }),
     ]);
     expect(g.relations.map((r) => r.colour)).toEqual([undefined, "Black"]);
-    expect(g.parametrics.map((c) => c.colour)).toEqual(["#993300"]);
+    expect(g.parametrics.map((c) => c.colour)).toEqual(["Brown"]);
   });
 
   it("keeps a typed scale and works an Auto one out", () => {
@@ -465,12 +517,12 @@ describe("readGeoGrapher on a Graphs page", () => {
       ...win({}),
       // f1 in the handheld's blue (Axiom's own first colour), thick and dotted.
       ...fn(1, 20, "x^(2)", { alco: "65791", apth: "2", apst: "1" }),
-      // f2 medium (Axiom's own unset weight) and dashed, in black, which Axiom never picks by itself.
+      // f2 medium (Axiom's own unset weight) and dashed, in black, which isn't its number's.
       ...fn(2, 22, "sin(x)", { alco: "65536", apth: "1", apst: "2" }),
-      // f3 in the handheld's default thin, continuous line (thin is not Axiom's default), in a colour with no name.
+      // f3 in the handheld's default thin, continuous line (thin is not Axiom's default), in brown.
       ...fn(3, 24, "2*x", { alco: String(0x993300 ^ 0x010000), apth: "0", apst: "0" }),
     ]);
-    expect(g.functions.map((f) => f.attrs)).toEqual([{ weight: "Thick", style: "Dotted" }, { style: "Dashed", colour: "Black" }, { weight: "Thin", colour: "#993300" }]);
+    expect(g.functions.map((f) => f.attrs)).toEqual([{ weight: "Thick", style: "Dotted" }, { style: "Dashed", colour: "Black" }, { weight: "Thin", colour: "Brown" }]);
   });
 
   it("reads relations, parametric and polar curves and scatter plots", () => {

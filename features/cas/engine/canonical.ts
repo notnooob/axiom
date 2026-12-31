@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
-import { mapAst, num, type Ast } from "../math/ast";
+import { isCommand, mapAst, num, type Ast } from "../math/ast";
 import { numericValue } from "./format";
 import { print } from "../math/print";
+import { hyperbolic, likeFactors, sharedPowers } from "./products";
+import { commonFactors, squareRoots } from "./roots";
+import { trigTogether } from "./trig";
 
 /**
  * Rewrites an answer into the handheld's normal form, where Giac's differs:
- * terms in order of the main variables' degree (x before y before z, then
- * a, b, c …, highest power first, constants last), "a−b" rather than
+ * terms in order of the main variables' degree (r to z, then a, b, c …,
+ * highest power first, constants last), "a−b" rather than
  * "a+−b", "x/2" rather than "1/2·x", and no "·1". A series (taylor) is
- * listed lowest power first.
+ * listed lowest power first. asGiven: a command's own form (comDenom's
+ * bracketed sums, completeSquare's) keeps its numbers where they are; apart:
+ * expand's, which keeps ℯ·ℯ^x.
  */
-export function canonical(input: Ast, opts: { ascending?: boolean } = {}): Ast {
-  const out = mapAst(input, (a) => minusOut(fractionSigns(orderSum(orderProduct(reorderMade(tidy(halfPowers(expFactor(trigForms(productPower(ePower(a)))))))), false))));
+export function canonical(input: Ast, opts: { ascending?: boolean; asGiven?: boolean; apart?: boolean } = {}): Ast {
+  const shared = opts.asGiven ? (a: Ast) => a : commonFactors;
+  const cosh = opts.asGiven || opts.apart ? (a: Ast) => a : hyperbolic;
+  const out = mapAst(opts.asGiven ? input : trigTogether(opts.apart ? input : sharedPowers(input)), (a) => minusOut(fractionSigns(orderSum(orderProduct(reorderMade(tidy(halfPowers(squareRoots(shared(likeFactors(cosh(expFactor(productPower(ePower(largest(a))))), opts.apart))))))), false))));
   // Only the series itself runs lowest power first; its brackets stay as they are: (x−1)².
   return opts.ascending ? orderSum(out, true) : out;
 }
+
+/** One step of an answer put back in order after what's in it was rewritten. */
+export const placed = (a: Ast): Ast => minusOut(fractionSigns(orderSum(orderProduct(reorderMade(tidy(a))), false)));
 
 /**
  * A constant power of ℯ stays a power when it's negative: 1/ℯ is ℯ^(−1) and
@@ -24,75 +34,23 @@ export function canonical(input: Ast, opts: { ascending?: boolean } = {}): Ast {
  */
 function ePower(a: Ast): Ast {
   if (!(a.k === "bin" && a.op === "/")) return a;
+  // 1/(2·ℯ^4) is ℯ^(−4)/2.
+  if (a.b.k === "bin" && a.b.op === "*" && !isSum(a.a.k === "neg" ? a.a.a : a.a)) {
+    const [n, p] = [a.b.a, a.b.b];
+    const top = isNum(n) ? ePower({ ...a, b: p }) : a;
+    return top === a || (top.k === "bin" && top.op === "/") ? a : { k: "bin", op: "/", a: top, b: n };
+  }
   const b = a.b;
   const k: Ast | null =
     b.k === "sym" && b.name === "ℯ" ? num("1") : b.k === "bin" && b.op === "^" && b.a.k === "sym" && b.a.name === "ℯ" && !hasVars(b.b) && b.b.k !== "neg" ? b.b : null;
   if (!k) return a;
   const p: Ast = { k: "bin", op: "^", a: { k: "sym", name: "ℯ" }, b: { k: "neg", a: k } };
-  return isNum(a.a, "1") ? p : { k: "bin", op: "*", a: a.a, b: p };
+  return isNum(a.a, "1") ? p : isNum(a.a, "-1") ? { k: "neg", a: p } : { k: "bin", op: "*", a: a.a, b: p };
 }
 
 /**
- * The handheld's own trig forms: sin(u)/cos(u) is tan(u) (d(ln(cos(2x)),x)
- * is −2·tan(2x)), cos(u)/sin(u) is 1/tan(u), tan(u)²+1 is 1/cos(u)² and
- * 1−cos(u)² is sin(u)² (and 1−sin(u)² is cos(u)²).
- */
-function trigForms(a: Ast): Ast {
-  const fn = (x: Ast, f: string): Ast | null => (x.k === "call" && x.f === f && x.args.length === 1 ? x.args[0]! : null);
-  const squared = (x: Ast, f: string): Ast | null => (x.k === "bin" && x.op === "^" && isNum(x.b, "2") ? fn(x.a, f) : null);
-  const same = (p: Ast | null, q: Ast | null) => !!p && !!q && print(p) === print(q);
-  // A sign on the top comes out first: −sin(x)/cos(x) is −tan(x).
-  if (a.k === "bin" && a.op === "/" && a.a.k === "neg") {
-    const inner = trigForms({ ...a, a: a.a.a });
-    if (inner.k !== "bin" || inner.op !== "/" || inner.a !== a.a.a) return { k: "neg", a: inner };
-  }
-  if (a.k === "bin" && a.op === "/") {
-    for (const [top, bottom, to] of [["sin", "cos", "tan"], ["cos", "sin", "tan"]] as const) {
-      const u = fn(a.b, bottom);
-      if (!u) continue;
-      const factors: Ast[] = [];
-      const walk = (x: Ast): void => {
-        if (x.k === "bin" && x.op === "*") {
-          walk(x.a);
-          walk(x.b);
-        } else factors.push(x);
-      };
-      walk(a.a);
-      const at = factors.findIndex((f) => same(fn(f, top), u));
-      if (at < 0) continue;
-      const rest = factors.filter((_, i) => i !== at);
-      const t: Ast = { k: "call", f: to, args: [u] };
-      const others = rest.length ? rest.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r })) : null;
-      if (top === "sin") return others ? { k: "bin", op: "*", a: others, b: t } : t;
-      return { k: "bin", op: "/", a: others ?? num("1"), b: t };
-    }
-  }
-  if (a.k === "bin" && (a.op === "+" || a.op === "-")) {
-    const [p, q] = [a.a, a.b];
-    if (a.op === "+") {
-      const u = squared(p, "tan") ?? squared(q, "tan");
-      if (u && (isNum(p, "1") || isNum(q, "1"))) return { k: "bin", op: "/", a: num("1"), b: { k: "bin", op: "^", a: { k: "call", f: "cos", args: [u] }, b: num("2") } };
-    }
-    // −cos(u)²+1, as Giac orders it, is 1−cos(u)² too.
-    if (a.op === "+" && isNum(q, "1") && p.k === "neg") {
-      for (const [f, g] of [["cos", "sin"], ["sin", "cos"]] as const) {
-        const u = squared(p.a, f);
-        if (u) return { k: "bin", op: "^", a: { k: "call", f: g, args: [u] }, b: num("2") };
-      }
-    }
-    if (a.op === "-" && isNum(p, "1")) {
-      for (const [f, g] of [["cos", "sin"], ["sin", "cos"]] as const) {
-        const u = squared(q, f);
-        if (u) return { k: "bin", op: "^", a: { k: "call", f: g, args: [u] }, b: num("2") };
-      }
-    }
-  }
-  return a;
-}
-
-/**
- * A sum whose terms all have the same ℯ^(u) in them (u with a variable) has
- * it taken out, as the handheld writes a derivative: (2·x³+3·x²)·ℯ^(2·x)
+ * A sum whose terms all have the same ℯ^(u) or 2^(u) in them (u with a
+ * variable) has it taken out, as the handheld writes a derivative: (2·x³+3·x²)·ℯ^(2·x)
  * for d(x³·ℯ^(2x),x), where Giac gives 2·x³·ℯ^(2·x)+3·x²·ℯ^(2·x).
  */
 function expFactor(a: Ast): Ast {
@@ -112,8 +70,9 @@ function expFactor(a: Ast): Ast {
     };
     walk(t.k === "neg" ? t.a : t);
     const sign = t.k === "neg" ? !neg : neg;
-    const at = factors.findIndex((f) => f.k === "bin" && f.op === "^" && f.a.k === "sym" && f.a.name === "ℯ" && hasVars(f.b));
-    if (at < 0 || factors.filter((f) => f.k === "bin" && f.op === "^" && f.a.k === "sym" && f.a.name === "ℯ").length !== 1) return a;
+    const isPower = (f: Ast) => f.k === "bin" && f.op === "^" && ((f.a.k === "sym" && f.a.name === "ℯ") || wholeNumber(f.a));
+    const at = factors.findIndex((f) => isPower(f) && f.k === "bin" && hasVars(f.b));
+    if (at < 0 || factors.filter(isPower).length !== 1) return a;
     const k = print(factors[at]!);
     if (key !== null && key !== k) return a;
     [key, power] = [k, factors[at]!];
@@ -121,6 +80,12 @@ function expFactor(a: Ast): Ast {
     rests.push({ neg: sign, t: rest.length ? rest.reduce((l, r): Ast => ({ k: "bin", op: "*", a: l, b: r })) : num("1") });
   }
   const sum = rests.slice(1).reduce<Ast>((acc, u) => ({ k: "bin", op: u.neg ? "-" : "+", a: acc, b: u.t }), rests[0]!.neg ? { k: "neg", a: rests[0]!.t } : rests[0]!.t);
+  // Numbers are added, 2·2^x−2^x.
+  if (rests.every((u) => isNum(u.t) && /^\d+$/.test(u.t.v))) {
+    const n = rests.reduce((m, u) => m + BigInt((u.t as { v: string }).v) * (u.neg ? -1n : 1n), 0n);
+    const t: Ast = n === 0n ? num("0") : n === 1n || n === -1n ? power! : { k: "bin", op: "*", a: num(String(n < 0n ? -n : n)), b: power! };
+    return n < 0n ? { k: "neg", a: t } : t;
+  }
   // In the bracket a positive term leads: (2·x−x²)·ℯ^(−x).
   const inner = canonical(sum);
   const t = flatten(inner);
@@ -195,30 +160,102 @@ function productPower(a: Ast): Ast {
 }
 
 /**
- * Factor order in a product: numbers and numeric roots, then variables and
- * their powers (in variable order), then bracketed sums, then functions,
- * with i last: 2·x·sin(x), a·(a²+1)·(x−i), (c1·x+c2)·ℯ^(−x), x−y·i.
+ * Factor order in a product, as the handheld writes one (checked on a real
+ * CX II CAS): the number, then each factor by its main variable, a–q first
+ * and r–z last with constants between them: 2·a·√(2)·x, h·π·r^2, (a+1)·x,
+ * √(a)·b, α·π·x. Longer names and Greek letters come after a–q. Of factors
+ * with the same main variable the variable leads, then sums, then functions:
+ * x·(x+1)·sin(x). i is last.
  */
-function factorClass(a: Ast): number {
+function factorGroup(a: Ast): number {
   if (a.k === "sym" && a.name === "i") return 9;
-  // π and ℯ follow the variables (n1·π); arbitrary constants lead (c1·x).
-  if (a.k === "sym" && (a.name === "π" || a.name === "ℯ")) return 1.5;
-  if (a.k === "sym" && /^[cn]\d+$/.test(a.name)) return 0.5;
-  if (!hasVars(a)) return 0;
-  if (a.k === "sym" || (a.k === "bin" && a.op === "^" && a.a.k === "sym" && a.a.name !== "ℯ")) return 1;
-  if (a.k === "bin" && (a.op === "+" || a.op === "-")) return 2;
-  return 3;
+  if (wholeNumber(a)) return 0;
+  // x·log(2), but ln(2)·x.
+  if (a.k === "call" && a.f === "log" && !hasVars(a)) return 8;
+  const v = mainVar(a);
+  if (v === undefined) return 5;
+  if (a.k === "call" && /^\p{L}/u.test(a.f) && !isCommand(a.f)) return 1;
+  return LAST.test(v) ? 6 : v.length > 1 ? 3 : /[a-z]/.test(v) ? 2 : 4;
+}
+const LAST = /^[r-z]$/;
+/** 12, 2^3 or −5: what a coefficient or a factorisation is made of. */
+const wholeNumber = (a: Ast): boolean => a.k === "num" || (a.k === "neg" && wholeNumber(a.a)) || (a.k === "bin" && ["^", "/"].includes(a.op) && isNum(a.a) && a.b.k === "num");
+/** The variable a factor or a term goes by: the first of those in it. */
+export function mainVar(a: Ast): string | undefined {
+  const names: string[] = [];
+  mapAst(a, (x) => {
+    if (x.k === "sym" && !CONSTANT_SYMS.has(x.name)) names.push(x.name);
+    return x;
+  });
+  return names.sort(byVar)[0];
+}
+const isSum = (a: Ast): boolean => (a.k === "bin" && (a.op === "+" || a.op === "-")) || (a.k === "bin" && a.op === "^" && isSum(a.a));
+const holdsSum = (a: Ast): boolean => isSum(a) || (a.k === "neg" ? holdsSum(a.a) : a.k === "bin" && a.op === "*" && (holdsSum(a.a) || holdsSum(a.b)));
+/** |x|·|x+1|^3 and |x−2|^7·|x+2|: sizes go by what's inside them. */
+function absOrder(p: Ast, q: Ast): number {
+  const [a, b] = [p, q].map((x) => (x.k === "bin" && x.op === "^" ? x.a : x)).map((x) => (x.k === "call" && x.f === "abs" ? x.args[0]! : null));
+  return !a || !b ? 0 : isSum(a) && isSum(b) ? sumOrder(a, b) : Number(isSum(a)) - Number(isSum(b));
+}
+/** Of factors that go by the same variable: the variable, sums, functions, sums of functions: √(x)·(x+1), sin(x)·(sin(x)+1). */
+function factorKind(a: Ast): number {
+  if (a.k === "sym" || (a.k === "bin" && a.op === "^" && a.a.k === "sym" && a.a.name !== "ℯ" && !namesOf(a.b).has(a.a.name))) return 0;
+  // (x−2)·√(−3·(x−2)), as (x−2)·√(x+1).
+  if (a.k === "call" && a.f === "√") return holdsSum(a.args[0]!) ? 1.5 : 0;
+  // (ℯ^x+1)·ℯ^(−x), cos(x)·ℯ^(−x) and (ln(x)+1)·x^x: these come last, and ℯ^x·ln(x) before other functions.
+  if (a.k === "bin" && a.op === "^" && hasVars(a.b)) return a.a.k === "sym" && a.a.name !== "ℯ" ? 4 : a.b.k === "neg" || (isSum(a.b) && flatten(a.b)[0]!.neg) ? 4 : 1.9;
+  return isSum(a) ? (funcRank(a) ? 3 : 1) : 2;
+}
+/** A sum's whole or decimal coefficients of one variable, highest power first; null for any other sum. */
+function coefficients(a: Ast): number[] | null {
+  const at = a.k === "bin" && a.op === "^" ? a.a : a;
+  const v = mainVar(at);
+  const out: number[] = [];
+  for (const { neg, t } of flatten(at)) {
+    const [c, x]: [number, Ast | 0] = t.k === "num" ? [Number(t.v), 0] : t.k === "bin" && t.op === "*" && t.a.k === "num" ? [Number(t.a.v), t.b] : [1, t];
+    const n = x === 0 ? 0 : x.k === "sym" && x.name === v ? 1 : x.k === "bin" && x.op === "^" && x.a.k === "sym" && x.a.name === v && x.b.k === "num" ? Number(x.b.v) : NaN;
+    if (!Number.isInteger(n) || n < 0 || n > 50 || !Number.isFinite(c)) return null;
+    out[n] = neg ? -c : c;
+  }
+  return Array.from(out, (c) => c ?? 0).reverse();
+}
+/**
+ * (x+1)·(x+3), (x−2)·(x−1), (x+3)·(2·x+1), (x−1)·(x^2+x+1): the lower degree, then the smaller number,
+ * a power that isn't there or has no number coming before both: (x^2+1)·(x^2+x+1)·(x^2−x+1), but (x^2−2·x+2)·(x^2+2·x+2).
+ */
+function sumOrder(p: Ast, q: Ast): number {
+  const [a, b] = [coefficients(p), coefficients(q)];
+  if (!a || !b) return conjugateOrder(p, q);
+  if (a.length !== b.length) return a.length - b.length;
+  const k = a.findIndex((c, i) => c !== b[i]);
+  if (k < 0) return 0;
+  const written = (c: number) => (k === a.length - 1 || (c !== 0 && c !== 1) ? 2 : c);
+  return written(a[k]!) - written(b[k]!) || a[k]! - b[k]!;
+}
+const holdsName = (a: Ast, name = "π"): boolean => {
+  let found = false;
+  mapAst(a, (x) => (x.k === "sym" && x.name === name && (found = true), x));
+  return found;
+};
+/** ℯ, ℯ^2 or ℯ^(−1), but not ℯ^π. */
+const eToANumber = (a: Ast): boolean => (a.k === "sym" ? a.name === "ℯ" : a.k === "bin" && a.op === "^" && a.a.k === "sym" && a.a.name === "ℯ" && Number.isFinite(Number(print(a.b).replace(/[()]/g, ""))));
+/** Constants: π·√(3), π^2·ln(π), (√(3)−1)·√(2) and √(2)·ln(2), but ln(2)·π·√(2) and ℯ^2·(π−10). ℯ^2 leads, ℯ^2·√(10) and ℯ^2·cos(2), but for what has an ℯ in it, ln(ℯ^2+1)·ℯ, and √(2)·ℯ^2 (2 is less than ℯ). */
+function constantRank(a: Ast, besidePi: boolean, besideE: boolean): number {
+  const at = a.k === "bin" && a.op === "^" ? a.a : a;
+  if (besideE) {
+    if (eToANumber(a)) return -1;
+    if (holdsName(at, "ℯ") && (isSum(at) || (at.k === "call" && at.f !== "√"))) return -2;
+    if (isNum(at.k === "call" && at.f === "√" ? at.args[0]! : at, "2")) return -2;
+  }
+  if (holdsName(a)) return at.k === "sym" ? 1 : isSum(a) ? 1.2 : 1.5;
+  if (isSum(a)) return 2;
+  if ((a.k === "call" && (a.f === "√" || a.f === "root")) || (a.k === "bin" && a.op === "^" && at.k === "num")) return 3;
+  return besidePi ? 0 : 4;
 }
 
-/**
- * Variables in a product go in alphabetical order on the handheld (2·a·x,
- * a·b·x·y, x²·y²), unlike the terms of a sum, where x leads (x−a).
- */
+/** Names in a product go in alphabetical order on the handheld (2·a·x, x²·y²), unlike the terms of a sum, where x leads (x−a). */
 const alphabetical = (m: string, n: string): number => (m < n ? -1 : m > n ? 1 : 0);
 
-const leadName = (a: Ast): string => (a.k === "sym" ? a.name : a.k === "bin" && a.a.k === "sym" ? a.a.name : "");
-
-function orderProduct(a: Ast): Ast {
+export function orderProduct(a: Ast): Ast {
   if (!(a.k === "bin" && a.op === "*")) return a;
   const factors: Ast[] = [];
   const walk = (x: Ast) => {
@@ -229,14 +266,18 @@ function orderProduct(a: Ast): Ast {
   };
   walk(a);
   if (factors.length < 2) return a;
+  const besidePi = factors.some((f) => !hasVars(f) && holdsName(f));
+  const besideE = factors.some(eToANumber);
   const sorted = factors
-    .map((f, i) => ({ f, i, c: factorClass(f) }))
+    .map((f, i) => ({ f, i, c: factorGroup(f), v: mainVar(f) ?? "", kind: factorKind(f), rank: constantRank(f, besidePi, besideE) }))
     .sort(
       (p, q) =>
         p.c - q.c ||
-        (p.c === 1 ? alphabetical(leadName(p.f), leadName(q.f)) : 0) ||
-        (p.c === 2 ? conjugateOrder(p.f, q.f) : 0) ||
-        (p.c === 3 ? trigOrder(p.f, q.f) : 0) ||
+        (p.c === 1 ? alphabetical((p.f as { f: string }).f, (q.f as { f: string }).f) : 0) ||
+        alphabetical(p.v, q.v) ||
+        (p.c === 5 ? p.rank - q.rank : p.kind - q.kind) ||
+        (isSum(p.f) && isSum(q.f) ? sumOrder(p.f, q.f) : 0) ||
+        (p.kind === 2 && q.kind === 2 ? trigOrder(p.f, q.f) || absOrder(p.f, q.f) : 0) ||
         p.i - q.i,
     )
     .map((x) => x.f);
@@ -253,7 +294,7 @@ function orderProduct(a: Ast): Ast {
     const wholes = sorted.filter((x) => whole(x));
     const rest: { f: Ast; n: number }[] = [];
     for (const f of sorted.filter((x) => !whole(x))) {
-      const same = factorClass(f) === 0 ? rest.find((r) => print(r.f) === print(f)) : undefined;
+      const same = f.k === "sym" || factorGroup(f) === 5 || factorGroup(f) === 0 ? rest.find((r) => print(r.f) === print(f)) : undefined;
       if (same) same.n++;
       else rest.push({ f, n: 1 });
     }
@@ -287,20 +328,14 @@ function conjugateOrder(p: Ast, q: Ast): number {
   const d = differ.indexOf(true);
   if (d < 1 || differ.filter(Boolean).length !== 1 || same.filter(Boolean).length !== tp.length - 1) return 0;
   const t = tp[d]!.t;
-  // x−1 before x+1 and x−i before x+i; but x+√3 before x−√3.
-  const minusFirst = t.k === "num" || (t.k === "sym" && t.name === "i");
+  // x−1 before x+1, x−1.5·y before x+1.5·y and x−i before x+i; but x+√3 before x−√3.
+  const minusFirst = t.k === "num" || (t.k === "sym" && t.name === "i") || (t.k === "bin" && t.op === "*" && t.a.k === "num" && t.a.v.includes(".") && !hasI(t));
   return (tp[d]!.neg ? 1 : -1) * (minusFirst ? -1 : 1);
 }
 
-const PRIORITY = "xyztuvw";
-function varRank(name: string): number {
-  const i = PRIORITY.indexOf(name[0] ?? "");
-  if (i >= 0) return i;
-  if (/^[a-s]/.test(name)) return 10 + name.charCodeAt(0) - 97;
-  return 40;
-}
-/** Variable order: x, y, z, t, u, v, w, then a … s, ties by full name. */
-const byVar = (m: string, n: string) => varRank(m) - varRank(n) || (m < n ? -1 : m > n ? 1 : 0);
+/** Variable order in a sum: r … z, then a … q, longer names, and Greek and accented letters (x+a, r+h, a+x1, x+α). */
+const varRank = (name: string): number => (LAST.test(name) ? 0 : /^[a-q]$/.test(name) ? 1 : name.length > 1 ? 2 : 3);
+const byVar = (m: string, n: string) => varRank(m) - varRank(n) || alphabetical(m, n);
 
 const isNum = (a: Ast, v?: string): a is { k: "num"; v: string } => a.k === "num" && (v === undefined || a.v === v);
 
@@ -371,8 +406,9 @@ function fractionSigns(a: Ast): Ast {
   return neg ? { k: "neg", a: out } : out;
 }
 
-/** A product tidy() just made, under a sign or a minus, is put in order too: x−y·i, not x−i·y. */
+/** A product tidy() just made, under a sign or a minus or over a fraction's bar, is put in order too: x−y·i, not x−i·y. */
 function reorderMade(a: Ast): Ast {
+  if (a.k === "bin" && a.op === "/" && a.a.k === "bin" && a.a.op === "*") return { ...a, a: orderProduct(a.a) };
   if (a.k === "neg" && a.a.k === "bin" && a.a.op === "*") return { ...a, a: orderProduct(a.a) };
   if (a.k === "bin" && (a.op === "+" || a.op === "-") && a.b.k === "bin" && a.b.op === "*") return { ...a, b: orderProduct(a.b) };
   return a;
@@ -485,10 +521,10 @@ function primeFactors(n: bigint): Map<bigint, number> | null {
 /**
  * The handheld's form for a root of a number, N^(p/q) with q ≥ 3: whole
  * powers come out as a coefficient, the primes left over are grouped by
- * their exponent, and the groups go smallest exponent first, so every base
- * is squarefree and every exponent below 1: 130000^(1/5) → 13^(1/5)·10^(4/5),
- * 20^(1/3) → 5^(1/3)·2^(2/3), 9^(1/3) → 3^(2/3), 16^(1/4) → 2. A fraction is
- * rationalised, (27/4)^(1/3) → 3·2^(1/3)/2, and a power of a root merges,
+ * their exponent, and the groups go largest base first, so every base is
+ * squarefree and every exponent below 1: 130000^(1/5) → 13^(1/5)·10^(4/5),
+ * 18^(1/3) → 3^(2/3)·2^(1/3), 9^(1/3) → 3^(2/3), 16^(1/4) → 2. A fraction
+ * is rationalised, (27/4)^(1/3) → 3·2^(1/3)/2, and a power of a root merges,
  * (2^(1/7))^4 → 2^(4/7). Square roots print as √ and are left alone.
  */
 function radicalForm(a: Ast): Ast | null {
@@ -530,10 +566,11 @@ function radicalForm(a: Ast): Ast | null {
     grp.base *= f;
     groups.set(key, grp);
   }
-  const roots = [...groups.values()].sort((m, n) => Number(m.r * n.s - n.r * m.s));
+  const roots = [...groups.values()].sort((m, n) => Number(n.base - m.base));
   const factors: Ast[] = [
     ...(cn !== 1n || roots.length === 0 ? [num(cn.toString())] : []),
-    ...roots.map((r): Ast => ({ k: "bin", op: "^", a: num(r.base.toString()), b: { k: "bin", op: "/", a: num(r.r.toString()), b: num(r.s.toString()) } })),
+    // 200^(1/4) is √(5)·2^(3/4).
+    ...roots.map((r): Ast => (r.s === 2n ? { k: "call", f: "√", args: [num(r.base.toString())] } : { k: "bin", op: "^", a: num(r.base.toString()), b: { k: "bin", op: "/", a: num(r.r.toString()), b: num(r.s.toString()) } })),
   ];
   const product = factors.slice(1).reduce<Ast>((acc, f) => ({ k: "bin", op: "*", a: acc, b: f }), factors[0]!);
   const out: Ast = cd === 1n ? product : { k: "bin", op: "/", a: product, b: num(cd.toString()) };
@@ -644,6 +681,8 @@ function degrees(a: Ast, into: Map<string, number> = new Map()): Map<string, num
   } else if (a.k === "bin" && a.op === "/") degrees(a.a, into);
   else if (a.k === "bin" && a.op === "^" && a.a.k === "sym" && a.b.k === "num") {
     into.set(a.a.name, (into.get(a.a.name) ?? 0) + Number(a.b.v));
+  } else if (a.k === "bin" && a.op === "^" && a.a.k === "sym" && a.b.k === "bin" && a.b.op === "/" && isNum(a.b.a) && isNum(a.b.b)) {
+    into.set(a.a.name, (into.get(a.a.name) ?? 0) + Number(a.b.a.v) / Number(a.b.b.v));
   } else if (a.k === "bin" && a.op === "^" && (a.a.k === "bin" && (a.a.op === "+" || a.a.op === "-")) && a.b.k === "num") {
     // (x+y)² counts as its leading term squared, so it sorts ahead of −y².
     const total = (m: Map<string, number>) => [...m.values()].reduce((s, v) => s + v, 0);
@@ -654,24 +693,27 @@ function degrees(a: Ast, into: Map<string, number> = new Map()): Map<string, num
 }
 
 /**
- * A term's degrees for ordering. A fraction with the variable in its
- * denominator sorts ahead of that variable's polynomial terms, as the
- * handheld prints 2/(x−1)+x+1 and 1/(x+1)+x+1/(y+1)+y.
+ * Where a term stands among those with its variable `v` in them, highest
+ * first; null without it. A function of v leads (ℯ^x ahead of the rest), then
+ * a fraction over a sum of it (2/(x−1)+x+1), then its powers: x^2, x, √(x), 1/x.
  */
-function termDegrees(a: Ast): Map<string, number> {
-  const d = degrees(a);
+function standing(a: Ast, v: string): number | null {
+  if (!namesOf(a).has(v)) return null;
   const den = denominatorOf(a);
-  if (den) {
-    const names: string[] = [];
-    mapAst(den, (x) => {
-      if (x.k === "sym" && !CONSTANT_SYMS.has(x.name)) names.push(x.name);
-      return x;
-    });
-    const main = names.sort(byVar)[0];
-    if (main) d.set(main, (d.get(main) ?? 0) + 1000);
-  }
-  return d;
+  const root = (x: Ast): number => (x.k === "call" && x.f === "√" ? (degrees(x.args[0]!).get(v) ?? 0) / 2 : x.k === "bin" && (x.op === "*" || x.op === "/") ? root(x.a) + (x.op === "*" ? root(x.b) : 0) : x.k === "neg" ? root(x.a) : 0);
+  const over = den && namesOf(den).has(v) ? (sumOf(den, v) || funcRank(den) ? 1000 : -(degrees(den).get(v) ?? 0) - root(den)) : 0;
+  return (degrees(a).get(v) ?? 0) + root(a) + over + 10_000 * funcRank(a, v);
 }
+/** Whether a product has a sum with v in it as a factor: 25·(5·x+3). */
+const sumOf = (a: Ast, v: string): boolean => (isSum(a) ? namesOf(a).has(v) : a.k === "bin" && a.op === "*" && (sumOf(a.a, v) || sumOf(a.b, v)));
+export const namesOf = (a: Ast): Set<string> => {
+  const names = new Set<string>();
+  mapAst(a, (x) => {
+    if (x.k === "sym" && !CONSTANT_SYMS.has(x.name)) names.add(x.name);
+    return x;
+  });
+  return names;
+};
 
 function denominatorOf(a: Ast): Ast | null {
   if (a.k === "bin" && a.op === "/") return a.b;
@@ -681,18 +723,31 @@ function denominatorOf(a: Ast): Ast | null {
 }
 
 function compareTerms(p: Ast, q: Ast): number {
-  const dp = termDegrees(p);
-  const dq = termDegrees(q);
-  // Terms with a function of a variable (sin x, ℯ^x, ln x) come first,
-  // exponentials ahead of the rest; then by degree in variable order.
-  const fp = funcRank(p);
-  const fq = funcRank(q);
-  if (fp !== fq) return fq - fp;
-  const names = [...new Set([...dp.keys(), ...dq.keys()])].sort(byVar);
-  for (const n of names) {
-    const diff = (dq.get(n) ?? 0) - (dp.get(n) ?? 0);
-    if (diff) return diff;
+  for (const n of [...new Set([...namesOf(p), ...namesOf(q)])].sort(byVar)) {
+    const [sp, sq] = [standing(p, n), standing(q, n)];
+    if (sp !== sq) return sp === null ? 1 : sq === null ? -1 : sq - sp;
+    // b·cos(x)+a·sin(x): by the function of the variable, whatever is beside it.
+    const [fp, fq] = [trigOf(p, n), trigOf(q, n)];
+    if (fp && fq && fp.args === fq.args && fp.f !== fq.f) return fp.f < fq.f ? -1 : 1;
   }
+  // sin(3·x)+sin(x), ln(x+1)+ln(x): of one function of each, the one of more; sin(2·x)+cos(x) too.
+  const [gp, gq] = [functionOf(p), functionOf(q)];
+  if (gp && gq && (gp.f === gq.f || (TRIG.includes(gp.f) && TRIG.includes(gq.f)))) {
+    const [cp, cq] = [coefficients(gp.of), coefficients(gq.of)];
+    if (cp && cq && mainVar(gp.of) === mainVar(gq.of)) {
+      if (cp.length !== cq.length) return cq.length - cp.length;
+      if (cp[0] !== cq[0]) return cq[0]! - cp[0]!;
+      if (isSum(gp.of) !== isSum(gq.of)) return isSum(gp.of) ? -1 : 1;
+    }
+  }
+  // ℯ^(2·x)+2·ℯ^x: of two powers of one number, the higher.
+  const [ep, eq] = [powerIn(p), powerIn(q)];
+  if (ep && eq && ep.of === eq.of && Number.isFinite(ep.n) && Number.isFinite(eq.n) && ep.n !== eq.n) return eq.n - ep.n;
+  // 1/(x+1)+1/(x−1)+1/x: of two fractions over sums, the larger number under the bar first.
+  const [dp, dq] = [denominatorOf(p), denominatorOf(q)];
+  if (dp && dq && isSum(dp) && isSum(dq) && coefficients(dp) && coefficients(dq) && sumOrder(dp, dq)) return -sumOrder(dp, dq);
+  // A plain number is last: x+2·√(2)+3.
+  if (!hasVars(p) && !hasVars(q) && !hasI(p) && !hasI(q) && isNum(p) !== isNum(q)) return isNum(p) ? 1 : -1;
   // The imaginary part comes after the real part: x+1+2·i.
   const i = Number(hasI(p)) - Number(hasI(q));
   if (i) return i;
@@ -701,12 +756,49 @@ function compareTerms(p: Ast, q: Ast): number {
   return tp && tq && tp !== tq ? (tp < tq ? -1 : 1) : 0;
 }
 
-/** 2 for a term with ℯ^(…variable…), 1 for another function of a variable, else 0. */
-function funcRank(a: Ast): number {
+/** max(2,x), max(b,a), max(x,x^2) and max(2·x,x+1): the two in the order opposite to a sum's, sums last. */
+function largest(a: Ast): Ast {
+  if (!(a.k === "call" && (a.f === "max" || a.f === "min") && a.args.length === 2 && hasVars(a))) return a;
+  const [p, q] = a.args as [Ast, Ast];
+  const [m, n] = [mainVar(p), mainVar(q)];
+  const order =
+    m !== n ? (m === undefined ? -1 : n === undefined ? 1 : byVar(n, m)) : Number(isSum(p)) - Number(isSum(q)) || compareTerms(q, p) || Number(p.k === "neg") - Number(q.k === "neg");
+  return order > 0 ? { ...a, args: [q, p] } : a;
+}
+
+/** The one function of a variable a term is a number of: 3·sin(2·x). */
+function functionOf(a: Ast): { f: string; of: Ast } | null {
+  if (a.k === "neg" || (a.k === "bin" && a.op === "/" && !hasVars(a.b))) return functionOf(a.a);
+  if (a.k === "bin" && a.op === "*") return hasVars(a.a) ? (hasVars(a.b) ? null : functionOf(a.a)) : functionOf(a.b);
+  return a.k === "call" && a.args.length === 1 && a.f !== "√" && hasVars(a) ? { f: a.f, of: a.args[0]! } : null;
+}
+
+/** The power with a variable in it that a term has as a factor, ℯ^(2·x), and what its exponent is where every variable is 1. */
+function powerIn(a: Ast): { of: string; n: number } | null {
+  if (a.k === "neg") return powerIn(a.a);
+  if (a.k === "bin" && a.op === "*") return powerIn(a.a) ?? powerIn(a.b);
+  if (a.k !== "bin" || a.op !== "^" || !hasVars(a.b) || hasVars(a.a)) return null;
+  return { of: print(a.a), n: numericValue(mapAst(a.b, (x) => (x.k === "sym" && !CONSTANT_SYMS.has(x.name) ? num("1") : x))) };
+}
+
+/** The one sin, cos or tan of a variable a term has as a factor, and what it's of. */
+function trigOf(a: Ast, v: string): { f: string; args: string } | null {
+  if (a.k === "neg") return trigOf(a.a, v);
+  if (a.k === "bin" && a.op === "*") {
+    const [l, r] = [trigOf(a.a, v), trigOf(a.b, v)];
+    return l && r ? null : (l ?? r);
+  }
+  if (a.k === "bin" && a.op === "/") return trigOf(a.a, v);
+  return a.k === "call" && TRIG.includes(a.f) && namesOf(a).has(v) ? { f: a.f, args: a.args.map((x) => print(x)).join() } : null;
+}
+
+/** 2 for a term with ℯ^(…v…), 1 for another function of v, else 0; of any variable without a v. A square root is a power. */
+function funcRank(a: Ast, v?: string): number {
   let rank = 0;
+  const has = (x: Ast) => (v === undefined ? hasVars(x) : namesOf(x).has(v));
   mapAst(a, (x) => {
-    if (x.k === "bin" && x.op === "^" && x.a.k === "sym" && x.a.name === "ℯ" && hasVars(x.b)) rank = 2;
-    else if (x.k === "call" && x.args.some(hasVars)) rank = Math.max(rank, 1);
+    if (x.k === "bin" && x.op === "^" && x.a.k === "sym" && x.a.name === "ℯ" && has(x.b)) rank = 2;
+    else if (x.k === "call" && !(x.f === "√" && !isSum(x.args[0]!)) && x.args.some(has)) rank = Math.max(rank, 1);
     return x;
   });
   return rank;
@@ -723,7 +815,7 @@ const hasVars = (a: Ast): boolean => {
 };
 
 /** Reorder a sum of terms the way the handheld prints it. */
-function orderSum(a: Ast, ascending: boolean, swap = true): Ast {
+export function orderSum(a: Ast, ascending: boolean, swap = true): Ast {
   if (!(a.k === "bin" && (a.op === "+" || a.op === "-"))) return a;
   const terms = flatten(a);
   if (terms.length < 2) return a;
@@ -744,12 +836,15 @@ function orderSum(a: Ast, ascending: boolean, swap = true): Ast {
     .map((t, i) => ({ ...t, i }))
     .sort((p, q) => (ascending ? -1 : 1) * compareTerms(p.t, q.t) || p.i - q.i);
   // A negative lead swaps with a positive term of the same total degree
-  // (b³/3 − a³/3), or with a lone positive constant (3/2 − x/2).
+  // (b³/3 − a³/3), or of the same function (c1·sin(x) − cos(x)), or with the
+  // only other term (3/2 − x/2, x − cos(x)).
   if (sorted[0]!.neg && !ascending && swap) {
     const total = (x: Ast) => [...degrees(x).values()].reduce((s, v) => s + v, 0);
     const lead = total(sorted[0]!.t);
-    let k = sorted.findIndex((x) => !x.neg && total(x.t) === lead);
-    if (k < 0 && sorted.length === 2 && !sorted[1]!.neg && !hasVars(sorted[1]!.t)) k = 1;
+    const under = denominatorOf(sorted[0]!.t);
+    const v = funcRank(sorted[0]!.t) ? mainVar(sorted[0]!.t) : undefined;
+    let k = under && hasVars(under) ? -1 : sorted.findIndex((x) => !x.neg && (v ? standing(x.t, v) === standing(sorted[0]!.t, v) : total(x.t) === lead));
+    if (k < 0 && sorted.length === 2 && !sorted[1]!.neg) k = 1;
     if (k > 0) sorted.unshift(...sorted.splice(k, 1));
   } else if (sorted[0]!.neg && ascending) {
     // Lowest power first, but not a leading minus: z−1, not −1+z.

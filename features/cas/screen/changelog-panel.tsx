@@ -29,6 +29,7 @@ import { Button } from "@/components/motion/button/base";
 import { CenterMorphModal, CenterMorphModalContent } from "@/components/motion/center-morph-modal";
 import { Checkbox } from "@/components/motion/checkbox";
 import { EASE_OUT } from "@/lib/ease";
+import { PresenceGate } from "@/lib/presence-gate";
 import { cn } from "@/lib/utils";
 import { cue } from "../sound";
 import { PTT } from "../state/ptt";
@@ -161,6 +162,8 @@ export function ChangelogPanel({
   const [bar, setBar] = useState(false);
   const [inView, setInView] = useState(0);
   const barRow = useRef<HTMLDivElement>(null);
+  /** The keyboard is in the bar: it stays up until that moves on, or the focus would go with it. */
+  const barHeld = () => Boolean(barRow.current?.querySelector(":focus-visible"));
   const reduce = useReducedMotionConfig();
 
   // The release branch's copy, when the modal is asked for: a release writes its notes as it
@@ -220,7 +223,7 @@ export function ChangelogPanel({
     if (!box) return;
     const top = box.getBoundingClientRect().top;
     const list = contents.current?.getBoundingClientRect();
-    setBar(Boolean(list && list.bottom < top));
+    setBar(Boolean(list && list.bottom < top) || barHeld());
     let at = 0;
     sections.current.forEach((el, i) => {
       if (el && i < parts.length && el.getBoundingClientRect().top - top < 96) at = i;
@@ -370,42 +373,48 @@ export function ChangelogPanel({
                 <div className="sticky top-0 z-10 h-0">
                   <AnimatePresence>
                     {bar && (
-                      <motion.nav
-                        aria-label="Jump to a section"
-                        initial={reduce ? { opacity: 0 } : { opacity: 0, y: -8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={reduce ? { opacity: 0 } : { opacity: 0, y: -8 }}
-                        transition={{ duration: 0.14, ease: EASE_OUT }}
-                        className={cn("flex items-center gap-3 border-b border-border bg-background py-2 pl-6", single ? "pr-6" : "pr-6 md:pr-16")}
-                      >
-                        <span className="shrink-0 text-[13px] font-semibold tabular-nums">{release.version}</span>
-                        <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
-                        <div ref={barRow} className="relative flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                          {parts.map((section, i) => {
-                            const [, Icon] = kindOf(section.title);
-                            const here = i === inView;
-                            return (
-                              <button
-                                key={section.title}
-                                type="button"
-                                data-cuelume-navigate
-                                aria-current={here ? "location" : undefined}
-                                onClick={() => goTo(i)}
-                                className={cn(
-                                  "relative inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none",
-                                  here ? "text-foreground" : "text-neutral-500 hover:text-neutral-200",
-                                  FOCUS,
-                                  "active:opacity-80",
-                                )}
-                              >
-                                {here && <motion.span layoutId="changelog-here" transition={reduce ? { duration: 0 } : { type: "spring", mass: 0.8, stiffness: 320, damping: 28 }} className="absolute inset-0 rounded-md bg-white/[0.08]" />}
-                                <Icon size={12} aria-hidden className="relative" />
-                                <span className="relative">{section.title}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </motion.nav>
+                      <PresenceGate>
+                        {({ gate }) => (
+                          <motion.nav
+                            {...gate}
+                            onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && onScroll()}
+                            aria-label="Jump to a section"
+                            initial={reduce ? { opacity: 0 } : { opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={reduce ? { opacity: 0 } : { opacity: 0, y: -8 }}
+                            transition={{ duration: 0.14, ease: EASE_OUT }}
+                            className={cn("flex items-center gap-3 border-b border-border bg-background py-2 pl-6", single ? "pr-6" : "pr-6 md:pr-16")}
+                          >
+                            <span className="shrink-0 text-[13px] font-semibold tabular-nums">{release.version}</span>
+                            <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+                            <div ref={barRow} className="relative flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                              {parts.map((section, i) => {
+                                const [, Icon] = kindOf(section.title);
+                                const here = i === inView;
+                                return (
+                                  <button
+                                    key={section.title}
+                                    type="button"
+                                    data-cuelume-navigate
+                                    aria-current={here ? "location" : undefined}
+                                    onClick={() => goTo(i)}
+                                    className={cn(
+                                      "relative inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none",
+                                      here ? "text-foreground" : "text-neutral-500 hover:text-neutral-200",
+                                      FOCUS,
+                                      "active:opacity-80",
+                                    )}
+                                  >
+                                    {here && <motion.span layoutId="changelog-here" transition={reduce ? { duration: 0 } : { type: "spring", mass: 0.8, stiffness: 320, damping: 28 }} className="absolute inset-0 rounded-md bg-white/[0.08]" />}
+                                    <Icon size={12} aria-hidden className="relative" />
+                                    <span className="relative">{section.title}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </motion.nav>
+                        )}
+                      </PresenceGate>
                     )}
                   </AnimatePresence>
                 </div>

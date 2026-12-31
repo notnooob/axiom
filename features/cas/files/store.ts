@@ -9,7 +9,8 @@ import { createStore, del, delMany, entries, get, set, setMany } from "idb-keyva
 import { strToU8, zipSync } from "fflate";
 import type { Saved } from "../state/persist";
 import { PTT } from "../state/ptt";
-import { axiomFile, axiomMember } from "./share";
+import { fileAt, freeAt, seenAs, type Seen, type SeenLink } from "../link/seen";
+import { backupItems, zipMembers } from "./backup-plan";
 
 export const ROOT = "My Documents";
 
@@ -18,6 +19,8 @@ export type FileRecord = {
   type: "folder" | "file";
   size: number;
   modified: number;
+  /** When this document first had the path, kept as it's saved again: a backup tells it from an older one of the same name (backup-plan.ts). */
+  made?: number;
   doc?: Saved;
   bytes?: Uint8Array;
   /** The document was changed after upload, so `bytes` no longer matches it. */
@@ -35,6 +38,8 @@ export type FileRecord = {
   calc?: string;
   /** Saved here while the handheld wasn't connected: the handheld's copy is older. */
   calcPending?: boolean;
+  /** The handheld's file when it last matched this copy (link/seen.ts). */
+  calcSeen?: Seen;
 };
 
 // Press-to-Test keeps its own files, so the student's own are put away for the test (state/ptt.ts).
@@ -81,6 +86,14 @@ export const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export const join = (folder: string, name: string) => `${folder}/${name}`;
 
+const listeners = new Set<() => void>();
+/** Told after documents are added, saved or renamed in this tab. */
+export function onChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+const changed = () => listeners.forEach((fn) => fn());
+
 let persisted = false;
 /** Ask once that the browser keep these files when it's short of space. */
 function persist() {
@@ -113,7 +126,9 @@ export async function mkdir(path: string): Promise<void> {
 export async function put(rec: FileRecord): Promise<void> {
   persist();
   await mkdir(parentOf(rec.path));
-  await set(rec.path, rec, store);
+  const made = rec.made ?? ((await getFile(rec.path)) ?? { made: Date.now() }).made;
+  await set(rec.path, made === undefined ? rec : { ...rec, made }, store);
+  changed();
 }
 
 /** A file's size as it would download: the original bytes, or the saved document's JSON. */
@@ -127,7 +142,7 @@ export async function saveDoc(path: string, doc: Saved): Promise<void> {
     doc,
     ...(old?.bytes ? { bytes: old.bytes, edited: true } : {}),
     ...(old?.handle ? { handle: old.handle } : {}),
-    ...(old?.calc ? { calc: old.calc, ...(old.calcPending ? { calcPending: true } : {}) } : {}),
+    ...(old?.calc ? { calc: old.calc, ...(old.calcPending ? { calcPending: true } : {}), ...(old.calcSeen ? { calcSeen: old.calcSeen } : {}) } : {}),
     ...(old?.disk ? { disk: old.disk } : {}),
     size: old?.bytes?.length ?? sizeOf(doc),
     modified: Date.now(),
@@ -135,15 +150,72 @@ export async function saveDoc(path: string, doc: Saved): Promise<void> {
 }
 
 /** Change some of a record's fields (the computer's file it came from), leaving its contents and date as they are. */
-export async function patch(path: string, fields: Partial<Pick<FileRecord, "handle" | "disk" | "calc" | "calcPending">>): Promise<void> {
+export async function patch(path: string, fields: Partial<Pick<FileRecord, "handle" | "disk" | "calc" | "calcPending" | "calcSeen">>): Promise<void> {
   const old = await getFile(path);
   if (old) await set(path, { ...old, ...fields }, store);
 }
 
-/** After Save wrote `bytes` to the computer's file: they're the file again, as if just uploaded. */
-export async function savedToDisk(path: string, bytes: Uint8Array): Promise<void> {
+/**
+ * After `bytes`, written from the record as it was at `modified`, went to the computer's file (or the
+ * handheld's): they're the file again, as if just uploaded. Saved again meanwhile, the document has moved on
+ * from them and still counts as edited; resolves false then.
+ */
+export async function savedToDisk(path: string, bytes: Uint8Array, modified: number): Promise<boolean> {
   const old = await getFile(path);
-  if (old) await set(path, { ...old, bytes, edited: false, size: bytes.length }, store);
+  const same = old?.modified === modified;
+  if (old) await set(path, { ...old, bytes, edited: !same, size: bytes.length }, store);
+  changed();
+  return same;
+}
+
+/** The same after they went to the record's file on the handheld, which dates it as it lands: what it lists now is what Sync compares with next time. */
+export async function savedToHandheld(link: SeenLink, rec: FileRecord, bytes: Uint8Array): Promise<void> {
+  const date = (await fileAt(link, rec.calc!).catch(() => undefined))?.date ?? 0;
+  const same = await savedToDisk(rec.path, bytes, rec.modified);
+  await patch(rec.path, { calcSeen: seenAs(bytes, date), ...(same ? { calcPending: false } : {}) });
+}
+
+/** A document sent just as it's saved here: when that was to the very file it came from, the two match again. */
+export async function sentToHandheld(link: SeenLink, path: string, target: string, bytes: Uint8Array): Promise<void> {
+  const rec = await getFile(path);
+  if (rec?.calc?.toLowerCase() === target.toLowerCase()) await savedToHandheld(link, rec, bytes);
+}
+
+/** No longer the handheld's: Save keeps it here only, and Sync leaves it out. The copy itself stays as it is. */
+const unlinked = ({ calc: _calc, calcPending: _pending, calcSeen: _seen, disk, ...rec }: FileRecord): FileRecord => ({ ...rec, ...(rec.handle && disk ? { disk } : {}) });
+
+/** Where a file on the handheld is once `from`, it or a folder it's in, is at `to`; undefined when it isn't there. */
+const followed = (calc: string | undefined, from: string, to: string) =>
+  calc && `${calc}/`.toLowerCase().startsWith(`${from}/`.toLowerCase()) ? to + calc.slice(from.length) : undefined;
+
+/** Rename or move a file or folder on the handheld, never onto a name that's taken. The copies here of what's in it follow. */
+export async function renameOnHandheld(link: Pick<SeenLink, "list"> & { rename(from: string, to: string): Promise<void> }, from: string, to: string): Promise<void> {
+  await freeAt(link, to, from);
+  await link.rename(from, to);
+  const recs = await all();
+  const moved = recs.flatMap((r) => (followed(r.calc, from, to) ? [{ ...r, calc: followed(r.calc, from, to)! }] : []));
+  const taken = new Set(moved.map((r) => r.calc.toLowerCase()));
+  // A copy whose own file had gone from the new place isn't a copy of the one there now.
+  const stale = recs.filter((r) => r.calc && taken.has(r.calc.toLowerCase()) && !followed(r.calc, from, to)).map(unlinked);
+  if (moved.length) await setMany([...moved, ...stale].map((r) => [r.path, r]), store);
+}
+
+/** Delete a file or folder on the handheld. The copies here are kept, as documents of their own. */
+export async function deleteOnHandheld(link: { remove(path: string): Promise<void>; rmdir(path: string): Promise<void> }, path: string, folder: boolean): Promise<void> {
+  await (folder ? link.rmdir(path) : link.remove(path));
+  const gone = (await all()).filter((r) => followed(r.calc, path, path)).map(unlinked);
+  if (gone.length) await setMany(gone.map((r) => [r.path, r]), store);
+}
+
+/**
+ * The handheld's file `calc` (listed with this date) put at `path`, in place of an older copy of it. What was made from the older bytes
+ * (the document, its edits) goes with them, so it opens as the new file; bytes that are the same leave it be.
+ */
+export async function replaceBytes(path: string, bytes: Uint8Array, calc: string, date = 0): Promise<void> {
+  const old = await getFile(path);
+  const same = old?.bytes?.length === bytes.length && old.bytes.every((b, i) => b === bytes[i]);
+  const { doc, edited: _edited, calcPending: _pending, ...kept } = old ?? {};
+  await put({ ...kept, ...(same && doc ? { doc } : {}), path, type: "file", bytes, size: bytes.length, modified: Date.now(), calc, calcSeen: seenAs(bytes, date) });
 }
 
 /** Cache the imported form of an uploaded document without marking it edited. */
@@ -163,11 +235,16 @@ export async function rename(from: string, to: string): Promise<void> {
   const moved = (await all()).filter((r) => r.path === from || r.path.startsWith(`${from}/`));
   await setMany(moved.map((r) => [to + r.path.slice(from.length), { ...r, path: to + r.path.slice(from.length), modified: Date.now() }]), store);
   await delMany(moved.map((r) => r.path), store);
+  changed();
 }
 
 /** A name in the folder not yet taken: "Untitled", "Untitled 2" … (keeping the extension). */
 export async function freeName(folder: string, want: string): Promise<string> {
-  const taken = new Set((await list(folder)).map((r) => nameOf(r.path).toLowerCase()));
+  return freeIn(new Set((await list(folder)).map((r) => nameOf(r.path).toLowerCase())), want);
+}
+
+/** The same among any names, given in lower case. */
+export function freeIn(taken: Set<string>, want: string): string {
   const dot = want.lastIndexOf(".");
   const [stem, ext] = dot > 0 ? [want.slice(0, dot), want.slice(dot)] : [want, ""];
   let name = want;
@@ -191,12 +268,12 @@ export const removeOne = (path: string) => del(path, store);
  * Everything as one zip: originals as they were uploaded, and documents made
  * here (or edited) as .tns via `toTns`.
  */
-export async function exportAll(toTns: (r: FileRecord) => Uint8Array | null): Promise<Uint8Array> {
+export async function exportAll(toTns: (r: FileRecord) => Promise<Uint8Array | null> | null): Promise<Uint8Array> {
   const files: Record<string, Uint8Array> = {};
   for (const r of await all()) {
     if (r.type !== "file") continue;
     const rel = r.path.slice(ROOT.length + 1);
-    const bytes = r.bytes && !r.edited ? r.bytes : toTns(r);
+    const bytes = r.bytes && !r.edited ? r.bytes : await toTns(r);
     files[rel] = bytes ?? strToU8(JSON.stringify(r.doc));
   }
   return zipSync(files);
@@ -210,16 +287,5 @@ export async function exportAll(toTns: (r: FileRecord) => Uint8Array | null): Pr
  * or not. Dropped back onto Axiom, the zip restores them (files/upload.ts).
  */
 export async function backupAll(extra: Record<string, Saved>, open?: { path: string; saved: Saved }): Promise<Uint8Array> {
-  const files: Record<string, Uint8Array> = {};
-  for (const r of await all()) {
-    if (r.type !== "file") continue;
-    const rel = r.path.slice(ROOT.length + 1);
-    const doc = open?.path === r.path ? open.saved : r.doc;
-    if (r.bytes && !r.edited && open?.path !== r.path) files[rel] = r.bytes;
-    else if (doc) files[axiomMember(rel)] = strToU8(axiomFile(doc));
-    else if (r.bytes) files[rel] = r.bytes;
-  }
-  // A saved document can share an extra's name ("Scratchpad"); neither is dropped.
-  for (const [name, saved] of Object.entries(extra)) files[name in files ? name.replace(/(\.axiom)$/, " (2)$1") : name] = strToU8(axiomFile(saved));
-  return zipSync(files);
+  return zipSync(zipMembers(backupItems(await all(), extra, open)));
 }

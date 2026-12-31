@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUp, File, FolderClosed, FolderPlus, RefreshCw, Upload, Usb } from "lucide-react";
 import { toast } from "@/features/cas/toast";
+import * as files from "../files/store";
 import { Button } from "@/components/motion/button/base";
 import { CenterMorphModal, CenterMorphModalContent } from "@/components/motion/center-morph-modal";
 import { DeleteButton } from "@/components/motion/delete-button";
@@ -18,13 +19,14 @@ import { cn } from "@/shared/lib/utils";
 import { baseName, joinPath, parentPath, type Handheld } from "./handheld";
 import { disconnect, linkState, pickHandheld, subscribe } from "./manager";
 import type { Entry } from "./navnet";
+import { replaceQuestion } from "./seen";
 
 export const useLink = () => useSyncExternalStore(subscribe, linkState, linkState);
 
 const kb = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-/** What a document to send is called and holds; warn: pages that couldn't be written. */
-export type Outgoing = { name: string; bytes: Uint8Array; warn?: string | null };
+/** What a document to send is called and holds; warn: pages that couldn't be written; path: the document in My Documents it's the saved state of, if it is one. */
+export type Outgoing = { name: string; bytes: Uint8Array; warn?: string | null; path?: string };
 
 export function HandheldPanel({
   open,
@@ -36,11 +38,11 @@ export function HandheldPanel({
   open: boolean;
   onOpenChange: (o: boolean) => void;
   /** Open a document from the handheld (it saves back there). */
-  onOpenDoc: (path: string, bytes: Uint8Array) => Promise<void>;
+  onOpenDoc: (path: string, bytes: Uint8Array, date?: number) => Promise<void>;
   /** Keep a copy in My Documents. */
   onCopyDoc: (path: string, bytes: Uint8Array) => Promise<void>;
   /** The open document as a .tns, to send; null when there's none. */
-  current: () => Outgoing | null;
+  current: () => Promise<Outgoing | null>;
 }) {
   const link = useLink();
   const h = link.status === "connected" ? link.handheld : null;
@@ -109,18 +111,20 @@ export function HandheldPanel({
     if (!isDoc(e)) return toast(`${e.name} isn't a document Axiom can open.`);
     void step(`Opening ${e.name}…`, async (hh) => {
       const bytes = await hh.read(joinPath(dir, e.name), progress(`Opening ${e.name}`));
-      await onOpenDoc(joinPath(dir, e.name), bytes);
+      await onOpenDoc(joinPath(dir, e.name), bytes, e.date);
       onOpenChange(false);
     });
   };
 
-  const send = async (name: string, bytes: Uint8Array, warn?: string | null) => {
+  const send = async (name: string, bytes: Uint8Array, warn?: string | null, from?: string) => {
     if (!h) return;
     const ext = h.info.ext.file || "tns";
     const target = joinPath(dir, /\.\w+$/.test(name) ? name : `${name}.${ext}`);
-    if (items?.some((e) => !e.dir && e.name.toLowerCase() === baseName(target).toLowerCase()) && !window.confirm(`${baseName(target)} is already on the handheld. Replace it?`)) return;
     await step(`Sending ${baseName(target)}…`, async (hh) => {
+      const ask = await replaceQuestion(hh, target, await files.all());
+      if (ask && !window.confirm(ask)) return;
       await hh.write(target, bytes, progress(`Sending ${baseName(target)}`));
+      if (from && !warn) await files.sentToHandheld(hh, from, target, bytes);
       toast.success(`Sent ${baseName(target)} to the handheld`);
       if (warn) toast(warn);
     });
@@ -253,7 +257,7 @@ export function HandheldPanel({
                   else if (item && path) {
                     // A document keeps its extension when it's left off.
                     const ext = !item.dir && !/\.\w+$/.test(name) ? item.name.match(/\.\w+$/)?.[0] ?? "" : "";
-                    void step(`Renaming ${item.name}…`, (hh) => hh.rename(path, joinPath(dir, name + ext)));
+                    void step(`Renaming ${item.name}…`, (hh) => files.renameOnHandheld(hh, path, joinPath(dir, name + ext)));
                   }
                 }}
               >
@@ -309,7 +313,7 @@ export function HandheldPanel({
                   deleting: "Deleting",
                   deleted: "Deleted",
                 }}
-                onDelete={() => item && path && step(`Deleting ${item.name}…`, (hh) => (item.dir ? hh.rmdir(path) : hh.remove(path)))}
+                onDelete={() => item && path && step(`Deleting ${item.name}…`, (hh) => files.deleteOnHandheld(hh, path, item.dir))}
               />
               </span>
             </div>
@@ -318,10 +322,10 @@ export function HandheldPanel({
                 size="sm"
                 variant="secondary"
                 disabled={Boolean(busy)}
-                onClick={() => {
-                  const c = current();
+                onClick={async () => {
+                  const c = await current();
                   if (!c) return toast("Open a document first.");
-                  void send(c.name, c.bytes, c.warn);
+                  void send(c.name, c.bytes, c.warn, c.path);
                 }}
               >
                 <Upload aria-hidden />

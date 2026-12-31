@@ -14,9 +14,11 @@ import { CenterMorphModal, CenterMorphModalContent } from "@/components/motion/c
 import { Checkbox } from "@/components/motion/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/motion/radio";
 import { cue } from "../sound";
+import { BackupSettings } from "./backup-settings";
 import { Legal } from "./dialogs";
 import { THEMES, THEME_IDS, type Preview, type ThemeId } from "./themes";
 import { MATH_FONTS, MATH_FONT_IDS, type MathFont } from "../math/font";
+import { PTT } from "../state/ptt";
 import { SETUP_OPTIONS, type Setup } from "../state/setup";
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
@@ -231,6 +233,8 @@ export function SettingsPanel({
   extraShortcuts = [],
   theme,
   onPickTheme,
+  onDownloadBackup,
+  atBackup = false,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -241,6 +245,10 @@ export function SettingsPanel({
   /** The page's theme, and what picks a new one (screen/themes.ts). */
   theme: ThemeId;
   onPickTheme: (id: ThemeId) => void;
+  /** Back Up Everything: the zip, for Backup. */
+  onDownloadBackup: () => void;
+  /** Open with Backup in view: a notice about it brought the student here. */
+  atBackup?: boolean;
 }) {
   const set = <K extends keyof Setup>(k: K, v: Setup[K]) => onChange({ ...setup, [k]: v });
   return (
@@ -302,6 +310,8 @@ export function SettingsPanel({
           </Section>
 
           <KeepDocuments />
+
+          {!PTT && <Section title="Backup">{() => <BackupSettings onDownload={onDownloadBackup} bringIntoView={atBackup} />}</Section>}
 
           <details className="group">
             <summary className="cursor-pointer text-sm font-medium">Keyboard shortcuts</summary>

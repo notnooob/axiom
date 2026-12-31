@@ -26,7 +26,7 @@ import { toast } from "../../toast";
 import type { AgentHost } from "../api";
 import { AddonBar } from "../kit/bar";
 import { captureDocument, capturePage } from "./capture";
-import { encodeReport, fingerprint, LINK, readQuizLink, type Answer, type Item, type Quiz, type Work } from "./quiz";
+import { ANGLES, encodeReport, fingerprint, LINK, readQuizLink, type Answer, type Item, type Quiz, type Work } from "./quiz";
 
 type Attempt = { start: number; name: string; answers: Record<number, Answer>; finished: boolean };
 const PREFS = "teacherAttempts";
@@ -313,7 +313,10 @@ export function StudentQuiz({ host, ptt }: { host?: () => AgentHost; ptt: PressT
               <span className="mt-0.5 shrink-0 text-[12px] font-semibold tracking-[0.08em] text-neutral-500 uppercase">
                 {step + 1}/{total}
               </span>
-              <p className="min-w-0 flex-1 text-sm leading-snug font-medium whitespace-pre-wrap">{item.q || "—"}</p>
+              <p className="min-w-0 flex-1 text-sm leading-snug font-medium whitespace-pre-wrap">
+                {item.q || "—"}
+                {item.unit && <span className="font-normal text-neutral-400"> ({ANGLES[item.unit]})</span>}
+              </p>
             </div>
 
             {item.kind === "choice" || item.kind === "bool" ? (

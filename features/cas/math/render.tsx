@@ -138,6 +138,8 @@ const UPRIGHT = new Set([
   "and",
   "or",
   "xor",
+  "nand",
+  "nor",
   "not",
   "Define",
   "DelVar",
@@ -153,7 +155,7 @@ const UPRIGHT = new Set([
   "LnReg",
   "zInterval_1Prop",
 ]);
-const NEG_AFTER = new Set(["+", "-", "*", "/", "^", "=", "(", ",", "<", ">", "≤", "≥", "≠", "|", "→", ":", " ", "&"]);
+const NEG_AFTER = new Set(["+", "-", "*", "/", "^", "=", "(", ",", "<", ">", "≤", "≥", "≠", "|", "→", ":", " ", "&", "±", "⇒", "⇔"]);
 const isLetter = (c: string) => /\p{L}/u.test(c) && c !== "π" && c !== "ℯ" && c !== "∞";
 const isDigitLike = (c: string) => /[0-9.]/.test(c);
 
@@ -182,12 +184,17 @@ function letterStyles(row: Row, defined: ReadonlySet<string>): Style[] {
       continue;
     }
     const n = row[i];
+    // A number's exponent (1.2E7) isn't a variable E.
+    if (n?.t === "ch" && n.c === "E" && /^[\d.]E[-−]?\d/.test([-1, 0, 1, 2].map((d) => ((m) => (m?.t === "ch" ? m.c : " "))(row[i + d])).join(""))) {
+      i++;
+      continue;
+    }
     if (n?.t === "ch" && isLetter(n.c)) {
       let j = i;
       let word = "";
       for (; j < row.length; j++) {
         const m = row[j];
-        if (m?.t !== "ch" || !(isLetter(m.c) || /[0-9_▶]/.test(m.c))) break;
+        if (m?.t !== "ch" || !(isLetter(m.c) || /[0-9_▶₀-₉]/.test(m.c))) break;
         word += m.c;
       }
       const next = row[j];
@@ -597,6 +604,8 @@ function Char({ c, prev, style }: { c: string; prev?: Node; style: Style }) {
       <span className="px-[0.1em]">−</span>
     );
   }
+  // ±x is tight; in 3±x it has a sum's room.
+  if (c === "±") return <span className={!prev || (prev.t === "ch" && NEG_AFTER.has(prev.c)) ? undefined : "px-[0.1em]"}>±</span>;
   if (c === "+" || c === "→") return <span className="px-[0.1em]">{c}</span>;
   // A little room after a comma: {−1.,2.,−3.5} ran together.
   if (c === ",") return <span className="pr-[0.12em]">,</span>;

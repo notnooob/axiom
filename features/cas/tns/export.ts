@@ -13,27 +13,32 @@
  *   Notes → TI.Notepad (r2dtotree): the original card while unedited, else written afresh
  *   Unsupported pages, and imported Graphs and Geometry pages while unedited → their original card XML
  *   Graphs made here, or imported and edited → TI.GeoGrapher (geographer-write.ts): the window,
- *     axes and grid, functions, relations, parametric and polar curves, scatter plots, free points,
- *     texts and sliders; its curves also go into the problem's variables (f1, rel1, x1/y1, r1)
+ *     axes and grid, functions, relations, parametric and polar curves, scatter plots, what's drawn
+ *     on it, 3D Graphing's surfaces and view (graph3d.ts), texts and sliders; its curves also go
+ *     into the problem's variables (f1, rel1, x1/y1, r1, z1, xp1/yp1/zp1)
  *   Geometry made here, or imported and edited → TI.GeoGrapher (geometry-write.ts): each object as
  *     the handheld's own tool builds it, on its parents, so dragging a free point on the handheld
  *     moves what's built on it; names, Attributes, measurements, Calculate, texts, the analytic
  *     window and the view
  */
+import { definedFunctions } from "../engine/client";
 import { DEFAULT_SETTINGS, type Settings } from "../engine/evaluate";
-import { problemOf, type CasDocument, type GraphsPage, type Page } from "../state/document";
+import { problemOf, withPlanes, type CasDocument, type GeometryPage, type GraphsPage, type Page, type DataStatsPage } from "../state/document";
 import { buildTns } from "./encode";
 import { fromBase64 } from "./decode";
-import { readDefinition, type Definition } from "../engine/program";
-import { accessFlags, blockText, definedVars, symType, toSymChars, typedLines, type SymVar } from "./sym";
+import { pageShape, pictureXml, tiBmp, unpng } from "./picture";
+import { readDefinition, splitArgs, type Definition } from "../engine/program";
+import { accessFlags, blockText, definedVars, fromSymChars, sameValue, symType, tiName, toSymChars, typedLines, type SymVar } from "./sym";
 import { tiLine, tiText, tiTree } from "./program-text";
 import { notesCardFields } from "../notes/tns";
-import { graphsCard, graphsSym, graphsUnwritten, tiExpression, type UnwrittenKind } from "./geographer-write";
-import { geometryCard, geometryRegion, geometryUnwritten } from "./geometry-write";
+import { graphsCard, graphsSym, graphsUnwritten, otherSystems, sequenceSym, tiExpression, type UnwrittenKind } from "./geographer-write";
+import { geometryCard, geometryRegion, geometrySym, geometryUnwritten, isAngle } from "./geometry-write";
 import { dataGrapherCard, type DataLists } from "./datagrapher";
+import { evalNumber } from "../geometry/numeric";
 import { parseValues } from "../data/plot";
+import { onPage, pngPictures } from "../data/image";
 import { settingsFields } from "../state/doc-settings";
-import { columnList, SETTING_TAGS, textHash, TI_WIDTH_CQW } from "./import";
+import { columnList, degreeIn, GG_NAMES, GG_NEW, GG_TAGS, ggSettings, SETTING_TAGS, textHash, TI_WIDTH_CQW, type GgSettings } from "./import";
 import { DEFAULT_WIDTH } from "../lists/sheet";
 import { readTiColour, tiColourXml } from "./lists-colour";
 import { LAYOUTS } from "../state/layout";
@@ -90,11 +95,42 @@ function settingsXml(settings: Settings, theirs?: string): string {
 }
 
 /**
- * Document.xml. An opened file's own settings that Axiom doesn't have (a
- * read-only lock, Graphs & Geometry's settings …) and its rights (author,
- * licence) stay as they came; the Document Settings are this document's.
+ * The Graphs & Geometry Settings to write, and how many pages have others. A page has its own here; the
+ * handheld keeps one set for the document (checked on a real CX II CAS), so each setting is the one most
+ * of the pages it shows on have, the file's own if that's as many.
  */
-function documentXml(problems: number, settings: Settings, original?: string): string {
+function pagesSettings(doc: CasDocument, settings: Settings): { gg: GgSettings; others: number } {
+  const theirs = ggSettings(doc.tnsDocument);
+  const gg = { ...theirs };
+  const others = new Set<number>();
+  const pages = doc.pages.filter((p) => p.kind === "graphs" || p.kind === "geometry");
+  for (const k of Object.keys(gg) as (keyof GgSettings)[]) {
+    const of = (p: (typeof pages)[number]) => {
+      const name = p.gsettings?.[k]?.replace(/^Float(\d)/, "Float $1");
+      const at = name === undefined ? -1 : (GG_NAMES[k] as readonly string[]).indexOf(name);
+      return at < 0 ? theirs[k] : at;
+    };
+    const shows = (p: (typeof pages)[number]) => {
+      if (p.kind === "graphs") return k !== "geoAngle";
+      if (k === "digits") return p.objects.some((o) => o.kind === "measure" || o.kind === "calc" || o.kind === "coords");
+      return k === "geoAngle" ? p.objects.some((o) => isAngle(o) || o.kind === "calc") : Boolean(p.unit && p.analytic) || p.objects.some((o) => o.kind === "coords");
+    };
+    const shown = pages.filter(shows);
+    const votes = new Map([[theirs[k], 0]]);
+    for (const p of shown.length ? shown : pages) votes.set(of(p), (votes.get(of(p)) ?? 0) + 1);
+    gg[k] = [...votes].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+    for (const p of shown) if (of(p) !== gg[k]) others.add(p.id);
+  }
+  return { gg, others: others.size };
+}
+
+/**
+ * Document.xml. An opened file's own settings that Axiom doesn't have (a
+ * read-only lock, Graphs & Geometry's Grid …) and its rights (author,
+ * licence) stay as they came; the Document Settings and Graphs & Geometry's
+ * digits and angles (gg) are this document's.
+ */
+function documentXml(problems: number, settings: Settings, gg: GgSettings, original?: string): string {
   const d = new Date();
   let block = `<assessmentMode>0</assessmentMode><lastview>1</lastview><readOnlyMode>0</readOnlyMode><lang>en</lang><dfmt>0</dfmt><tfmt>0</tfmt><curr>0</curr>${settingsXml(settings)}`;
   const theirs = original ? /<settings>([\s\S]*?)<\/settings>/.exec(original)?.[1] : undefined;
@@ -105,6 +141,12 @@ function documentXml(problems: number, settings: Settings, original?: string): s
     const rest = theirs.replace(tag, "");
     const cut = at < 0 ? rest.length : at;
     block = rest.slice(0, cut) + settingsXml(settings, theirs) + rest.slice(cut);
+  }
+  for (const k of Object.keys(gg) as (keyof GgSettings)[]) {
+    const tag = new RegExp(`(<${GG_TAGS[k]}>)[^<]*(?=</)`);
+    if (tag.test(block)) block = block.replace(tag, `$1${gg[k]}`);
+    // A file with none takes the handheld's own, which its last document may have changed (checked on a real CX II CAS).
+    else if (!original || gg[k] !== GG_NEW[k]) block += `<${GG_TAGS[k]}>${gg[k]}</${GG_TAGS[k]}>`;
   }
   const rights = (original && /<rights>[\s\S]*?<\/rights>|<rights\/>/.exec(original)?.[0]) || "<rights></rights>";
   // The file's own imgsize (its pictures' size, as TI counts it), kept as it came.
@@ -393,7 +435,22 @@ function programCard(p: Extract<Page, { kind: "program" }>): string {
 
 /** One <sym> entry; a block's carriage returns written &#13; so the XML keeps them. */
 const symEntry = (name: string, v: SymVar) =>
-  `<e t="${v.t}" f="${v.f ?? 0}" c="${v.c ?? 0}"><n>${esc(name)}</n>${v.params === undefined ? "" : `<p>${esc(v.params)}</p>`}<v>${esc(v.value).replace(/\r/g, "&#13;")}</v></e>`;
+  `<e t="${v.t}" f="${v.f ?? 0}" c="${v.c ?? 0}"><n>${esc(tiName(name))}</n>${v.params === undefined ? "" : `<p>${esc(v.params)}</p>`}<v>${esc(v.value).replace(/\r/g, "&#13;")}</v>${v.x === undefined ? "" : `<x>${esc(v.x)}</x>`}</e>`;
+
+/**
+ * The file's own <sym> entries kept to go back (CasDocument.tnsProblems), without those now written
+ * afresh (a sequence's u1.initialterms), and without its system of differential equations (de1, and
+ * its solutions de1.x_01 …) once that's written afresh or no page has it any more. The
+ * function a set of statistics results has of its own (stat.stat) goes back while stat.results is what it came with (results).
+ */
+const keptEntries = (kept: string, results: Record<string, string>, written: string, pages: Page[]) => {
+  const system = !written.includes("<n>de1</n>") && pages.some((p) => p.kind === "graphs" && (p.xml || p.des?.length));
+  return kept.replace(/<e [^>]*><n>([^<]*)<\/n>[\s\S]*?<\/e>/g, (e, name: string) => {
+    const was = results[/^(.*\.)stat$/.exec(name)?.[1] ?? ""];
+    const now = was === undefined ? "" : /<v>([\s\S]*?)<\/v>/.exec(written.split(`<n>${name.slice(0, -4)}results</n>`)[1] ?? "")?.[1];
+    return written.includes(`<n>${name}</n>`) || (!system && /^de1(\.|$)/.test(name)) || (was !== undefined && (now === undefined || !sameValue(now, esc(was)))) ? "" : e;
+  });
+};
 
 /**
  * An imported variable's statement (import.ts's statements: a:=…, Define f(x)=…,
@@ -421,7 +478,7 @@ export function pendingVar(s: string): [string, SymVar] | null {
  * functions, and imported variables never opened here. Each name once: a
  * column or a graph over the engine's copy of it, either over an imported one.
  */
-function symXml(pages: Page[], pending: string[], definitions: string[] = [], attrs: Record<string, [number, number]> = {}, consts: string[] = []): string {
+function symXml(pages: Page[], pending: string[], definitions: string[] = [], attrs: Record<string, [number, number]> = {}, consts: string[] = [], degree?: number, geo?: number): string {
   const vars = definedVars(definitions);
   const fromPages = new Set<string>();
   for (const p of pages) {
@@ -447,11 +504,21 @@ function symXml(pages: Page[], pending: string[], definitions: string[] = [], at
     // and its sliders' variables; a named column of the same name wins. A page kept as the file had it
     // adds none: the file's own variables are all it had, and an expression graphed without a name
     // (y=2*x, which Axiom calls f1) is no variable on the handheld (checked on a real CX II CAS).
-    if (p.kind === "graphs" && !p.xml)
-      for (const f of graphsSym(p)) {
-        if (fromPages.has(f.name)) continue;
+    // Its sequences are always variables of the problem, and need how they're worked out beside them.
+    // A system of differential equations a kept page shows is the file's own, with what Axiom doesn't hold of it.
+    if (p.kind === "graphs")
+      for (const f of p.xml ? sequenceSym(p) : graphsSym(p, degree, geo)) {
+        if (fromPages.has(f.name) || (f.name === "de1" && pages.some((q) => q.kind === "graphs" && q.xml && q.des?.length))) continue;
         fromPages.add(f.name);
-        vars.set(f.name, { t: f.t, ...(f.params === undefined ? {} : { params: f.params }), value: f.value, ...(f.c ? { c: f.c } : {}) });
+        const { name, ...v } = f;
+        vars.set(name, v);
+      }
+    // A Geometry page's sliders' and stored values' variables too, for the same reason.
+    if (p.kind === "geometry" && !p.xml)
+      for (const s of geometrySym(p, geo, degree)) {
+        if (fromPages.has(s.name)) continue;
+        fromPages.add(s.name);
+        vars.set(s.name, { t: 3, value: s.value });
       }
   }
   // Variables imported but never opened here are still TI statements: a:=… and Define f(x)=….
@@ -475,20 +542,23 @@ function symXml(pages: Page[], pending: string[], definitions: string[] = [], at
 /**
  * A problem's list as a Data & Statistics card needs it: whether it holds text
  * (categories, which the card marks on its axis) and its numbers (for the
- * window). From a Lists & Spreadsheet column of that name, else the list as it
- * came in with the file.
+ * window). From a Lists & Spreadsheet column of that name, else the engine's
+ * list (typed on the Calculator, in Notes or by a program: vars, from
+ * definedVars), else the list as it came in with the file.
  */
-function problemList(doc: CasDocument, problem: number, name: string): string | undefined {
+function problemList(doc: CasDocument, problem: number, name: string, vars: Map<string, SymVar>): string | undefined {
   for (const p of doc.pages)
     if (p.kind === "lists" && problemOf(p) === problem)
       for (const c of p.cols) if (c.name === name) return `{${(c.values?.length ? c.values : c.cells).filter((v) => v !== "").join(",")}}`;
+  const own = vars.get(name);
+  if (own) return own.t === 1 ? fromSymChars(own.value) : undefined;
   const def = (doc.pendingSym?.[String(problem)] ?? []).find((s) => s.startsWith(`${name}:=`));
   return def?.slice(name.length + 2);
 }
 
-function dataLists(doc: CasDocument, problem: number): DataLists {
+function dataLists(doc: CasDocument, problem: number, vars: Map<string, SymVar>, angle: Settings["angle"]): DataLists {
   // Every name the problem already uses, so a plotted value's name (v1 …) takes none of them.
-  const used = new Set<string>();
+  const used = new Set([...vars.keys()].map((n) => n.toLowerCase()));
   const add = (text: string | undefined, re: RegExp) => { for (const m of (text ?? "").matchAll(re)) used.add(m[1]!.toLowerCase()); };
   for (const s of doc.pendingSym?.[String(problem)] ?? []) add(s, /^\s*([\w.]+)\s*(?:\(|:=)/g);
   add(doc.tnsProblems?.[String(problem)]?.sym, /<n>([^<]+)<\/n>/g);
@@ -504,11 +574,13 @@ function dataLists(doc: CasDocument, problem: number): DataLists {
       used.add(`${base}${k}`);
       return `${base}${k}`;
     },
-    categorical: (name: string) => /"/.test(problemList(doc, problem, name) ?? ""),
+    categorical: (name: string) => /"/.test(problemList(doc, problem, name, vars) ?? ""),
+    groups: (name: string) => parseValues((problemList(doc, problem, name, vars) ?? "").trim().replace(/^\{|\}$/g, "")).cats,
     numbers: (name: string) => {
-      const v = problemList(doc, problem, name);
+      const v = problemList(doc, problem, name, vars);
       if (!v || /"/.test(v)) return undefined;
-      const nums = parseValues(v.trim().replace(/^\{|\}$/g, "")).nums;
+      // Exact values too: 1/3, √(2), π.
+      const nums = splitArgs(v.trim().replace(/^\{|\}$/g, "")).map((t) => evalNumber(t, {}, angle));
       return nums.length && nums.every(Number.isFinite) ? nums : undefined;
     },
   };
@@ -533,36 +605,47 @@ export type ExportLoss = Pick<ExportResult, "dropped" | "droppedKinds"> & { unwr
 
 /** Each object's name, one and several. */
 const UNWRITTEN_NAMES: Record<UnwrittenKind, [one: string, many: string]> = {
-  de: ["a differential equation", "differential equations"],
-  sequence: ["a sequence", "sequences"],
-  surface: ["a 3D graph", "3D graphs"],
-  customPlot: ["a custom plot", "custom plots"],
-  drawing: ["a shape drawn on a graph", "shapes drawn on graphs"],
-  coords: ["a point's coordinates", "points' coordinates"],
-  slider: ["a slider on a Geometry page", "sliders on Geometry pages"],
-  transfer: ["a measurement transfer", "measurement transfers"],
-  pointon: ["a point on an arc, conic or locus", "points on arcs, conics or loci"],
-  dangle: ["a directed angle", "directed angles"],
-  cond: ["an object shown under a condition", "objects shown under a condition"],
-  picture: ["a picture behind a graph", "pictures behind graphs"],
+  de: ["a differential equation that doesn't start at the first one's x₀", "differential equations that don't start at the first one's x₀"],
+  deMany: ["a differential equation past the eight the handheld solves together", "differential equations past the eight the handheld solves together"],
+  // Said in words of its own (droppedMessage).
+  deAxes: ["", ""],
+  system: ["a differential equation of a second Graphs page", "differential equations of a second Graphs page"],
+  sequence: ["a recursive sequence starting before n=0", "recursive sequences starting before n=0"],
+  customPlot: ["a custom plot of a sequence that isn't in the file", "custom plots of sequences that aren't in the file"],
+  surface: ["a 3D graph with a condition or a function 3D Graphing doesn't take", "3D graphs with conditions or functions 3D Graphing doesn't take"],
+  coords: ["an object's coordinates or equation", "objects' coordinates and equations"],
+  locusImage: ["an image of a locus in something that moves with it", "images of loci in things that move with them"],
+  pointon: ["a point on an image of a locus", "points on images of loci"],
+  parabola: ["a parabola with a slanting directrix", "parabolas with slanting directrices"],
+  arc: ["a circle arc", "circle arcs"],
+  cond: ["a hidden object's condition", "hidden objects' conditions"],
+  mark: ["a result Analyze Graph marked", "results Analyze Graph marked"],
+  picture: ["a picture behind a page", "pictures behind pages"],
+  settings: ["a page's own Graphs & Geometry Settings", "pages' own Graphs & Geometry Settings"],
 };
 /** Left out of the file altogether (the rest are written as they stand). */
-const LEFT_OUT: UnwrittenKind[] = ["de", "sequence", "surface", "customPlot", "drawing", "coords", "slider", "picture"];
+const LEFT_OUT: UnwrittenKind[] = ["de", "deMany", "system", "sequence", "customPlot", "coords", "mark", "picture"];
 
 /** "a, b and c". */
 const listed = (items: string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** How many objects an export left out of the file (pages aside): a write-back that would lose them is refused, as for a page. */
+/**
+ * How many objects an export left out of the file (pages aside): a write-back that would lose them is
+ * refused, as for a page. Not for what Analyze Graph marked, which takes a menu pick to find again:
+ * a document is still saved to its file after finding a zero, with a word about it (droppedMessage).
+ */
 export function leftOut(r: ExportLoss): number {
-  return LEFT_OUT.reduce((n, k) => n + (r.unwritten?.[k] ?? 0), 0);
+  return LEFT_OUT.reduce((n, k) => n + (k === "mark" ? 0 : (r.unwritten?.[k] ?? 0)), 0);
 }
 
 /**
  * The warning for what an export couldn't write, or null when it wrote
  * everything: pages left out, objects on a Graphs or Geometry page left out,
  * and objects written as they stand (they don't follow their parents on the
- * handheld, a directed angle is an angle there, a condition is dropped).
+ * handheld, a hidden one has lost its condition, a surface 3D Graphing
+ * doesn't take isn't drawn, a parabola is drawn turned, an arc past its ends,
+ * differential equations are drawn against x).
  * rest: end by saying the rest is in the file (not when nothing was written).
  */
 export function droppedMessage(r: ExportLoss, { rest = true } = {}): string | null {
@@ -572,7 +655,7 @@ export function droppedMessage(r: ExportLoss, { rest = true } = {}): string | nu
     parts.push(`${r.dropped} page${r.dropped === 1 ? "" : "s"} made here can't be written to .tns yet${kinds}.`);
   }
   const count = (kinds: UnwrittenKind[]) => kinds.reduce((n, k) => n + (r.unwritten?.[k] ?? 0), 0);
-  /** The objects of these kinds, named ("a slider and 2 sequences"), or "" for none. */
+  /** The objects of these kinds, named ("a picture and 2 sequences"), or "" for none. */
   const named = (kinds: UnwrittenKind[]) =>
     sentence(
       listed(
@@ -584,21 +667,36 @@ export function droppedMessage(r: ExportLoss, { rest = true } = {}): string | nu
     );
   const left = count(LEFT_OUT);
   if (left) parts.push(`${named(LEFT_OUT)} can't be written to .tns yet, so ${left === 1 ? "it's" : "they're"} left out.`);
-  const loose = count(["transfer", "pointon"]);
+  // Only in a part of the figure with an angle in it, in a document that graphs in other angles than its geometry's (geometry-write.ts's coordsLeftOut).
+  if (count(["coords"])) parts.push("Coordinates on a figure with angles in it are kept when the page's Settings give the same Graphing Angle and Geometry Angle.");
+  const loose = count(["pointon"]);
   if (loose)
     parts.push(
       loose === 1
-        ? `${named(["transfer", "pointon"])} is written where it stands: on the handheld it doesn't move with what it's built on.`
-        : `${named(["transfer", "pointon"])} are written where they stand: on the handheld they don't move with what they're built on.`,
+        ? `${named(["pointon"])} is written where it stands: on the handheld it doesn't move with what it's built on.`
+        : `${named(["pointon"])} are written where they stand: on the handheld they don't move with what they're built on.`,
     );
-  const dangle = count(["dangle"]);
-  if (dangle) parts.push(dangle === 1 ? "A directed angle is written as an angle, without its direction." : `${dangle} directed angles are written as angles, without their direction.`);
+  const surface = count(["surface"]);
+  if (surface) parts.push(`${named(["surface"])} ${surface === 1 ? "is" : "are"} in the file, but the handheld can't draw ${surface === 1 ? "it" : "them"}.`);
+  const images = count(["locusImage"]);
+  if (images) parts.push(`${named(["locusImage"])} ${images === 1 ? "is" : "are"} in the file, but the handheld can't draw ${images === 1 ? "it" : "them"}.`);
+  const turned = count(["parabola"]);
+  if (turned) parts.push(`${named(["parabola"])} ${turned === 1 ? "is" : "are"} drawn turned on the handheld, until you use Zoom – Square, here or there.`);
+  const arcs = count(["arc"]);
+  if (arcs) parts.push(`${named(["arc"])} ${arcs === 1 ? "is" : "are"} drawn past or short of ${arcs === 1 ? "its" : "their"} ends on the handheld, until you use Zoom – Square, here or there.`);
+  if (count(["deAxes"]))
+    parts.push("The differential equations were drawn on axes of their own, one of them an equation that isn't in the file, so on the handheld they're drawn against x, with no direction field.");
   const cond = count(["cond"]);
   if (cond)
     parts.push(
       cond === 1
-        ? "An object shown under a condition is written without it, so the handheld always shows it."
-        : `${cond} objects shown under a condition are written without it, so the handheld always shows them.`,
+        ? "A hidden object is written without its Show When condition, so it stays hidden on the handheld."
+        : `${cond} hidden objects are written without their Show When conditions, so they stay hidden on the handheld.`,
+    );
+  const own = count(["settings"]);
+  if (own)
+    parts.push(
+      `${own === 1 ? "One page has" : `${own} pages have`} a Display Digits, Graphing Angle or Geometry Angle of ${own === 1 ? "its" : "their"} own: the handheld keeps one for all a document's Graphs and Geometry pages, so ${own === 1 ? "that page uses" : "those pages use"} the others' there.`,
     );
   if (!parts.length) return null;
   if (rest && (r.dropped || left)) parts.push("The rest is in the file.");
@@ -640,7 +738,7 @@ export function pythonFileNames(pages: Page[]): Map<number, string> {
 /**
  * A problem's Graphs pages renamed where two would write the same curve name
  * with different curves, by page id (pages that need no change aren't in it).
- * The handheld's f1, rel1, x1 and y1, r1 are the problem's variables, one f1 a
+ * The handheld's f1, rel1, x1 and y1, r1, u1, z1, xp1 (yp1, zp1) are the problem's variables, one f1 a
  * problem: a second Graphs page's first function is f2 (checked on a real CX II
  * CAS), and a file whose two pages both graph f1 opens with two different f1s,
  * whichever page last enters it redefining the other's. A page kept as the file
@@ -652,13 +750,16 @@ export function pythonFileNames(pages: Page[]): Map<number, string> {
 export function problemCurveNames(pages: Page[], reserved: ReadonlySet<string> = new Set()): Map<number, GraphsPage> {
   const graphs = pages.filter((p): p is GraphsPage => p.kind === "graphs");
   const curves = (g: GraphsPage) => [
-    ...g.functions.map((f) => ({ kind: "f", n: f.n, value: tiExpression(f.text, f.condition?.text) })),
+    ...g.functions.map((f) => ({ kind: "f", n: f.n, value: tiExpression(f.text) })),
     ...(g.relations ?? []).map((r) => ({ kind: "rel", n: r.n, value: r.text })),
     ...(g.parametrics ?? []).map((c) => ({ kind: c.polar ? "r" : "x", n: c.n, value: c.polar ? c.x : `${c.x};${c.y}` })),
+    ...(g.sequences ?? []).map((s) => ({ kind: "u", n: s.n, value: `${s.rhs};${s.init};${s.nmin}` })),
+    ...(g.surfaces ?? []).map((s) => ({ kind: "z", n: s.n, value: s.text })),
+    ...(g.psurfaces ?? []).map((s) => ({ kind: "xp", n: s.n, value: s.texts.join(";") })),
   ];
   /** Each name written so far, and the curve it holds. */
   const claimed = new Map<string, string>();
-  const taken = (kind: string, k: number) => claimed.has(kind + k) || reserved.has(kind + k) || (kind === "x" && reserved.has(`y${k}`));
+  const taken = (kind: string, k: number) => claimed.has(kind + k) || reserved.has(kind + k) || (kind === "x" && reserved.has(`y${k}`)) || (kind === "xp" && (reserved.has(`yp${k}`) || reserved.has(`zp${k}`)));
   for (const g of graphs) if (g.xml) for (const c of curves(g)) if (!claimed.has(c.kind + c.n)) claimed.set(c.kind + c.n, c.value);
   const out = new Map<number, GraphsPage>();
   for (const g of graphs) {
@@ -679,18 +780,33 @@ export function problemCurveNames(pages: Page[], reserved: ReadonlySet<string> =
     }
     if (!moved.size) continue;
     const to = (kind: string, n: number) => moved.get(kind + n) ?? n;
+    /** A sequence's terms name it, and may name others: u1(n-1) follows u1. */
+    const terms = (s: string) => s.replace(/(?<![\p{L}\p{N}_.])u(\d+)(?=\()/gu, (_, n: string) => `u${to("u", Number(n))}`);
+    const label = (k: string) => k.replace(/^label:([a-z]+)(\d+)$/, (_, kind: string, n: string) => `label:${kind}${to(kind, Number(n))}`);
     out.set(g.id, {
       ...g,
       functions: g.functions.map((f) => ({ ...f, n: to("f", f.n) })),
       ...(g.relations ? { relations: g.relations.map((r) => ({ ...r, n: to("rel", r.n) })) } : {}),
       ...(g.parametrics ? { parametrics: g.parametrics.map((c) => ({ ...c, n: to(c.polar ? "r" : "x", c.n) })) } : {}),
+      ...(g.sequences ? { sequences: g.sequences.map((s) => ({ ...s, n: to("u", s.n), rhs: terms(s.rhs) })) } : {}),
+      ...(g.customPlots ? { customPlots: g.customPlots.map((c) => ({ ...c, x: to("u", c.x), y: to("u", c.y) })) } : {}),
+      ...(g.hiddenLabels ? { hiddenLabels: g.hiddenLabels.map(label) } : {}),
+      ...(g.labelConds ? { labelConds: Object.fromEntries(Object.entries(g.labelConds).map(([k, c]) => [label(k), c])) } : {}),
+      ...(g.surfaces ? { surfaces: g.surfaces.map((s) => ({ ...s, n: to("z", s.n) })) } : {}),
+      ...(g.psurfaces ? { psurfaces: g.psurfaces.map((s) => ({ ...s, n: to("xp", s.n) })) } : {}),
     });
   }
   return out;
 }
 
-/** definitions: the engine's definitions for the problem on screen (the others' are kept in doc.problems). */
+/** exportTns with every picture as the PNG it reads: a JPEG (from an opened file, or a photo on a Data & Statistics page) is drawn again as one first. */
+export async function exportDocument(doc: CasDocument, settings: Settings, definitions?: string[]): Promise<ExportResult> {
+  return exportTns(await pngPictures(doc), settings, definitions);
+}
+
+/** definitions: the engine's definitions for the problem on screen (the others' are kept in doc.problems). A picture has to be a PNG (exportDocument). */
 export function exportTns(doc: CasDocument, settings: Settings, definitions?: string[]): ExportResult {
+  doc = withPlanes(doc);
   const xml = new Map<string, string>();
   const files = new Map<string, Uint8Array>();
   const enc = new TextEncoder();
@@ -702,7 +818,32 @@ export function exportTns(doc: CasDocument, settings: Settings, definitions?: st
   const count = (kinds: UnwrittenKind[]) => {
     for (const k of kinds) unwritten[k] = (unwritten[k] ?? 0) + 1;
   };
+  const { gg, others } = pagesSettings(doc, settings);
+  const [degree, geo] = [degreeIn(settings, gg.graphAngle), degreeIn(settings, gg.geoAngle)];
+  count(Array<UnwrittenKind>(others).fill("settings"));
   const pyNames = pythonFileNames(doc.pages);
+  /** The card with the page's picture on it: the opened file's own where it's still that one, else a new entry. One the browser couldn't draw can't be written. */
+  const withPicture = (card: string, p: GraphsPage | GeometryPage | DataStatsPage) => {
+    if (!p.image) return card;
+    const px = unpng(fromBase64(p.image.src.slice(p.image.src.indexOf(",") + 1)));
+    if (!px) {
+      count(["picture"]);
+      return card;
+    }
+    const bmp = tiBmp(px.width, px.height, px.rgba);
+    const same = (b: Uint8Array) => b.length === bmp.length && b[18] === bmp[18] && b[19] === bmp[19] && b.every((v, i) => i < 66 || v === bmp[i]);
+    const theirs = Object.keys(doc.tnsFiles ?? {}).filter((k) => /\.bmp$/i.test(k));
+    let name = [...files].find(([k, b]) => /\.bmp$/i.test(k) && same(b))?.[0] ?? theirs.find((k) => same(fromBase64(doc.tnsFiles![k]!)));
+    if (!name) {
+      let k = 1;
+      while (files.has(`IMAGE${k}.BMP`) || doc.tnsFiles?.[`IMAGE${k}.BMP`]) k++;
+      files.set((name = `IMAGE${k}.BMP`), bmp);
+    }
+    const region = geometryRegion(doc.groups, p.id);
+    if (p.kind !== "datastats") return card.replace(/<\/wdgt><\/card>$/, () => `${pictureXml("gg", esc(name), px, p.image!, region)}</wdgt></card>`);
+    const { aspect, ...at } = onPage(p)!;
+    return card.replace("</dg:DG_WIDGET>", () => `${pictureXml("dg", esc(name), px, { ...at, h: (at.w * aspect) / pageShape(region) }, region)}</dg:DG_WIDGET>`);
+  };
   /** The original file's entries a page written afresh replaces (an edited program's .pyt). */
   const leaveOut = new Set<string>();
   problems.forEach((n, i) => {
@@ -710,8 +851,16 @@ export function exportTns(doc: CasDocument, settings: Settings, definitions?: st
     // The problem's other variables, which a renamed curve mustn't take (the engine's own copies of the curves among them).
     const reserved = new Set([...definedVars(defs ?? []).keys(), ...(doc.pendingSym?.[String(n)] ?? []).flatMap((s) => pendingVar(s)?.[0] ?? [])]);
     const renamed = problemCurveNames(doc.pages.filter((p) => problemOf(p) === n), reserved);
-    const pages = doc.pages.filter((p) => problemOf(p) === n).map((p) => renamed.get(p.id) ?? p);
-    const lists = dataLists(doc, n);
+    const curves = doc.pages.filter((p) => problemOf(p) === n).map((p) => renamed.get(p.id) ?? p);
+    // The handheld solves one system of differential equations a problem: another page's go without.
+    const others = otherSystems(curves.filter((p) => p.kind === "graphs"));
+    const pages = curves.map((p) => {
+      if (p.kind !== "graphs" || !others.has(p.id)) return p;
+      count((p.des ?? []).map(() => "system"));
+      const { des: _des, ...rest } = p;
+      return rest;
+    });
+    const lists = dataLists(doc, n, definedVars(defs ?? []), settings.angle);
     const cards: string[] = [];
     /** Which page each card holds, to put two side-by-side apps back on one card. */
     const owner: number[] = [];
@@ -759,14 +908,14 @@ export function exportTns(doc: CasDocument, settings: Settings, definitions?: st
         );
       else if ((p.kind === "notes" || p.kind === "unsupported" || p.kind === "graphs" || p.kind === "datastats" || p.kind === "geometry") && p.xml) cards.push(p.xml);
       else if (p.kind === "graphs") {
-        cards.push(graphsCard(p));
-        count(graphsUnwritten(p));
+        cards.push(withPicture(graphsCard(p, degree, geo), p));
+        count(graphsUnwritten(p, definedFunctions(defs ?? [])));
       } else if (p.kind === "geometry") {
         // In a Page Layout, the view is the region's, so the same part of the plane is in the middle.
-        cards.push(geometryCard(p, geometryRegion(doc.groups, p.id)));
-        count(geometryUnwritten(p));
+        cards.push(withPicture(geometryCard(p, geometryRegion(doc.groups, p.id), degree, geo), p));
+        count(geometryUnwritten(p, degree, geo));
       }
-      else if (p.kind === "datastats") cards.push(dataGrapherCard(p, lists));
+      else if (p.kind === "datastats") cards.push(withPicture(dataGrapherCard(p, lists), p));
       else if (p.kind === "notes")
         cards.push(
           `${CARD}<wdgt xmlns:np="urn:TI.Notepad" type="TI.Notepad" ver="2.0"><np:mFlags>1024</np:mFlags><np:value>3</np:value>` +
@@ -779,13 +928,14 @@ export function exportTns(doc: CasDocument, settings: Settings, definitions?: st
     }
     // What the opened file's problem held that no page writes, as it came (CasDocument.tnsProblems).
     const kept = doc.tnsProblems?.[String(n)];
+    const vars = symXml(pages, doc.pendingSym?.[String(n)] ?? [], defs, kept?.attrs, kept?.consts, degree, geo);
     xml.set(
       `Problem${i + 1}.xml`,
-      `${DECL}<prob xmlns="urn:TI.Problem" ver="1.0" pbname="${esc(doc.problemNames?.[String(n)] ?? "")}">${symXml(pages, doc.pendingSym?.[String(n)] ?? [], defs, kept?.attrs, kept?.consts).replace(/<\/sym>$/, `${kept?.sym ?? ""}</sym>`)}${kept?.extra ?? ""}${cards.join("")}</prob>`,
+      `${DECL}<prob xmlns="urn:TI.Problem" ver="1.0" pbname="${esc(doc.problemNames?.[String(n)] ?? "")}">${vars.replace(/<\/sym>$/, () => `${keptEntries(kept?.sym ?? "", kept?.results ?? {}, vars, pages)}</sym>`)}${kept?.extra ?? ""}${cards.join("")}</prob>`,
     );
   });
   // The original file's entries no page wrote (a Notes page's picture, a Python library's module), as they came.
   for (const [name, b64] of Object.entries(doc.tnsFiles ?? {})) if (!files.has(name) && !leaveOut.has(name)) files.set(name, fromBase64(b64));
-  xml.set("Document.xml", documentXml(problems.length, settings, doc.tnsDocument));
+  xml.set("Document.xml", documentXml(problems.length, settings, gg, doc.tnsDocument));
   return { bytes: buildTns(xml, files), dropped, droppedKinds: [...droppedKinds], unwritten };
 }

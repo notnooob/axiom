@@ -5,6 +5,10 @@
  * engine as f1(x), f2(x) …, so a Calculator page in the same problem can use
  * them, as on the handheld.
  */
+import { geoFormat, labelNumber } from "../geometry/numeric";
+import { chars, type Row } from "../math/tree";
+import { memberIndex, ownerFn } from "./family";
+
 export type GraphWindow = {
   xmin: number;
   xmax: number;
@@ -141,36 +145,52 @@ export type Tool =
   | { kind: "bounds"; type: AnalyzeKind; fn: number; stage: "graph" | "lower" | "upper"; lower?: number; x: number }
   | { kind: "dydx"; fn: number; x: number };
 
-export type Mark =
-  /** rel: the point is on a relation (Analyze Conics), not a function. */
-  | { kind: "point"; fn: number; x: number; y: number; title?: string; rel?: number }
+/** gone: its graph has changed and the result isn't there now (no zero between the bounds): kept, not shown, and back when it is (checked on a real CX II CAS). */
+export type Mark = { gone?: true } & (
+  /**
+   * rel: the point is on a relation (Analyze Conics), not a function. within: the bounds it was looked for
+   * between, and other: an intersection's second function, which a .tns keeps with it (tns/marks.ts).
+   * text: its coordinates as the handheld writes them, exact (Analyze Conics: (√(7),0)), and i: which of a
+   * pair it is (a conic's two foci), as the handheld numbers them.
+   */
+  | { kind: "point"; fn: number; x: number; y: number; title?: string; rel?: number; within?: [number, number]; other?: number; text?: [string, string]; i?: number }
   /** other: Bounded Area's second function; without it the area is under fn (∫). */
   | { kind: "area"; fn: number; a: number; b: number; value: number; other?: number }
-  /** Analyze Conics: a line a·x + b·y = c (an axis, a directrix, an asymptote), and a value (e, r, latus rectum) of relation rel. */
-  | { kind: "line"; rel: number; a: number; b: number; c: number; title: string }
-  | { kind: "value"; rel: number; title: string; value: number };
+  /** dy/dx at a point of a function's graph. */
+  | { kind: "slope"; fn: number; x: number; y: number; value: number }
+  /**
+   * Analyze Conics: a line a·x + b·y = c (an axis, a directrix, an asymptote), a chord (a latus rectum) and a value
+   * (an eccentricity, a radius) of relation rel. text: what the handheld writes beside it, exact where it can be;
+   * at: where a value is written (one from before has neither, and is listed with its name). i: which of a pair it is.
+   * spoke: the radius drawn, from the centre to this point of the circle.
+   */
+  | { kind: "line"; rel: number; a: number; b: number; c: number; title: string; text?: string; i?: number }
+  | { kind: "chord"; rel: number; from: [number, number]; to: [number, number]; value: number; title: string; text: string; i?: number }
+  | { kind: "value"; rel: number; title: string; value: number; text?: string; at?: [number, number]; spoke?: { from: [number, number]; to: [number, number] } }
+);
 
-/**
- * A page's marks once function n has a new expression: the points and areas
- * found on the old one are dropped (they'd sit where the new curve isn't);
- * unchanged, the marks stay as they are.
- */
-export function marksAfterEdit(p: { functions: { n: number; text: string }[]; marks: Mark[] }, n: number, text: string): Mark[] {
-  const old = p.functions.find((f) => f.n === n);
-  if (!old || old.text === text) return p.marks;
-  return p.marks.filter((m) => !(m.kind === "point" ? m.rel === undefined && m.fn === n : m.kind === "area" && (m.fn === n || m.other === n)));
-}
+/** The marks left without some functions' own: found on one of them, or between one and another. */
+export const functionMarks = (marks: Mark[], gone: (n: number) => boolean): Mark[] =>
+  marks.filter((m) => !(m.kind === "area" || m.kind === "slope" || (m.kind === "point" && m.rel === undefined)) || !(gone(ownerFn(m.fn)) || ("other" in m && m.other !== undefined && gone(ownerFn(m.other)))));
+
+/** The marks left without relation n's own (Analyze Conics). */
+export const relationMarks = (marks: Mark[], n: number): Mark[] => marks.filter((m) => !("rel" in m) || m.rel !== n);
 
 /** Whether two marks are the same feature: the same kind on the same graph, at the same place to rounding. */
 export function sameMark(m: Mark, n: Mark): boolean {
   const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
   if (m.kind === "point" && n.kind === "point") return m.fn === n.fn && m.rel === n.rel && m.title === n.title && near(m.x, n.x) && near(m.y, n.y);
+  if (m.kind === "slope" && n.kind === "slope") return m.fn === n.fn && near(m.x, n.x);
   if (m.kind === "area" && n.kind === "area") return m.fn === n.fn && m.other === n.other && near(m.a, n.a) && near(m.b, n.b);
+  if (m.kind === "line" && n.kind === "line") return m.rel === n.rel && m.title === n.title && near(m.a, n.a) && near(m.b, n.b) && near(m.c, n.c);
+  if (m.kind === "chord" && n.kind === "chord") return m.rel === n.rel && [0, 1].every((i) => near(m.from[i]!, n.from[i]!) && near(m.to[i]!, n.to[i]!));
+  if (m.kind === "value" && n.kind === "value") return m.rel === n.rel && m.title === n.title;
   return false;
 }
 
 /** Plotted values for one function across the window. */
-export type Samples = { n: number; xs: number[]; ys: number[] };
+/** colour: the one its Set Conditions pick now, over its own. */
+export type Samples = { n: number; xs: number[]; ys: number[]; colour?: string };
 
 /**
  * A number cut (not rounded) to 14 significant digits, as the handheld keeps
@@ -198,6 +218,13 @@ export function zoomAbout(w: GraphWindow, x: number, y: number, f: number): Grap
   const hy = ((w.ymax - w.ymin) * f) / 2;
   const [xmin, xmax, ymin, ymax] = [x - hx, x + hx, y - hy, y + hy].map(cut14) as [number, number, number, number];
   return { xmin, xmax, ymin, ymax, xscl: keptScale(w, "x", xmin, xmax), yscl: keptScale(w, "y", ymin, ymax), ...(w.fixed ? { fixed: w.fixed } : {}) };
+}
+
+/** One turn of the wheel over the graph at (x, y), which stays where it is on the screen. */
+export function wheelZoom(w: GraphWindow, x: number, y: number, out: boolean): GraphWindow {
+  const k = out ? 1.15 : 1 / 1.15;
+  const [xmin, xmax, ymin, ymax] = [x - (x - w.xmin) * k, x + (w.xmax - x) * k, y - (y - w.ymin) * k, y + (w.ymax - y) * k];
+  return { ...w, xmin, xmax, ymin, ymax, xscl: autoScale(xmin, xmax), yscl: autoScale(ymin, ymax, "y") };
 }
 
 /**
@@ -390,22 +417,41 @@ export function zoomed(
 }
 
 /**
- * A window end as the axis writes it: two decimal places, trailing zeros
- * dropped (13.33, 4.19, −13, 107.02, 42.6; checked on a real CX II CAS), or
- * three significant figures when two places would leave nothing.
+ * A number on an axis, a window end or the first tick, whatever the page's Display Digits: two decimal places,
+ * trailing zeros dropped (13.33, 4.19, −13, 107.02), two significant figures below 1 (0.12, 0.0012), and three
+ * in scientific form from 100000 up and under 0.0001 (1.23E+5, 1.23E−5). Checked on a real CX II CAS.
  */
 export function endNumber(v: number): string {
   if (!Number.isFinite(v)) return String(v);
-  if (v !== 0 && Math.abs(v) < 0.01) return String(Number(v.toPrecision(3)));
-  const s = String(Number(v.toFixed(2)));
-  return s === "-0" ? "0" : s;
+  const a = Math.abs(v);
+  const fixed = Number(a < 1 ? v.toPrecision(2) : v.toFixed(2));
+  if (a !== 0 && (Math.abs(fixed) >= 1e5 || a < 1e-4)) {
+    const [m, e] = v.toExponential(2).split("e");
+    return `${Number(m)}E${e}`;
+  }
+  return String(fixed + 0);
+}
+
+/** The first tick's number: as an axis end's, or a tick spacing the student set to the page's Display Digits, like a label's (2.346, 1235.) but for two figures under 0.0001 (1.2E−5), up to 100000 (checked on a real CX II CAS). */
+export function tickNumber(p: { window: GraphWindow; gsettings?: { digits?: string } }, axis: "x" | "y"): string {
+  const v = p.window[axis === "x" ? "xscl" : "yscl"];
+  return p.window.fixed?.[axis] && !Number.isInteger(v) && Math.abs(v) < 1e5 ? labelNumber(Math.abs(v) < 1e-4 ? Number(v.toPrecision(2)) : v, p.gsettings?.digits) : endNumber(v);
+}
+
+/**
+ * The first tick's number in a Geometry page's analytic window. The handheld measures it from the window's low end, so a
+ * half at the last place can go the other way: 2.345 is 2.34 from −20.996, and 2.35 from −10.365 (checked on a real CX II CAS).
+ */
+export function windowTick(scl: number, low: number): string {
+  const v = low + (scl - low);
+  return endNumber(Math.abs(v - scl) < 1e-9 * Math.abs(scl) ? v : scl);
 }
 
 /** Coordinates on graph labels: three significant figures, like the handheld's graph labels. */
-export function fmt3(v: number, digits = 3): string {
+export function fmt3(v: number): string {
   if (!Number.isFinite(v)) return "undef";
   if (Math.abs(v) < 1e-10) return "0";
-  const s = Number(v.toPrecision(digits));
+  const s = Number(v.toPrecision(3));
   if (Math.abs(s) >= 1e6 || Math.abs(s) < 1e-3) return s.toExponential(2).replace("e", "E").replace("+", "");
   return String(s);
 }
@@ -415,40 +461,151 @@ export function fmt3(v: number, digits = 3): string {
  * its point as on the handheld, or else below left, above right or above left,
  * whichever is on screen and clear of the other labels, every dot and the axes' numbers. Two
  * points close together (the roots and vertex of a parabola) would otherwise
- * print their numbers over each other.
+ * print their numbers over each other. With none of those clear (a tilted
+ * conic's coordinates are as wide as half the page) it goes to the nearest place that is, `far`
+ * from its point. along: a line's equation, written beside the line from (x1, y1) to
+ * (x2, y2) wherever it's clear, two thirds of the way along first.
+ *
+ * A page can be asked for more writing than it has room for (everything about a tilted hyperbola). The handheld
+ * piles it up, unreadable. Here a label that may be left out (`drop`) is, one at a time until the rest are clear:
+ * one that says what another says, then the one marked longest ago (the lowest `i`), so what was just asked for
+ * stays. It comes back `hidden`, placed beside its point for when the pointer is on that.
  */
 export function placePointLabels(
-  pts: { x: number; y: number; w: number; h: number }[],
+  pts: { x: number; y: number; w: number; h: number; along?: [number, number, number, number]; i?: number; drop?: string }[],
   W: number,
   H: number,
   dot: number,
-  /** Other writing on the graph to keep clear of (the axes' numbers). */
-  avoid: { left: number; top: number; w: number; h: number }[] = [],
-): { left: number; top: number }[] {
+  /** Other writing on the graph to keep clear of (the axes' numbers); must: a label is left out rather than cover it (a graph's name). */
+  avoid: { left: number; top: number; w: number; h: number; must?: boolean }[] = [],
+): { left: number; top: number; far?: boolean; hidden?: boolean }[] {
   type Box = { left: number; top: number; w: number; h: number };
   const overlap = (a: Box, b: Box) =>
     Math.max(0, Math.min(a.left + a.w, b.left + b.w) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.top + a.h, b.top + b.h) - Math.max(a.top, b.top));
-  const dots = pts.map((p): Box => ({ left: p.x - dot, top: p.y - dot, w: dot * 2, h: dot * 2 }));
+  const dots = pts.map((p): Box => (p.along ? { left: 0, top: 0, w: 0, h: 0 } : { left: p.x - dot, top: p.y - dot, w: dot * 2, h: dot * 2 }));
   const g = dot * 0.6;
-  const spots = pts.map((p) => ([[g, g], [-p.w - g, g], [g, -p.h - g], [-p.w - g, -p.h - g]] as const).map(([dx, dy]): Box => ({ left: p.x + dx, top: p.y + dy, w: p.w, h: p.h })));
-  const pick = spots.map(() => 0);
+  const beside = (p: { w: number; h: number }, x: number, y: number) =>
+    ([[g, g], [-p.w - g, g], [g, -p.h - g], [-p.w - g, -p.h - g]] as const).map(([dx, dy]): Box => ({ left: x + dx, top: y + dy, w: p.w, h: p.h }));
+  const within = (v: number, size: number, all: number) => Math.max(2, Math.min(v, all - size - 2));
+  /** What a spot costs for being away from the best one, whatever it's clear of. */
+  const away: number[][] = [];
+  const spots = pts.map((p, i) => {
+    if (p.along) {
+      const [x1, y1, x2, y2] = p.along;
+      const boxes = [0.68, 0.55, 0.8, 0.42, 0.9, 0.3, 0.18, 0.08].flatMap((t) => beside(p, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)).map((b) => ({ ...b, left: within(b.left, p.w, W), top: within(b.top, p.h, H) }));
+      away[i] = boxes.map((_, k) => k * p.h * 0.3);
+      return boxes;
+    }
+    const near = beside(p, p.x, p.y);
+    const far: Box[] = [];
+    for (let k = 1; k <= 6; k++)
+      for (const dy of [k * 0.7 * p.h, -(k * 0.7 + 1) * p.h]) for (const dx of [0, -0.5, -1]) far.push({ left: within(p.x + dx * p.w, p.w, W), top: within(p.y + dy, p.h, H), w: p.w, h: p.h });
+    // And the whole page, for one with nothing clear near its point.
+    if (p.drop !== undefined) for (let top = 2; top < H - p.h - 2; top += p.h * 0.6) for (const t of [0, 0.25, 0.5, 0.75, 1]) far.push({ left: within(t * (W - p.w), p.w, W), top, w: p.w, h: p.h });
+    away[i] = [...near.map(() => 0), ...far.map((b) => p.h * (0.2 * p.h + 0.05 * Math.hypot(b.left + b.w / 2 - p.x, b.top + b.h / 2 - p.y)))];
+    return [...near, ...far];
+  });
+  const hidden = new Set<number>();
+  /** What a spot costs whatever the other labels do. */
+  const alone = spots.map((options, i) =>
+    options.map((box, k) => {
+      let c = (box.w * box.h - overlap(box, { left: 0, top: 0, w: W, h: H })) * 4 + away[i]![k]!;
+      // A dot covered is a place lost, small as it is.
+      for (const d of dots) c += overlap(box, d) * 8;
+      for (const a of avoid) c += overlap(box, a);
+      return c;
+    }),
+  );
+  const cost = (i: number, k: number, pick: number[]) => {
+    let c = alone[i]![k]!;
+    for (let j = 0; j < pick.length; j++) if (j !== i && pick[j]! >= 0 && !hidden.has(j)) c += overlap(spots[i]![k]!, spots[j]![pick[j]!]!);
+    return c;
+  };
   // A few rounds in which each label takes its best spot given where the others are now: one greedy pass can't
   // move an earlier label out of a later one's way.
-  for (let round = 0; round < 4; round++)
-    spots.forEach((options, i) => {
-      let bestCost = Infinity;
-      options.forEach((box, k) => {
-        let cost = (box.w * box.h - overlap(box, { left: 0, top: 0, w: W, h: H })) * 4;
-        pick.forEach((o, j) => j !== i && (cost += overlap(box, spots[j]![o]!) + overlap(box, dots[j]!)));
-        for (const a of avoid) cost += overlap(box, a);
-        if (cost < bestCost - 0.5) [pick[i], bestCost] = [k, cost];
-      });
-    });
-  return spots.map((options, i) => ({ left: options[pick[i]!]!.left, top: options[pick[i]!]!.top }));
+  const settle = (start: number[], order: number[]) => {
+    const pick = [...start];
+    for (let round = 0, was = ""; round < 4 && was !== (was = pick.join()); round++)
+      for (const i of order) {
+        if (hidden.has(i)) continue;
+        let best = Infinity;
+        spots[i]!.forEach((_, k) => {
+          const c = alone[i]![k]! < best ? cost(i, k, pick) : Infinity;
+          if (c < best - 0.5) [pick[i], best] = [k, c];
+        });
+      }
+    return pick;
+  };
+  /** The labels over another's writing, or a name's, by more than their edges. */
+  const clashing = (pick: number[]) => {
+    const boxes = pick.map((k, i) => (hidden.has(i) ? null : spots[i]![k]!));
+    const over = (a: Box, b: Box) => overlap(a, b) > 0.05 * Math.min(a.w * a.h, b.w * b.h);
+    return pts.flatMap((_, i) => (boxes[i] && (boxes.some((b, j) => b && j !== i && over(boxes[i]!, b)) || avoid.some((a) => a.must && over(boxes[i]!, a))) ? [i] : []));
+  };
+  const all = pts.map((_, i) => i);
+  const age = (i: number) => pts[i]!.i ?? i;
+  const repeated = (i: number) => all.some((j) => j !== i && !hidden.has(j) && pts[j]!.drop === pts[i]!.drop);
+  let pick = settle(all.map(() => 0), all);
+  for (;;) {
+    let clash = clashing(pick);
+    if (!clash.some((i) => pts[i]!.drop !== undefined)) break;
+    // The widest placed first, into an empty page, can fit where moving them about one at a time didn't.
+    const again = settle(all.map(() => -1), [...all].sort((a, b) => pts[b]!.w * pts[b]!.h - pts[a]!.w * pts[a]!.h));
+    const left = clashing(again);
+    if (left.length < clash.length) [pick, clash] = [again, left];
+    const may = clash.filter((i) => pts[i]!.drop !== undefined);
+    if (!may.length) break;
+    const said = may.filter(repeated);
+    hidden.add((said.length ? said : may).reduce((a, b) => (age(b) < age(a) ? b : a)));
+    pick = settle(pick, all);
+  }
+  // One left out early that has room now the others are gone (a short one) comes back, one that repeats another last.
+  for (const i of [...hidden].sort((a, b) => Number(repeated(a)) - Number(repeated(b)) || age(b) - age(a))) {
+    const before = clashing(pick).length;
+    hidden.delete(i);
+    const costs = spots[i]!.map((_, k) => cost(i, k, pick));
+    const back = pick.map((k, j) => (j === i ? costs.indexOf(Math.min(...costs)) : k));
+    if (clashing(back).length > before) hidden.add(i);
+    else pick = back;
+  }
+  return spots.map((options, i) => {
+    if (hidden.has(i)) return { left: within(options[0]!.left, pts[i]!.w, W), top: within(options[0]!.top, pts[i]!.h, H), hidden: true };
+    return { left: options[pick[i]!]!.left, top: options[pick[i]!]!.top, ...(!pts[i]!.along && pick[i]! > 3 ? { far: true } : {}) };
+  });
 }
 
-/** A page's Display Digits (Graphs ▸ Settings): Float 4 unless chosen, as the handheld's default (checked on a real CX II CAS). */
-export const pageDigits = (p: { gsettings?: { digits?: string } }) => Number(p.gsettings?.digits?.replace("Float", "")) || 4;
+/** A label's place moved down past the ones already there, while that keeps it on the page. */
+export function belowOthers<B extends { left: number; top: number; w: number; h: number }>(at: B, others: B[], H: number): { left: number; top: number } {
+  const clash = (top: number) => others.find((o) => o.left < at.left + at.w && at.left < o.left + o.w && o.top < top + at.h && top < o.top + o.h);
+  let top = at.top;
+  for (let o = clash(top); o; o = clash(top)) top = o.top + o.h;
+  return { left: at.left, top: top + at.h <= H ? top : at.top };
+}
+
+/** A number in a page's Display Digits (Graphs ▸ Settings), as geoFormat writes it, with a plain minus; what's left of a curve's 0 (1E−16) is 0. */
+export function pageNumber(p: { gsettings?: { digits?: string } }, v: number): string {
+  return Number.isFinite(v) ? geoFormat(Math.abs(v) < 1e-10 ? 0 : v, p.gsettings?.digits).replace(/−/g, "-") : "undef";
+}
+
+/** What a graph's label shows of its expression: each decimal typed in it to the page's Display Digits (1.2E7·x, x^2.718), whole numbers as they are (checked on a real CX II CAS). */
+export function labelRow(row: Row, digits?: string): Row {
+  const out: Row = [];
+  for (let i = 0; i < row.length; ) {
+    let text = "";
+    let end = i;
+    for (let n = row[end]; n?.t === "ch"; n = row[++end]) text += n.c;
+    if (end === i) {
+      // A fraction, a power, a root …: what's in it.
+      const inside = (v: unknown): unknown => (Array.isArray(v) ? (v.length && !Array.isArray(v[0]) ? labelRow(v as Row, digits) : v.map(inside)) : v);
+      out.push(Object.fromEntries(Object.entries(row[i++]!).map(([k, v]) => [k, inside(v)])) as Row[number]);
+      continue;
+    }
+    // Not the end of a name (v1), nor a whole number with no exponent.
+    out.push(...chars(text.replace(/(?<![\w.])(?:(?:\d+\.\d*|\.\d+)(?:E[-−]?\d+)?|\d+E[-−]?\d+)/g, (t) => labelNumber(Number(t.replace("−", "-")), digits).replace("E-", "E−"))));
+    i = end;
+  }
+  return out;
+}
 
 /**
  * Window Settings' "Auto" tick spacing, as the handheld picks it (checked on a
@@ -471,12 +628,27 @@ export function autoScale(lo: number, hi: number, axis: "x" | "y" = "x"): number
 }
 
 /**
+ * A window as the analytic window shows it in a frame cm across and up, not a whole page's 32 by 21⅓: ticks as far
+ * apart in pixels, so Auto counts further there. −3…3 in the usual 9.6 cm ticks every 1, −10…10 every 2 and
+ * −50…50 every 10 (checked on a real CX II CAS).
+ */
+export const framedWindow = (w: GraphWindow, cm: { w: number; h: number }): GraphWindow => ({
+  ...w,
+  xscl: w.fixed?.x ? w.xscl : autoScale((w.xmin * 32) / cm.w, (w.xmax * 32) / cm.w),
+  yscl: w.fixed?.y ? w.yscl : autoScale((w.ymin * 64) / 3 / cm.h, (w.ymax * 64) / 3 / cm.h, "y"),
+});
+
+/**
  * Engine names for a Graphs page's curves. Each page has its own, so a page
  * never redraws another's: f1 on a new page doesn't change f1 on page 1.
  * The plain name f1 is also defined, for the Calculator (the latest
  * definition wins, as on the handheld).
  */
-export const fnName = (page: number, n: number) => `g${page}f${n}_`;
+export const fnName = (page: number, n: number) => {
+  const name = `g${page}f${ownerFn(n)}_`;
+  // One of a family's graphs (graphs/family.ts): that element of the list its function gives.
+  return memberIndex(n) < 0 ? name : `((Xm_)->${name}(Xm_)[${memberIndex(n)}])`;
+};
 export const relName = (page: number, n: number) => `g${page}r${n}_`;
 /** A polar curve's pair has names of its own: r1 and x1 are two curves (numbered apart, as on the handheld). */
 export const parNames = (page: number, n: number, polar?: boolean): [string, string] =>
@@ -489,3 +661,19 @@ export const parNames = (page: number, n: number, polar?: boolean): [string, str
 export const isPar = (c: { n: number; polar?: boolean }, n: number, polar?: boolean) => c.n === n && !c.polar === !polar;
 /** A Diff Eq's slope, f(x, y). */
 export const deName = (page: number, n: number) => `g${page}d${n}_`;
+
+/** The stretch of a line a·x + b·y = c the window shows, left to right (or bottom to top): x1, y1, x2, y2. */
+export function acrossWindow({ a, b, c }: { a: number; b: number; c: number }, w: GraphWindow): [number, number, number, number] | null {
+  const pts: [number, number][] = [];
+  const add = (x: number, y: number) => {
+    const e = 1e-9;
+    const [dx, dy] = [(w.xmax - w.xmin) * e, (w.ymax - w.ymin) * e];
+    if (x >= w.xmin - dx && x <= w.xmax + dx && y >= w.ymin - dy && y <= w.ymax + dy) pts.push([x, y]);
+  };
+  if (Math.abs(b) > 1e-12) for (const x of [w.xmin, w.xmax]) add(x, (c - a * x) / b);
+  if (Math.abs(a) > 1e-12) for (const y of [w.ymin, w.ymax]) add((c - b * y) / a, y);
+  if (pts.length < 2) return null;
+  pts.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const [p, q] = [pts[0]!, pts[pts.length - 1]!];
+  return [p[0], p[1], q[0], q[1]];
+}

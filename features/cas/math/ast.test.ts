@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { ParseError, parse } from "./ast";
 import { print } from "./print";
+import { astToRow, rowToLinear } from "./tree";
 
 // Typed as a student types them; printing the parse gives the same text back.
 const SAME = [
@@ -17,7 +18,33 @@ describe("parse and print", () => {
     expect(print(parse("2x+3"))).toBe("2*x+3");
     expect(print(parse("x^2-5x+6"))).toBe("x^2-5*x+6");
   });
+  it("takes all that's after ∠ as the angle, and [r,∠θ] as one entry of a vector", () => {
+    // Checked on a real CX II CAS: (2∠π/2+π/3) is −√(3)+i, and (2∠1)+1 has its 1 outside.
+    expect(parse("(2∠π/2+x)")).toMatchObject({ op: "∠", b: { op: "+" }, boxed: true });
+    expect(parse("(2∠1)+1")).toMatchObject({ op: "+", a: { op: "∠" } });
+    expect(print(parse("[√(5),∠π/2-tan⁻¹(1/2)]"))).toBe("[√(5)∠π/2-tan⁻¹(1/2)]");
+    expect(parse("[2,∠x,∠y]")).toEqual(parse("[2∠x∠y]"));
+    for (const s of ["[2∠x+1,3]", "[(1∠2),3]", "(2∠x+1)+1"]) {
+      expect(print(parse(s))).toBe(s);
+      expect(print(parse(rowToLinear(astToRow(parse(s)))))).toBe(s);
+    }
+    expect(() => parse("[1,2,∠x]")).toThrow(ParseError);
+    expect(() => parse("{1,∠x}")).toThrow(ParseError);
+  });
   it("brackets a negative exponent", () => expect(print(parse("2^-1"))).toBe("2^(-1)"));
+  it.each(["(1.5)ʳ", "(95.493)ᵍ", "1ʳ", "-3ʳ", "xʳ", "(√(2))ʳ", "(π/4)ʳ", "85.9437°"])("writes %s with the handheld's brackets", (s) => {
+    expect(print(parse(s))).toBe(s);
+    expect(print(parse(rowToLinear(astToRow(parse(s)))))).toBe(s);
+  });
+  it.each(["[1,2].*[3,4]", "[1,2].+[3,4].*[2,2]", "a.^2", "a./(b+1)", "(-a).-b"])("%s, element by element, prints back as typed", (s) => {
+    expect(print(parse(s))).toBe(s.replace("[1,2].+[3,4].*[2,2]", "[1,2].+([3,4].*[2,2])"));
+    expect(print(parse(rowToLinear(astToRow(parse(s)))))).toBe(print(parse(s)));
+  });
+  it("shows a decimal base in brackets, (2.5)ˣ", () => {
+    expect(astToRow(parse("2.5^x"))[0]).toMatchObject({ t: "group" });
+    expect(astToRow(parse("25^x"))[0]).toEqual({ t: "ch", c: "2" });
+  });
+  it("reads 2.+3 as the number 2. and a +", () => expect(print(parse("2.+3"))).toBe("2.+3"));
   it("keeps the square in χ² command names, but not after a variable", () => {
     expect(parse("χ²Pdf(2,3)")).toEqual({ k: "call", f: "χ²Pdf", args: [{ k: "num", v: "2" }, { k: "num", v: "3" }] });
     expect(print(parse("invχ²(0.95,3)"))).toBe("invχ²(0.95,3)");
@@ -69,5 +96,26 @@ describe("& between strings", () => {
     expect(print(parse('"x="&string(3)'))).toBe('"x="&string(3)');
     for (const s of ['"a"&("b"+"c")', '"a"&"b"="ab"', '("a"&"b")^2']) expect(print(parse(print(parse(s))))).toBe(print(parse(s)));
     expect(print(parse('"a"&("b"+"c")'))).toBe('"a"&("b"+"c")');
+  });
+});
+
+describe("a matrix with its rows after semicolons", () => {
+  // All checked on a real CX II CAS.
+  it.each([
+    ["[1,2;3,4]", "[[1,2][3,4]]"],
+    ["[1;2;3]", "[[1][2][3]]"],
+    ["[x^2+1,sin(y);{1}[1],-2]", "[[x^2+1,sin(y)][{1}[1],-2]]"],
+    ["det([1,2;3,4])+1", "det([[1,2][3,4]])+1"],
+    ["[1,2;3,4]→m", "[[1,2][3,4]]→m"],
+    ["f(a):=[a,1;0,a]", "f(a):=[[a,1][0,a]]"],
+    ["m*[1;2]", "m*[[1][2]]"],
+  ])("%s is %s", (typed, rows) => expect(parse(typed)).toEqual(parse(rows)));
+  it.each(["[1,2;3]", "[1,2;]", "[;]", "[]", "[1,,2]", "[1,;2,3]", "[[1,2;3,4]]", "[[1;2],[3;4]]", "[[1,2][3]]", "[[1,2],[3,4]]", "[[1,2][3,4],[5,6]]", "[[1,2],]", "{1;2}", "(1;2)", "f(1;2)", "1;2"])(
+    "%s is a syntax error",
+    (s) => expect(() => parse(s)).toThrow(ParseError),
+  );
+  it("takes Giac's own answers as they come", () => {
+    expect(parse("[]", { giac: true })).toEqual({ k: "mat", rows: [[]] });
+    expect(parse("[[1,2],[3]]", { giac: true })).toMatchObject({ k: "mat" });
   });
 });

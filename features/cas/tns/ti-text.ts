@@ -18,6 +18,8 @@
  *                            negation as "−", an answer's i, n1 and c1
  */
 
+import { secondsAs } from "../engine/program";
+
 /** The handheld's E of scientific notation (1E−13), as its files write it. */
 export const TI_E = "\uF000";
 
@@ -27,9 +29,14 @@ const GLYPHS: [axiom: string, ti: string][] = [
   ["𝑖", ""],
   ["ᴇ", ""],
   ["ᵀ", ""],
+  // The radian and gradian signs: with Axiom's in it, a program's file doesn't open ("Missing start or end of block syntax").
+  ["ʳ", "\uF001"],
+  ["ᵍ", "\uF040"],
   ["⁻¹", ""],
   // In statistics results' names: stat.x̄, stat.sₙ₋₁x.
   ["x̄", ""],
+  ["ȳ", "\uF004"],
+  ["p̂", "\uF044"],
   ["ₙ", ""],
 ];
 /** The n of an arbitrary integer (solve's n1) and the c of an arbitrary constant (deSolve's c1). */
@@ -49,7 +56,7 @@ export const outsideQuotes = (s: string, fn: (t: string) => string) =>
     .join("");
 
 /** What a minus after this character (or word) is: a negation after an operator, a bracket or nothing. */
-const BEFORE_NEGATION = new Set([..."([{,=≠<>≤≥+-−*/^→:|∠·×÷&", "and", "or", "xor", "not"]);
+const BEFORE_NEGATION = new Set([..."([{,=≠<>≤≥+-−*/^→:|∠·×÷&⇒⇔", "and", "or", "xor", "nand", "nor", "not"]);
 
 /** Each "-" that negates rather than subtracts, as "−". */
 function negations(t: string): string {
@@ -77,14 +84,21 @@ function negations(t: string): string {
  */
 const NEAREST: [axiom: string, ti: string][] = [
   ["′", "'"],
+  ["″", "''"],
   ["ℓ", "l"],
 ];
 
-const glyphsToTi = (t: string) => [...GLYPHS, ...NEAREST].reduce((s, [ax, ti]) => s.split(ax).join(ti), t);
+/** The glyphs, and an angle's seconds as two ' (85°56'37.2''), where a " would start a string. */
+const glyphsToTi = (t: string) => [...GLYPHS, ...NEAREST].reduce((s, [ax, ti]) => s.split(ax).join(ti), secondsAs(t, "''"));
 
 /** Axiom's symbols that mean something (∑, ∏, the derivative, a number's E), outside strings, in TI's characters. */
 const symbolsToTi = (t: string) =>
   t
+    // The handheld has no ² or ³ character: x² typed or pasted as one is a syntax error there.
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    // Its ⁻¹ is only the end of a function's name (sin⁻¹).
+    .replace(/(?<!(?:sin|cos|tan|csc|sec|cot)h?)\uF005/g, "^(-1)")
     .replace(new RegExp(`${EDGE}Σ\\(`, "gu"), "∑(")
     .replace(new RegExp(`${EDGE}Π\\(`, "gu"), "∏(")
     .replace(new RegExp(`${EDGE}d\\(`, "gu"), `${DERIV}(`)
@@ -101,11 +115,11 @@ export const toTiChars = (s: string) => outsideQuotes(glyphsToTi(s), symbolsToTi
 
 /**
  * TI's characters in Axiom's, every minus sign left as it is: the glyphs, the
- * derivative, n1 and c1's letters, and a no-break space (in statistics names)
- * as a space. Anywhere in the text: TI's private characters are never anything else.
+ * derivative, n1 and c1's letters, the F of an F test, and a no-break space (in
+ * statistics names) as a space. Anywhere in the text: TI's private characters are never anything else.
  */
 export const fromTiChars = (s: string) =>
-  [...GLYPHS.map(([ax, ti]) => [ti, ax] as const), [DERIV, "d"] as const, [CONSTS.n, "n"] as const, [CONSTS.c, "c"] as const, [" ", " "] as const].reduce(
+  [...GLYPHS.map(([ax, ti]) => [ti, ax] as const), [DERIV, "d"] as const, [CONSTS.n, "n"] as const, [CONSTS.c, "c"] as const, [" ", " "] as const, ["\uF021", "F"] as const].reduce(
     (t, [ti, ax]) => t.split(ti).join(ax),
     s,
   );
@@ -149,7 +163,7 @@ export function withTiConstants(s: string, names: readonly string[]): string {
   return outsideQuotes(s, (t) => t.replace(re, (m) => CONSTS[m[0] as "n" | "c"] + m.slice(1)));
 }
 
-/** TI's text in Axiom's characters: the reverse of toTiText (∑ and ∏ as Σ and Π, and "−" as "-", outside strings). */
+/** TI's text in Axiom's characters: the reverse of toTiText (∑ and ∏ as Σ and Π, "−" as "-" and an angle's seconds as ", outside strings). */
 export function fromTiText(s: string): string {
-  return outsideQuotes(fromTiChars(s), (t) => t.split("∑(").join("Σ(").split("∏(").join("Π(").split("−").join("-"));
+  return outsideQuotes(fromTiChars(s), (t) => t.split("∑(").join("Σ(").split("∏(").join("Π(").split("−").join("-").replace(/(°\s*[\d.]+\s*'\s*[\d.]+\s*)''/g, '$1"'));
 }

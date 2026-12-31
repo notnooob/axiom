@@ -7,10 +7,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, type Settings } from "../engine/evaluate";
-import { insertProblem, newPage, type CasDocument, type Page } from "../state/document";
+import type { GeoObj } from "../geometry/model";
+import { insertProblem, newPage, type CasDocument, type GeoSettings, type Page } from "../state/document";
 import { decodeTns, fromBase64, toBase64 } from "./decode";
-import { exportTns } from "./export";
-import { layoutGroup, readSettings } from "./import";
+import { droppedMessage, exportTns, leftOut } from "./export";
+import { layoutGroup, pageGgSettings, readSettings } from "./import";
 
 const settingsXml = (tags: Record<string, number>) =>
   `<?xml version="1.0" encoding="UTF-8" ?><doc ver="1.0"><settings>${Object.entries(tags)
@@ -220,5 +221,53 @@ describe("Insert ▸ Problem", () => {
     expect(d.problems).toEqual({ "3": ["a:=2"] });
     expect(d.pendingSym).toEqual({ "3": ["b:=1"] });
     expect(written(d).get("Problem3.xml")).toContain('pbname="Part two"');
+  });
+});
+
+describe("Graphs & Geometry Settings", () => {
+  const geometry = (gsettings?: GeoSettings, objects: GeoObj[] = [
+    { id: "A", kind: "point", x: 0, y: 0 },
+    { id: "B", kind: "point", x: 3, y: 0 },
+    { id: "R", kind: "transform", op: "rotation", of: "B", by: ["A"], amount: 90 },
+    { id: "m1", kind: "measure", what: "angle", of: ["B", "A", "R"] },
+  ]): Page => ({ ...newPage("geometry"), objects, ...(gsettings ? { gsettings } : {}) }) as Page;
+  const graphs = (gsettings?: GeoSettings): Page => ({ ...newPage("graphs"), ...(gsettings ? { gsettings } : {}) }) as Page;
+  const doc = (pages: Page[], more: Partial<CasDocument> = {}): CasDocument => ({ title: "t", active: 0, pages, ...more });
+  const tags = (d: CasDocument) => [...written(d).get("Document.xml")!.matchAll(/<gg_(ddig|graphang|geomang)>(\d+)</g)].map((m) => Number(m[2]));
+
+  it("go into the document as the handheld numbers them, and back onto its pages", () => {
+    expect(tags(doc([geometry()]))).toEqual([5, 0, 2]);
+    const own = { digits: "Fix 2", graphAngle: "Degree", geoAngle: "Radian" };
+    const d = doc([geometry(own), graphs({ digits: "Fix 2", graphAngle: "Degree" })]);
+    expect(tags(d)).toEqual([16, 2, 1]);
+    const r = exportTns(d, DEFAULT_SETTINGS);
+    expect(r.unwritten).toEqual({});
+    // Typed in degrees, whatever the page's angle: 90 alone would turn 90 radians there.
+    const xml = decodeTns(r.bytes).xml;
+    const problem = xml.get("Problem1.xml")!;
+    expect(problem).toContain("<gg:tge>90°</gg:tge>");
+    expect(problem).toContain("<gg:num>1.5707963267949</gg:num>");
+    expect(pageGgSettings(xml.get("Document.xml"))).toEqual(own);
+  });
+
+  it("are the ones most pages have, and the others are named", () => {
+    const r = exportTns(doc([graphs(), graphs({ graphAngle: "Degree" }), graphs()]), DEFAULT_SETTINGS);
+    expect(r.unwritten).toEqual({ settings: 1 });
+    expect(leftOut(r)).toBe(0);
+    expect(droppedMessage(r)).toBe(
+      "One page has a Display Digits, Graphing Angle or Geometry Angle of its own: the handheld keeps one for all a document's Graphs and Geometry pages, so that page uses the others' there.",
+    );
+    // Not over a setting that shows nowhere on the page.
+    expect(exportTns(doc([geometry({ graphAngle: "Degree" }), graphs()]), DEFAULT_SETTINGS).unwritten).toEqual({});
+  });
+
+  it("stay the opened file's while its pages keep them, Display Digits Auto too", () => {
+    const original = '<?xml version="1.0" encoding="UTF-8" ?><doc ver="1.0"><settings><ddig>4</ddig><gg_ddig>0</gg_ddig><gg_graphang>3</gg_graphang><gg_geomang>0</gg_geomang></settings><rights></rights><nps>1</nps></doc>';
+    const settings = readSettings(original);
+    const own = pageGgSettings(original);
+    expect(own).toEqual({ digits: "Auto", graphAngle: "Gradian", geoAngle: "Auto" });
+    const xml = (pages: Page[]) => written(doc(pages, { tnsDocument: original }), settings).get("Document.xml");
+    expect(xml([geometry(own), graphs(own)])).toContain("<gg_ddig>0</gg_ddig><gg_graphang>3</gg_graphang><gg_geomang>0</gg_geomang>");
+    expect(xml([geometry({ ...own, digits: "Float 6" })])).toContain("<gg_ddig>7</gg_ddig>");
   });
 });

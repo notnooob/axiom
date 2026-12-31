@@ -153,13 +153,15 @@ describe("the changelog", () => {
   });
 
   it("parses the file this build ships with", () => {
-    expect(bundledReleases.map((r) => r.version)).toEqual(["v0.5.0", "v0.4.1", "v0.4.0", "v0.3.0"]);
-    expect(bundledReleases[0]).toMatchObject({ date: "2026-12-13", url: "https://github.com/notnooob/axiom/compare/v0.4.1...v0.5.0" });
-    expect(bundledReleases[0]!.hero?.src).toContain("assets/changelog/v0.5.0/hero.png");
+    expect(bundledReleases.map((r) => r.version)).toEqual(["v0.6.0", "v0.5.0", "v0.4.1", "v0.4.0", "v0.3.0"]);
+    expect(bundledReleases[0]).toMatchObject({ date: "2026-12-31", url: "https://github.com/notnooob/axiom/compare/v0.5.0...v0.6.0" });
+    expect(bundledReleases[0]!.hero?.src).toContain("assets/changelog/v0.6.0/hero.png");
     expect(bundledReleases[0]!.sections.map((s) => s.title)).toContain("Under the hood");
-    expect(bundledReleases[1]!.hero?.src).toContain("assets/changelog/v0.4.1/hero.png");
-    expect(bundledReleases[2]!.hero?.src).toContain("assets/changelog/v0.4.0/hero.png");
-    expect(bundledReleases[3]!.sections.length).toBeGreaterThan(1);
+    expect(bundledReleases[1]!.hero?.src).toContain("assets/changelog/v0.5.0/hero.png");
+    expect(bundledReleases[2]!.hero?.src).toContain("assets/changelog/v0.4.1/hero.png");
+    expect(bundledReleases[3]!.hero?.src).toContain("assets/changelog/v0.4.0/hero.png");
+    expect(bundledReleases[4]!.sections.length).toBeGreaterThan(1);
+    // Nothing waits for the next release yet.
     expect(bundledDraft).toBeUndefined();
   });
 });

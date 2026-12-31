@@ -14,8 +14,9 @@ import { Tooltip } from "@/components/motion/tooltip";
 import { cue } from "../../sound";
 import { toast } from "../../toast";
 import type { HandheldLink } from "../api";
-import { backupZip, biggest, duplicates, folderUse, foldersOf, hashBytes, hwName, osNote, readBackup, size } from "./logic";
+import { backupZip, baseName, biggest, duplicates, folderUse, foldersOf, hashBytes, hwName, osNote, readBackup, size } from "./logic";
 import { MovingBar, useMoving } from "./files-view";
+import { compareBackup, type BackupFile } from "./sync";
 import { save } from "./mirror";
 
 type Walked = { path: string; size: number; bytes: Uint8Array };
@@ -64,7 +65,7 @@ function Section({ icon: Icon, title, children }: { icon: typeof HardDrive; titl
 /** The whole handheld as one zip, and putting one back. */
 function Backup({ link }: { link: HandheldLink }) {
   const { moving, run } = useMoving();
-  const [put, setPut] = useState<{ name: string; files: { path: string; bytes: Uint8Array }[] } | null>(null);
+  const [put, setPut] = useState<{ name: string; total: number; missing: BackupFile[]; different: BackupFile[] } | null>(null);
   const input = useCallback(() => document.getElementById("hh-restore") as HTMLInputElement | null, []);
 
   const backUp = async () => {
@@ -77,9 +78,9 @@ function Backup({ link }: { link: HandheldLink }) {
     toast.success("Backed up every document on the handheld");
   };
 
-  const restore = async () => {
-    if (!put) return;
-    const { files } = put;
+  const told = (p: Promise<unknown>) => void p.catch((e: unknown) => toast.error((e as Error).message));
+
+  const restore = async (files: BackupFile[]) => {
     let sent = 0;
     await run("Putting documents back", async (p) => {
       for (const folder of foldersOf(files.map((f) => f.path))) await link.mkdir(folder).catch(() => undefined);
@@ -102,7 +103,7 @@ function Backup({ link }: { link: HandheldLink }) {
     <Section icon={HardDrive} title="The whole handheld">
       <p className="text-[12px] leading-relaxed text-muted-foreground">Every document, as one zip on this computer. Nothing is uploaded.</p>
       <div className="flex flex-wrap gap-1.5">
-        <Button size="sm" variant="secondary" onClick={() => void backUp()} disabled={Boolean(moving)}>
+        <Button size="sm" variant="secondary" onClick={() => told(backUp())} disabled={Boolean(moving)}>
           <Download size={14} aria-hidden /> Back it up
         </Button>
         <Button size="sm" variant="ghost" onClick={() => input()?.click()} disabled={Boolean(moving)}>
@@ -120,10 +121,18 @@ function Backup({ link }: { link: HandheldLink }) {
           const f = e.target.files?.[0];
           e.target.value = "";
           if (!f) return;
+          let backup: BackupFile[];
           try {
-            setPut({ name: f.name, files: readBackup(new Uint8Array(await f.arrayBuffer())) });
+            backup = readBackup(new Uint8Array(await f.arrayBuffer()));
           } catch (err) {
-            toast.error(`That isn't a backup Axiom made: ${(err as Error).message}`);
+            return void toast.error(`That isn't a backup Axiom made: ${(err as Error).message}`);
+          }
+          try {
+            const plan = await run("Comparing it with the handheld", (p) => compareBackup(link, backup, p));
+            if (!plan.missing.length && !plan.different.length) toast.success("The handheld has all of that backup");
+            else setPut({ name: f.name, total: backup.length, ...plan });
+          } catch (err) {
+            toast.error((err as Error).message);
           }
         }}
       />
@@ -133,12 +142,25 @@ function Backup({ link }: { link: HandheldLink }) {
             <div className="grid gap-2 rounded-lg bg-amber-400/[0.07] p-2">
               <p className="flex items-start gap-1.5 text-[12px] leading-relaxed text-amber-200/90">
                 <ShieldAlert size={13} className="mt-0.5 shrink-0" aria-hidden />
-                {put.files.length} documents from {put.name}. Anything on the handheld with the same name is replaced.
+                <span className="min-w-0 break-words">
+                  {put.missing.length
+                    ? `${put.missing.length} of the ${put.total} documents in ${put.name} ${put.missing.length === 1 ? "isn't" : "aren't"} on the handheld.`
+                    : `Every document in ${put.name} is on the handheld.`}
+                  {put.different.length > 0 &&
+                    ` ${put.different.length} ${put.different.length === 1 ? "is there but different, and would be" : "are there but different, and would be"} replaced: ${put.different.slice(0, 3).map((f) => baseName(f.path)).join(", ")}${put.different.length > 3 ? " and more" : ""}.`}
+                </span>
               </p>
-              <div className="flex gap-1.5">
-                <Button size="sm" onClick={() => void restore()}>
-                  Put them back
-                </Button>
+              <div className="flex flex-wrap gap-1.5">
+                {put.missing.length > 0 && (
+                  <Button size="sm" onClick={() => told(restore(put.missing))}>
+                    Put back the missing {put.missing.length}
+                  </Button>
+                )}
+                {put.different.length > 0 && (
+                  <Button size="sm" variant="secondary" onClick={() => told(restore([...put.missing, ...put.different]))}>
+                    {put.missing.length ? `Put back all ${put.missing.length + put.different.length}` : `Replace ${put.different.length}`}
+                  </Button>
+                )}
                 <Button size="sm" variant="ghost" onClick={() => setPut(null)}>
                   Cancel
                 </Button>
@@ -305,7 +327,7 @@ function Diagnostics({ link }: { link: HandheldLink }) {
         <summary className="cursor-pointer text-[12px] text-muted-foreground hover:text-foreground">
           {s.events.length ? `The last ${s.events.length} things that happened` : "Nothing has gone wrong"}
         </summary>
-        <ul className="mt-1 max-h-40 overflow-y-auto rounded-lg bg-black/30 p-1.5 font-mono text-[12px] leading-relaxed">
+        <ul className="mt-1 max-h-40 overflow-y-auto rounded-lg bg-muted/60 p-1.5 font-mono text-[12px] leading-relaxed">
           {s.events.length ? (
             s.events
               .slice()

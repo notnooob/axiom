@@ -4,7 +4,8 @@ import type { Key } from "../keys";
 import { parse } from "../math/ast";
 import * as E from "../math/editor";
 import { astToRow, chars, rowToLinear } from "../math/tree";
-import type { GraphsPage } from "../state/document";
+import { shownWindow, showsPlane, type GraphsPage } from "../state/document";
+import { graphsOf } from "./family";
 import { boxWindow, fnName, isPar, pixelAt, pixelOf, PLOT_PX, snapToPixel, zoomAbout, type AnalyzeKind, type TraceStop } from "./model";
 import { openTable, sortFns, tableKey, type TableFn, type TableResult } from "../table/fn-table";
 import { graph3dKey, picked3d } from "./view3d";
@@ -28,6 +29,8 @@ export type GraphEffect =
   | { plotParams: true }
   /** other: the second function for an intersection (the assistant names it); otherwise the first other one shown. */
   | { analyze: { type: AnalyzeKind; fn: number; other?: number; a: number; b: number } }
+  /** dy/dx at x of function fn, left on the graph. */
+  | { slope: { fn: number; x: number } }
   | null;
 
 /**
@@ -196,7 +199,7 @@ export function graphKey(
     page: (Object.keys(q) as (keyof GraphsPage)[]).every((k) => p[k] === q[k]) ? p : { ...p, ...q },
     effect,
   });
-  const visible = p.functions.filter((f) => !f.hidden).map((f) => f.n);
+  const visible = graphsOf(p);
   const step = p.traceStep ?? (p.window.xmax - p.window.xmin) / 100;
 
   // Ctrl+T: the table opens with the keys and a column for each function shown; closing it gives them back
@@ -208,6 +211,17 @@ export function graphKey(
   }
   if (p.table && p.tableFocus) return { page: graphTableKey(p, key).page, effect: null };
 
+  // An eccentricity or a radius being put on the graph: the arrows move it, Enter (or any other key) leaves it there.
+  if (placingValue(p)) {
+    const [dx, dy] = { left: [-1, 0], right: [1, 0], up: [0, 1], down: [0, -1] }[key.k as string] ?? [0, 0];
+    const at = p.marks[p.marks.length - 1];
+    if ((dx || dy) && at?.kind === "value" && at.at) {
+      const w = p.window;
+      return { page: placeValue(p, at.at[0] + (dx! * (w.xmax - w.xmin)) / 40, at.at[1] + (dy! * (w.ymax - w.ymin)) / 30), effect: null };
+    }
+    p = { ...p, placing: undefined };
+    if (key.k === "enter" || key.k === "click" || key.k === "esc") return { page: p, effect: null };
+  }
   if (p.zoomBox) return { page: zoomBoxKey(p, key), effect: null };
   if (p.mathDraw && key.k === "esc") return done({ mathDraw: undefined });
   if (p.pathPlot && key.k === "esc") return done({ pathPlot: undefined });
@@ -266,6 +280,7 @@ export function graphKey(
           const b = Math.max(tool.lower ?? tool.x, tool.x);
           return done({ tool: null }, { analyze: { type: tool.type, fn: tool.fn, a, b } });
         }
+        if (tool.kind === "dydx") return done({ tool: null }, { slope: { fn: tool.fn, x: tool.x } });
         return done({});
       case "esc":
         return done({ tool: null });
@@ -445,7 +460,7 @@ export function movePointer(at: { x: number; y: number } | undefined, k: "left" 
  * II CAS).
  */
 export function startZoomBox(p: GraphsPage): GraphsPage {
-  const w = p.window;
+  const w = shownWindow(p);
   const at = p.ptr ?? { x: 0.5, y: 0.5 };
   const [x, y] = pixelAt(w, Math.round(at.x * PLOT_PX.w), Math.round(at.y * PLOT_PX.h));
   return { ...p, tool: null, editing: null, zoomBox: { x, y } };
@@ -482,8 +497,9 @@ export function zoomBoxAt(p: GraphsPage, x: number, y: number): GraphsPage {
   if (b.select) {
     // Select ▸ Region: the marked points and texts inside the box.
     const inside = (px: number, py: number) => px >= xmin && px <= xmax && py >= ymin && py <= ymax;
-    const marks = p.marks.flatMap((m, i) => (m.kind === "point" && inside(m.x, m.y) ? [i] : []));
-    const texts = (p.texts ?? []).flatMap((t, i) => (inside(t.x, t.y) ? [i] : []));
+    const plane = showsPlane(p);
+    const marks = p.marks.flatMap((m, i) => (!plane && (m.kind === "point" || m.kind === "slope") && !m.gone && inside(m.x, m.y) ? [i] : []));
+    const texts = (p.texts ?? []).flatMap((t, i) => (Boolean(t.plane) === plane && inside(t.x, t.y) ? [i] : []));
     return { ...p, zoomBox: undefined, selected: marks.length || texts.length ? { marks, texts } : undefined };
   }
   // The tool stays after a zoom, asking for the 1st corner again with the pointer where it was on the
@@ -495,6 +511,17 @@ export function zoomBoxAt(p: GraphsPage, x: number, y: number): GraphsPage {
   return { ...p, zoomBox: { x: nx, y: ny }, window, userWindow: window };
 }
 
+/** Whether the page's last mark is an eccentricity or a radius still to be put somewhere: anything else begun leaves it where it is. */
+export const placingValue = (p: GraphsPage) => Boolean(p.placing && !p.tool && p.editing === null && !p.zoomBox && !p.mathDraw && p.marks[p.marks.length - 1]?.kind === "value");
+
+/** That value moved to (x, y); kept in the window. */
+export function placeValue(p: GraphsPage, x: number, y: number): GraphsPage {
+  const w = p.window;
+  const last = p.marks.length - 1;
+  const at: [number, number] = [Math.max(w.xmin, Math.min(x, w.xmax)), Math.max(w.ymin, Math.min(y, w.ymax))];
+  return { ...p, marks: p.marks.map((m, i) => (i === last && m.kind === "value" ? { ...m, at } : m)) };
+}
+
 /**
  * Zoom – Box's keys: the arrows move the pointer a fortieth of the screen in
  * whole pixels (8 across, 5 down), as the free pointer moves; Enter sets a
@@ -503,7 +530,7 @@ export function zoomBoxAt(p: GraphsPage, x: number, y: number): GraphsPage {
  */
 function zoomBoxKey(p: GraphsPage, key: Key): GraphsPage {
   const b = p.zoomBox!;
-  const w = p.window;
+  const w = shownWindow(p);
   const dx = (Math.round(PLOT_PX.w / 40) * (w.xmax - w.xmin)) / PLOT_PX.w;
   const dy = (Math.round(PLOT_PX.h / 40) * (w.ymax - w.ymin)) / PLOT_PX.h;
   switch (key.k) {
@@ -547,7 +574,7 @@ const relStep = (p: GraphsPage) => (p.window.xmax - p.window.xmin) / 264;
 /** Every graph Graph Trace can be on, in the order ↑ and ↓ move through them. */
 function traceTargets(p: GraphsPage): { kind: "fn" | "rel" | "par"; n: number; polar?: boolean }[] {
   return [
-    ...p.functions.filter((f) => !f.hidden && f.text.trim()).map((f) => ({ kind: "fn" as const, n: f.n })),
+    ...graphsOf(p).map((n) => ({ kind: "fn" as const, n })),
     ...(p.relations ?? []).filter((r) => !r.hidden).map((r) => ({ kind: "rel" as const, n: r.n })),
     ...(p.parametrics ?? []).filter((c) => !c.hidden).map((c) => ({ kind: "par" as const, n: c.n, ...(c.polar ? { polar: true } : {}) })),
   ];
@@ -562,7 +589,7 @@ export const parStart = (c: { tmin: number; tmax: number }) => c.tmin + (c.tmax 
  * starts by asking which one.
  */
 export function startTool(p: GraphsPage, id: string): GraphsPage {
-  const fn = p.functions.find((f) => !f.hidden)?.n;
+  const fn = graphsOf(p)[0];
   const mid = (p.window.xmin + p.window.xmax) / 2;
   const x = p.window.xmin < 0 && p.window.xmax > 0 ? 0 : mid;
   if (id === "graphTrace" && fn === undefined) {
@@ -590,7 +617,7 @@ export function startTool(p: GraphsPage, id: string): GraphsPage {
   if (!type) return p;
   const left = p.window.xmin + (p.window.xmax - p.window.xmin) * 0.25;
   // With more than one graph, ask which one first.
-  const stage = p.functions.filter((f) => !f.hidden).length > 1 ? "graph" : "lower";
+  const stage = graphsOf(p).length > 1 ? "graph" : "lower";
   return { ...p, editing: null, tool: { kind: "bounds", type, fn, stage, x: left } };
 }
 

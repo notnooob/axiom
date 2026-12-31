@@ -43,7 +43,7 @@ import { appHref } from "./route";
 import statement from "../PRIVACY.md?raw";
 
 /** The day the notice last changed, written out; PRIVACY.md says the same. */
-const UPDATED = "5 December 2026";
+const UPDATED = "27 December 2026";
 
 const ICON_URL = `${import.meta.env.BASE_URL}icon.svg`;
 
@@ -73,7 +73,7 @@ const LEAVES: [LucideIcon, string, string][] = [
 const NEVER = ["Accounts", "Analytics", "Ads", "Cookies", "Trackers", "Fingerprinting"];
 
 const YOURS: [LucideIcon, string][] = [
-  [Download, "Export any document, or back up everything"],
+  [Download, "Export any document, or back up everything, to a zip or a folder you choose"],
   [Trash2, "Delete a document, a chat or an add-on's data"],
   [RotateCcw, "Restore Factory Defaults to wipe it all"],
 ];
@@ -196,7 +196,7 @@ export function PrivacyPage() {
                 </li>
               ))}
             </ul>
-            <p className="mt-auto pt-4 text-[13px] leading-relaxed text-neutral-400">There is no copy anywhere else: clear this browser's data and it is gone.</p>
+            <p className="mt-auto pt-4 text-[13px] leading-relaxed text-neutral-400">Unless you keep a backup, there is no copy anywhere else: clear this browser's data and it is gone.</p>
           </div>
           <div className="rounded-xl border border-dashed border-white/20 p-5">
             <p className="flex items-center gap-2 text-[15px] font-semibold text-neutral-50">

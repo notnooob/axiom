@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
+import { graphName } from "./graphs/family";
 import { fmt3, stopAt, type Mark, type Tool } from "./graphs/model";
 import { isEnabled, menuKey, type Menu, type MenuItem } from "./menus/types";
 import type { MenuState } from "./menus/menu";
@@ -26,7 +27,8 @@ export function menuSaid(menu: Menu, state: MenuState): string {
   const item = items[i];
   if (!item) return "";
   const notes = [item.items ? "submenu" : "", isEnabled(item) ? "" : "not available"].filter(Boolean).join(", ");
-  return `${menuKey(i)} ${item.label}${notes ? `, ${notes}` : ""}. ${i + 1} of ${items.length}`;
+  const said = item.said ? `, ${item.said}` : "";
+  return `${item.bare ? "" : `${menuKey(i)} `}${item.label}${said}${notes ? `, ${notes}` : ""}. ${i + 1} of ${items.length}`;
 }
 
 export function wizardSaid(w: WizardState): string {
@@ -61,19 +63,23 @@ export function pageSaid(page: Page, label: string): string {
 export function toolSaid(tool: Tool | null): string {
   if (!tool) return "";
   if (tool.kind === "bounds")
-    return tool.stage === "graph" ? `which graph? f${tool.fn}` : `f${tool.fn}, ${tool.stage} bound? x ${fmt3(tool.x)}`;
+    return tool.stage === "graph" ? `which graph? ${graphName(tool.fn)}` : `${graphName(tool.fn)}, ${tool.stage} bound? x ${fmt3(tool.x)}`;
   if (tool.kind === "trace" && tool.curve) return tool.curve.kind === "rel" ? `rel${tool.curve.n}` : `x${tool.curve.n}, y${tool.curve.n}, t ${fmt3(tool.curve.at)}`;
+  if (tool.kind === "dydx") return `${graphName(tool.fn)}, position? x ${fmt3(tool.x)}`;
   // Graph Trace at a zero, minimum, maximum or the y-intercept names it, as its label on screen does.
   const stop = tool.kind === "trace" ? stopAt(tool) : undefined;
-  return `f${tool.fn}, x ${fmt3(tool.x)}${stop ? `, ${stop.label}` : ""}`;
+  return `${graphName(tool.fn)}, x ${fmt3(tool.x)}${stop ? `, ${stop.label}` : ""}`;
 }
 
 export function markSaid(mark: Mark): string {
-  if (mark.kind === "area" && mark.other !== undefined) return `Area between f${mark.fn} and f${mark.other} from ${fmt3(mark.a)} to ${fmt3(mark.b)}: ${fmt3(mark.value)}`;
-  if (mark.kind === "area") return `Integral of f${mark.fn} from ${fmt3(mark.a)} to ${fmt3(mark.b)}: ${fmt3(mark.value)}`;
+  if (mark.kind === "area" && mark.other !== undefined) return `Area between ${graphName(mark.fn)} and ${graphName(mark.other)} from ${fmt3(mark.a)} to ${fmt3(mark.b)}: ${fmt3(mark.value)}`;
+  if (mark.kind === "area") return `Integral of ${graphName(mark.fn)} from ${fmt3(mark.a)} to ${fmt3(mark.b)}: ${fmt3(mark.value)}`;
+  if (mark.kind === "slope") return `dy/dx of ${graphName(mark.fn)} at x ${fmt3(mark.x)}: ${fmt3(mark.value)}`;
+  if (mark.kind === "chord") return `${mark.title} of rel${mark.rel}: ${mark.text}`;
+  if (mark.kind === "line" && mark.text) return `${mark.title} of rel${mark.rel}: ${mark.text}`;
   if (mark.kind === "line") return `${mark.title} of rel${mark.rel}: ${fmt3(mark.a)}x + ${fmt3(mark.b)}y = ${fmt3(mark.c)}`;
-  if (mark.kind === "value") return `${mark.title} of rel${mark.rel}: ${fmt3(mark.value)}`;
-  return `${mark.title ? `${mark.title}, ` : ""}${mark.rel !== undefined ? `rel${mark.rel}` : `f${mark.fn}`}: (${fmt3(mark.x)}, ${fmt3(mark.y)})`;
+  if (mark.kind === "value") return `${mark.title} of rel${mark.rel}: ${mark.text ?? fmt3(mark.value)}`;
+  return `${mark.title ? `${mark.title}, ` : ""}${mark.rel !== undefined ? `rel${mark.rel}` : `${graphName(mark.fn)}`}: (${mark.text ? mark.text.join(", ") : `${fmt3(mark.x)}, ${fmt3(mark.y)}`})`;
 }
 
 /** The graph canvas's text alternative. */

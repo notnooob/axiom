@@ -41,7 +41,7 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 /** A key. off: a step away from the answer; faint: highlighted, not pressed yet. */
 const Cap = ({ k, off, faint }: { k: string; off?: boolean; faint?: boolean }) => (
-  <kbd className={cn("rounded-md border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-sm", off && "border-rose-400/50 text-rose-300", faint && "border-dashed opacity-60")}>{k}</kbd>
+  <kbd className={cn("rounded-md border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-sm", off && "border-rose-400/50 text-rose-300", faint && "border-dashed opacity-70")}>{k}</kbd>
 );
 
 /** Back to the calculator, so the next menu key reaches it rather than the panel. */

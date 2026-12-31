@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 import { print } from "../math/print";
-import { compileFunc, compileProgram, definedSources, definitionText, encodeSource, parseBlock, readDefinition, readLibraryLine, runProgram, sourceText, splitLines } from "./program";
+import { compileFunc, compileProgram, definedSources, definitionText, encodeSource, errorCode, parseBlock, readDefinition, readLibraryLine, runProgram, sourceText, splitLines } from "./program";
 
 describe("lines and blocks", () => {
   it("split at : but not :=, quotes or brackets", () => {
@@ -13,6 +13,12 @@ describe("lines and blocks", () => {
     // Typed on one line, a colon still ends it.
     expect(splitLines("©note:Return 1")).toEqual(["Return 1"]);
     expect(splitLines("©gcd(a,b): u,v\n  a:=1", true)).toEqual(["©gcd(a,b): u,v", "  a:=1"]);
+  });
+  it("read an angle's seconds as part of it, not as the start of a string", () => {
+    expect(splitLines('Disp 30°15\'20":Disp "a:b"')).toEqual(["Disp 30°15'20″", 'Disp "a:b"']);
+    expect(readDefinition('Define p()=Prgm:Disp 30°15\'20":EndPrgm')).toBeTruthy();
+    // In a string, all of it is the string's.
+    expect(splitLines("Disp \"1°2'3\":a:=1")).toEqual(["Disp \"1°2'3\"", "a:=1"]);
   });
   it("read If…ElseIf…Else, For and a one-line If", () => {
     const b = parseBlock(splitLines("If x>1 Then:a:=1:ElseIf x=1 Then:a:=2:Else:a:=3:EndIf:For k,1,3:If k=2:Cycle:EndFor"));
@@ -56,12 +62,24 @@ describe("functions compile to Giac", () => {
     expect(compileFunc(splitLines("If x=1 Then:Return 1:Else:Return 0:EndIf"), tr)).toBe("{if ((x)==(1)) {return(1);} else {return(0);};}");
   });
   it("Local, For and While", () => {
-    expect(compileFunc(splitLines("Local t:t:=0:For k,1,n,2:t:=t+k:EndFor:While t>9:t:=t-1:EndWhile:t"), tr)).toBe(
-      "{local t; t:=0; for k from 1 to n step 2 do t:=t+k; od; while (t>9) {t:=t-1;}; t;}",
+    expect(compileFunc(splitLines("Local t,k:t:=0:For k,1,n,2:t:=t+k:EndFor:While t>9:t:=t-1:EndWhile:t"), tr)).toBe(
+      "{local t,k; t:=0; for k from 1 to n step 2 do t:=t+k; od; while (t>9) {t:=t-1;}; t;}",
     );
   });
-  it("refuses I/O", () => {
-    expect(() => compileFunc(["Disp x"], tr)).toThrow("Invalid in a Func");
+  it("leaves a Disp out, and refuses what would ask, wait or change the problem's variables", () => {
+    expect(compileFunc(splitLines("Disp x:Return x"), tr)).toBe("{return(x);}");
+    for (const line of ['Text "a"', 'Request "a",x', "Wait 1", "Stop", "DelVar x", "ClearAZ", "Lock x", "SortA l", "CopyVar x,y", "LU m,l,u,p", "OneVar {1,2}", 'DrawText 1,1,"a"'])
+      expect(() => compileFunc([line, "Return x"], tr), line).toThrow("Invalid in a Func");
+    expect(() => compileFunc(splitLines("Try:x:Else:2:EndTry"), tr)).toThrow("Invalid in a Func");
+    expect(() => compileFunc(["Disp"], tr)).toThrow("Argument error");
+    expect(() => compileFunc(["Return x→a"], tr)).toThrow("Syntax");
+  });
+  it("makes a store outside its parameters and Locals an error once it's reached", () => {
+    const outside = 'error("A function can only store in its parameters and Local variables");';
+    expect(compileFunc(splitLines("If x>5:x→a:Return x"), tr, ["x"])).toBe(`{if (x>5) {${outside}}; return(x);}`);
+    for (const line of ["a:=1", "5→l[1]", "g(t):=t^2", "Define g(t)=t^2"]) expect(compileFunc([line], tr, ["x"]), line).toBe(`{${outside}}`);
+    expect(compileFunc(splitLines("For k,1,3:x:EndFor"), tr, ["x"])).toBe(`{${outside}}`);
+    expect(compileFunc(splitLines("Local a:x→a:x+1→x"), tr, ["x"])).toBe("{local a; x→a; x+1→x;}");
   });
 });
 
@@ -98,6 +116,12 @@ describe("programs run step by step", () => {
     expect(r.display).toEqual([["1"], ["4"], ["9"], ["4"], ["7"]]);
     expect(r.temps).toEqual(["i_prgm_"]);
   });
+  it("ends once its entry is stopped, whatever its Try would catch", async () => {
+    let n = 0;
+    const host = { ...fake(), stopped: () => ++n > 20 };
+    await expect(runProgram(compileProgram(splitLines("Lbl a:Try:boom:Else:ClrErr:EndTry:Goto a")), [], [], host)).rejects.toThrow("Error: Break");
+  });
+
   it("Try catches an error", async () => {
     const host = fake();
     const run = host.run;
@@ -107,6 +131,18 @@ describe("programs run step by step", () => {
     };
     const r = await runProgram(compileProgram(splitLines("Try:boom:Disp 1:Else:Disp 2:EndTry")), [], [], host);
     expect(r.display).toEqual([["2"]]);
+  });
+
+  it("errCode is the number of the error Try caught, and 0 before one and after ClrErr", async () => {
+    const host = fake();
+    const run = host.run;
+    host.run = async (t: string) => {
+      if (t === "boom") throw new Error("Error: Sizes do not match");
+      return run(t);
+    };
+    const r = await runProgram(compileProgram(splitLines("Disp errCode:Try:boom:Else:Disp errCode:ClrErr:EndTry:Disp errcode")), [], [], host);
+    expect(r.display).toEqual([["0"], ["240"], ["0"]]);
+    expect(["Error: Too few arguments", "Error: A test did not resolve to TRUE or FALSE", "Error: anything else"].map(errorCode)).toEqual([930, 20, 40]);
   });
 });
 

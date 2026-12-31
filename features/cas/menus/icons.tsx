@@ -117,6 +117,55 @@ const pointsArrow = (end: ReactNode) => (
 
 /** Every icon, by name. */
 const GLYPHS: Record<string, ReactNode> = {
+  // What a variable holds (menus/variables.ts).
+  varNumber: (
+    <>
+      <T x={3} y={7} s={8} c={B} w={600}>0</T>
+      <T x={8} y={11} s={8} w={600}>1</T>
+      <T x={13} y={14.5} s={8} w={600}>2</T>
+    </>
+  ),
+  varExpression: (
+    <>
+      <T x={3} y={11} s={8} w={600}>y</T>
+      <path d="M6.2 7.4h3.6M6.2 10h3.6" stroke={B} strokeWidth={1.4} />
+      <T x={13} y={11} s={8} w={600}>5</T>
+    </>
+  ),
+  varList: (
+    <>
+      <path d="M4 2.5c-2 0-1.5 1.5-1.5 3S2 8 .8 8c1.2 0 1.7 1 1.7 2.5s-.5 3 1.5 3M12 2.5c2 0 1.5 1.5 1.5 3s.5 2.5 1.7 2.5c-1.2 0-1.7 1-1.7 2.5s.5 3-1.5 3" />
+      {[dot(5.2, 8, B, 1.2), dot(8, 8, B, 1.2), dot(10.8, 8, B, 1.2)]}
+    </>
+  ),
+  varMatrix: (
+    <>
+      <path d="M4 2H1.5v12H4M12 2h2.5v12H12" />
+      {[4.6, 8, 11.4].flatMap((y) => [4.8, 8, 11.2].map((x) => dot(x, y, B, 1.1)))}
+    </>
+  ),
+  varFunction: (
+    <>
+      <T x={3.5} y={12} s={12} c={B} i f="serif">f</T>
+      <path d="M8.3 4c-1.6 2.5-1.6 6.5 0 9M13.7 4c1.6 2.5 1.6 6.5 0 9" />
+      <path d="M9.5 6.5l3 4M12.5 6.5l-3 4" stroke={B} />
+    </>
+  ),
+  varProgram: (
+    <>
+      <T y={7} s={7} w={600}>0101</T>
+      <T y={14} s={7} w={600}>1010</T>
+    </>
+  ),
+  varString: <path d="M1.5 8h3.4M6.3 8h3.4M11.1 8h3.4" stroke={B} strokeWidth={3} />,
+  varLocked: (
+    <>
+      {/* Paper behind it, so it reads over the icon it sits on. */}
+      <rect width={16} height={16} rx={2} fill="var(--color-casScreen)" stroke="none" />
+      <path d="M5 7.5V5a3 3 0 0 1 6 0v2.5" strokeWidth={2} />
+      <path d="M2.5 7.5h11v7.5h-11z" fill={K} stroke="none" />
+    </>
+  ),
   // The page menus' top level.
   actions: <path d="M9.6 1 3.5 9h4.2L6.3 15 12.5 6.8H8.3z" fill={K} stroke="none" />,
   number: (

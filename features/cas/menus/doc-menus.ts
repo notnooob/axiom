@@ -127,7 +127,7 @@ export function docMenu(s: DocMenuState = { redo: true, layout: 1 }): Menu {
       rule(sub("Program Editor", [app("New...", "prgmNew"), app("Open...", "prgmOpen"), app("Import...", "prgmImport"), app("View...", "prgmView")])),
       // Greyed while Press-to-Test switches Python off.
       PTT?.noPython ? off("Add Python") : sub("Add Python", [app("New...", "addPython"), off("Open..."), app("Shell", "addShell")]),
-      // A picture behind a Data & Statistics plot (data/image.ts).
+      // A picture behind a Graphs, Geometry or Data & Statistics page (data/image.ts).
       rule(app("Image...", "insertImage")),
     ]),
     sub("Page Layout", [

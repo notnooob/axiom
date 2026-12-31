@@ -122,7 +122,10 @@ describe("View ▸ Show Analytic Window", () => {
     const geo = page({ objects: [{ id: "A", kind: "point", x: 1, y: 2 }], window: { xmin: -10, xmax: 30, ymin: -5, ymax: 5, xscl: 1, yscl: 1 }, gsettings: { grid: "line" }, texts: [{ x: 0, y: 0, text: "hi" }] });
     const g = withAnalyticWindow(geo, newPage("graphs") as GraphsPage);
     expect(g).toMatchObject({ kind: "graphs", id: 1, view: "plane", hideAnalytic: false, editing: 1, grid: "line", window: { xmin: -10, xmax: 30 }, texts: [{ text: "hi" }] });
-    expect(g.geo?.objects).toEqual(geo.objects);
+    // What was drawn is on the plane, which the graph is laid over; its text is held by its top there, not its baseline.
+    expect(g.geo?.objects).toEqual(geo.objects.map((o) => ({ ...o, plane: true })));
+    expect(g.plane).toEqual({ x: 0, y: 0, w: 32 });
+    expect(g.texts).toEqual([{ x: 0, y: 1.64, text: "hi", plane: true }]);
   });
 });
 

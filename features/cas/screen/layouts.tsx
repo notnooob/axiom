@@ -82,7 +82,8 @@ export function AddonIcons({
       </Tooltip>
     );
   return (
-    <div className={cn("flex items-center gap-0.5", column && "flex-col items-stretch", className)}>
+    // More add-ons than the row has room for scroll along it, so what's beside them stays on the page.
+    <div className={cn("flex items-center gap-0.5", column ? "flex-col items-stretch" : !labels && "min-w-0 overflow-x-auto [scrollbar-width:none] *:shrink-0", className)}>
       {openable.map((a) => {
         const on = isOpen(a.id);
         return wrap(
@@ -252,7 +253,7 @@ export function PictureButtons({ screen, label, haptics }: { screen: () => HTMLE
 export function ScreenStrip({ label, share, children, className }: { label: string; share: ReactNode; children?: ReactNode; className?: string }) {
   return (
     <div className={cn("flex min-h-11 items-center gap-1", className)}>
-      <span className="inline-flex min-w-0 items-center gap-2 px-2 text-[12px] text-muted-foreground tabular-nums">
+      <span className="inline-flex shrink-0 items-center gap-2 px-2 text-[12px] text-muted-foreground tabular-nums">
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-casStrip" />
         <span className="truncate">{label}</span>
       </span>
@@ -424,33 +425,51 @@ export function PaperTabs({
   onBrowse?: () => void;
   row?: boolean;
 }) {
+  const shown = addons.filter((a) => opensAs(a));
+  // Past what the edge has room to name, each tab shows its add-on's icon instead, its name in the tooltip.
+  const named = shown.length <= (row ? 4 : 6);
   const tab = cn(
     "shrink-0 font-sans text-[11px] font-semibold outline-none transition-[translate,opacity] duration-140 ease-out focus-visible:ring-2 focus-visible:ring-focus",
-    row ? "h-[34px] min-w-0 flex-1 truncate rounded-t-lg px-2" : "flex h-24 w-9 items-center justify-center rounded-r-lg [writing-mode:vertical-rl]",
+    row ? "h-[34px] rounded-t-lg" : "flex w-9 items-center justify-center rounded-r-lg [writing-mode:vertical-rl]",
   );
   return (
-    <div aria-label="Add-ons" role="group" className={cn(row ? "flex items-end gap-1 px-4" : "flex flex-col gap-1.5")}>
-      {addons
-        .filter((a) => opensAs(a))
-        .map((a) => {
-          const on = isOpen(a.id);
-          return (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={on}
-              data-addon-icon={a.id}
-              onClick={() => (cue(on ? "close" : "open"), onToggle(a.id))}
-              style={{ backgroundColor: hueOf(a.id) }}
-              className={cn(tab, "text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]", row ? !on && "translate-y-1.5 opacity-80" : on ? "translate-x-1" : "opacity-85 hover:translate-x-0.5")}
-            >
-              {a.name}
-            </button>
-          );
-        })}
+    <div aria-label="Add-ons" role="group" className={cn(row ? "flex items-end gap-1 px-4" : named ? "flex flex-col gap-1.5" : "flex flex-col gap-1")}>
+      {shown.map((a) => {
+        const on = isOpen(a.id);
+        const el = (
+          <button
+            key={a.id}
+            type="button"
+            aria-label={named ? undefined : a.name}
+            aria-pressed={on}
+            data-addon-icon={a.id}
+            onClick={() => (cue(on ? "close" : "open"), onToggle(a.id))}
+            style={{ backgroundColor: hueOf(a.id) }}
+            className={cn(
+              tab,
+              "text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]",
+              row ? (named ? "min-w-0 flex-1 truncate px-2" : "grid min-w-0 flex-1 place-items-center") : named ? "h-24" : "h-9",
+              row ? !on && "translate-y-1.5 opacity-80" : on ? "translate-x-1" : "opacity-85 hover:translate-x-0.5",
+            )}
+          >
+            {named ? a.name : <AddonIcon id={a.id} size={row ? 24 : 28} />}
+          </button>
+        );
+        return named ? el : (
+          <Tooltip key={a.id} content={a.name} side={row ? "bottom" : "right"}>
+            {el}
+          </Tooltip>
+        );
+      })}
       {onBrowse && (
         <Tooltip content="Browse add-ons" side={row ? "bottom" : "right"}>
-          <button type="button" aria-label="Browse add-ons" aria-haspopup="dialog" onClick={() => (cue("open"), onBrowse())} className={cn(tab, "h-10 border border-dashed border-black/20 text-muted-foreground hover:translate-x-0.5")}>
+          <button
+            type="button"
+            aria-label="Browse add-ons"
+            aria-haspopup="dialog"
+            onClick={() => (cue("open"), onBrowse())}
+            className={cn(tab, "border border-dashed border-black/20 text-muted-foreground", row ? "grid w-9 translate-y-1.5 place-items-center" : named ? "h-10 hover:translate-x-0.5" : "h-9 hover:translate-x-0.5")}
+          >
             <Plus size={14} aria-hidden className={cn(!row && "rotate-90")} />
           </button>
         </Tooltip>

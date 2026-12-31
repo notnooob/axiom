@@ -7,7 +7,7 @@
 import { sym, type Ast } from "../math/ast";
 import { print } from "../math/print";
 import type { EvalResult, Giac, Settings } from "./evaluate";
-import { format, unrounded } from "./format";
+import { format, numericValue, unrounded } from "./format";
 import { splitArgs } from "./program";
 import { translate } from "./translate";
 
@@ -73,7 +73,9 @@ export async function vectorConversion(input: Ast, giac: Giac, opts: Opts, evalu
       ];
     } else return { ok: false, input, error: "Error: Dimension error" };
     let output: Ast;
-    const polar = async (x: Ast, y: Ast) => angle(await value(`√(${t(x)}^2+${t(y)}^2)`), await value(`angle(${t(x)}+${t(y)}*i)`));
+    // With a name in it, as R▶Pθ writes it: [a,2] turns π/2−tan⁻¹(a/2).
+    const turn = (x: Ast, y: Ast) => value([x, y].every((v) => Number.isFinite(numericValue(v))) ? `angle(${t(x)}+${t(y)}*i)` : `R▶Pθ(${print(x)},${print(y)})`);
+    const polar = async (x: Ast, y: Ast) => angle(await value(`√(${t(x)}^2+${t(y)}^2)`), await turn(x, y));
     if (input.op === "▶Rect") output = { k: "mat", rows: [xyz] };
     else if (input.op === "▶Polar") {
       if (xyz.length !== 2) return { ok: false, input, error: "Error: Dimension error" };
@@ -85,7 +87,7 @@ export async function vectorConversion(input: Ast, giac: Giac, opts: Opts, evalu
       if (xyz.length !== 3) return { ok: false, input, error: "Error: Dimension error" };
       const [x, y, z] = xyz as [Ast, Ast, Ast];
       const rho = await value(`√(${t(x)}^2+${t(y)}^2+${t(z)}^2)`);
-      output = { k: "mat", rows: [[angle(angle(rho, await value(`angle(${t(x)}+${t(y)}*i)`)), await value(`cos⁻¹(${t(z)}/${t(rho)})`))]] };
+      output = { k: "mat", rows: [[angle(angle(rho, await turn(x, y)), await value(`cos⁻¹(${t(z)}/${t(rho)})`))]] };
     }
     return { ok: true, input, output, outputText: print(output) };
   } catch (e) {
@@ -97,24 +99,27 @@ export async function vectorConversion(input: Ast, giac: Giac, opts: Opts, evalu
 /**
  * LU with partial pivoting, as the handheld factors: the largest entry (by
  * size) in each column is the pivot, so P·A = L·U with L unit lower
- * triangular. Defined in Giac's own language once per use.
+ * triangular. An entry with a name in it comes after every number but 0
+ * (checked on a real CX II CAS). Defined in Giac's own language once per use. Its names all have
+ * a capital, which none of a student's can (the parser folds them to lower
+ * case): a matrix with a k in it met the loop's k, not its own.
  */
 const LUP = [
-  "lup_(A):={local n,m,U,L,P,k,i,j,p,mx,f,t;",
-  "n:=rowdim(A); m:=coldim(A); U:=A; L:=idn(n); P:=idn(n);",
-  "for k from 0 to min(n,m)-1 do",
-  " p:=k; mx:=abs(evalf(U[k,k]));",
-  " for i from k+1 to n-1 do if (abs(evalf(U[i,k]))>mx) {p:=i; mx:=abs(evalf(U[i,k]));}; od;",
-  " if (mx!=0) {",
-  "  if (p!=k) {t:=U[k]; U[k]:=U[p]; U[p]:=t; t:=P[k]; P[k]:=P[p]; P[p]:=t; for j from 0 to k-1 do t:=L[k,j]; L[k,j]:=L[p,j]; L[p,j]:=t; od;};",
-  "  for i from k+1 to n-1 do f:=normal(U[i,k]/U[k,k]); L[i,k]:=f; U[i]:=normal(U[i]-f*U[k]); od;",
+  "lup_(A_):={local N_,M_,U_,L_,P_,K_,Ii_,J_,Pp_,Mx_,F_,T_;",
+  "N_:=rowdim(A_); M_:=coldim(A_); U_:=A_; L_:=idn(N_); P_:=idn(N_);",
+  "for K_ from 0 to min(N_,M_)-1 do",
+  " Pp_:=K_; Mx_:=0;",
+  " for Ii_ from K_ to N_-1 do T_:=abs(evalf(U_[Ii_,K_])); if (type(T_)!=DOM_FLOAT) T_:=1e-300; if (T_>Mx_) {Pp_:=Ii_; Mx_:=T_;}; od;",
+  " if (Mx_!=0) {",
+  "  if (Pp_!=K_) {T_:=U_[K_]; U_[K_]:=U_[Pp_]; U_[Pp_]:=T_; T_:=P_[K_]; P_[K_]:=P_[Pp_]; P_[Pp_]:=T_; for J_ from 0 to K_-1 do T_:=L_[K_,J_]; L_[K_,J_]:=L_[Pp_,J_]; L_[Pp_,J_]:=T_; od;};",
+  "  for Ii_ from K_+1 to N_-1 do F_:=normal(U_[Ii_,K_]/U_[K_,K_]); L_[Ii_,K_]:=F_; U_[Ii_]:=normal(U_[Ii_]-F_*U_[K_]); od;",
   " };",
   "od;",
-  "return [L,U,P];}",
+  "return [L_,U_,P_];}",
 ].join("");
 
 /** QR with R's diagonal made non-negative (a column of Q and a row of R change sign together), as the handheld gives it. */
-const QRFIX = "qrfix_(F):={local Q,R,D; Q:=F[0]; R:=F[1]; D:=diag(seq(when(evalf(R[j,j])<0,-1,1),j=0..rowdim(R)-1)); [Q*D,D*R]}";
+const QRFIX = "qrfix_(F_):={local Q_,R_,D_; Q_:=F_[0]; R_:=F_[1]; D_:=diag(seq(when(evalf(R_[J_,J_])<0,-1,1),J_=0..rowdim(R_)-1)); [Q_*D_,D_*R_]}";
 
 /** LU m, l, u, p and QR m, q, r: the factors stored in the names given; the answer is Done. */
 export async function factorCommand(text: string, giac: Giac, opts: Opts, evaluate: Evaluate): Promise<EvalResult | null> {

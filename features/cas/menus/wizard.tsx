@@ -62,8 +62,12 @@ export function missingField(w: WizardState): string | null {
   return i < 0 ? null : `Input Error: Required field is empty! Field # ${i + 1}: ${w.wizard.fields[i]!.label}`;
 }
 
-/** The dialog's buttons: a pack's own (extend.ts), or OK and Cancel. */
-export const wizardButtons = (w: WizardState) => w.wizard.buttons ?? ["OK", "Cancel"];
+/** The dialog's buttons: a pack's own (extend.ts), or OK and Cancel; one of its own at the left comes before them. */
+export const wizardButtons = (w: WizardState) => [...(w.wizard.aside ? [w.wizard.aside.label] : []), ...(w.wizard.buttons ?? ["OK", "Cancel"])];
+/** Where OK is among them. */
+const okAt = (w: WizardState) => (w.wizard.aside ? 1 : 0);
+/** The dialog its button at the left opens, over it. */
+export const openAside = (w: WizardState): WizardState => ({ ...openWizard(w.wizard.aside!.open), back: { ...w, list: null } });
 
 /** `button`: a pack dialog's button other than the first was pressed (the first is `done`). */
 export function wizardKeyPress(w: WizardState, key: Key): { state: WizardState | null; done?: string; error?: string; button?: number } {
@@ -86,7 +90,8 @@ export function wizardKeyPress(w: WizardState, key: Key): { state: WizardState |
       const b = Math.min(buttons - 1, Math.max(0, button + (key.k === "left" ? -1 : 1)));
       return { state: { ...w, focus: n + b } };
     }
-    if ((key.k === "enter" || key.k === "click") && button > 0) return { state: null, button: w.wizard.buttons ? button : undefined };
+    if ((key.k === "enter" || key.k === "click") && button < okAt(w)) return { state: openAside(w) };
+    if ((key.k === "enter" || key.k === "click") && button > okAt(w)) return { state: null, button: w.wizard.buttons ? button : undefined };
     if (key.k === "click") key = { k: "enter" };
     if (key.k === "backspace" || key.k === "char" || key.k === "text") return { state: w };
   }
@@ -98,6 +103,7 @@ export function wizardKeyPress(w: WizardState, key: Key): { state: WizardState |
       if (field?.check || field?.options?.length) return wizardKeyPress(w, { k: "right" });
       return { state: w };
     case "enter": {
+      if (w.wizard.chart) return { state: w.back ?? null };
       const missing = missingField(w) ?? w.wizard.validate?.(w.values) ?? null;
       if (missing) return { state: w, error: missing };
       if (w.wizard.then) return { state: { ...openWizard(w.wizard.then(w.values)), back: w } };
@@ -144,6 +150,7 @@ export function WizardDialog({
   onHighlight,
   onCloseList,
   onButton,
+  onAside,
 }: {
   state: WizardState;
   onFocus: (i: number) => void;
@@ -157,6 +164,8 @@ export function WizardDialog({
   onCloseList: () => void;
   /** A button other than the first (which is onOk) of a dialog that names its own (extend.ts). */
   onButton?: (i: number) => void;
+  /** The dialog's own button at the left (Colors...). */
+  onAside?: () => void;
 }) {
   const arrows = state.wizard.arrows ?? true;
   // State, not a ref, so the scrollbar redraws once the box is there.
@@ -323,20 +332,22 @@ export function WizardDialog({
           </div>
           <ScrollBar target={fields} />
           </div>
+          {state.wizard.chart && <ColourChart colours={state.wizard.chart} />}
           {state.wizard.foot && <div className="px-[2cqw] pt-[2.4cqw] text-casLabel">{state.wizard.foot}</div>}
-          <div className={cn("mx-[1.4cqw] flex justify-end gap-[2cqw] pb-[1.6cqw]", ruled ? "mt-[1.2cqw] border-t-[0.3cqw] border-casRule pt-[1.8cqw]" : "pt-[2cqw]")}>
-            {wizardButtons(state).map((label, i) => (
+          <div className={cn("mx-[1.4cqw] flex gap-[2cqw] pb-[1.6cqw]", ruled ? "mt-[1.2cqw] border-t-[0.3cqw] border-casRule pt-[1.8cqw]" : "pt-[2cqw]", state.wizard.chart ? "justify-center" : "justify-end")}>
+            {wizardButtons(state).map((label, k) => [label, k - okAt(state)] as const).map(([label, i]) => (
               <button
                 key={i}
                 type="button"
                 tabIndex={-1}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={i === 0 ? onOk : state.wizard.buttons && onButton ? () => onButton(i) : onCancel}
+                onClick={i < 0 ? onAside : i === 0 ? onOk : state.wizard.buttons && onButton ? () => onButton(i) : onCancel}
                 className={cn(
                   "h-[7.8cqw] border-[0.25cqw] px-[2cqw]",
                   i === 0 && "min-w-[15.3cqw]",
+                  i < 0 && "mr-auto",
                   // The focused button fills blue, as on the handheld; OK otherwise keeps its outline.
-                  state.focus === state.wizard.fields.length + i
+                  state.focus === state.wizard.fields.length + okAt(state) + i
                     ? "border-casSelect bg-casSelect text-casScreen"
                     : i === 0 ? "border-casRule" : "border-transparent",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60 hover:opacity-90 active:opacity-80 disabled:opacity-50 disabled:pointer-events-none")}
@@ -360,6 +371,24 @@ export function WizardDialog({
         />
       )}
     </div>
+  );
+}
+
+/** The numbered colours of Conditional Color, five to a row as the handheld lays them out: each number in black or white, whichever reads on it. */
+function ColourChart({ colours }: { colours: string[] }) {
+  const light = (hex: string) => [1, 3, 5].reduce((sum, at, i) => sum + parseInt(hex.slice(at, at + 2), 16) * [0.3, 0.59, 0.11][i]!, 0) > 150;
+  return (
+    <ol aria-label="Colors" className="mx-auto grid w-fit grid-cols-5 gap-x-[2cqw] gap-y-[1.6cqw] pb-[1.6cqw]">
+      {colours.map((c, i) => (
+        <li
+          key={i}
+          className={cn("flex h-[5.6cqw] w-[5.6cqw] items-center justify-center border-[0.25cqw] border-casRule leading-none", light(c) ? "text-black" : "text-white")}
+          style={{ background: c }}
+        >
+          {i + 1}
+        </li>
+      ))}
+    </ol>
   );
 }
 

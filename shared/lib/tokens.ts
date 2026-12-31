@@ -113,14 +113,14 @@ export const palette = {
   // Crimson rather than casF2's red, so a highlight never reads as a curve.
   casFlag:        "#c8104e",   // a mistake: 5.8:1 with white, 5.2:1 on casRowAlt
   casLook:        "#9a5b00",   // something to look at: 5.4:1 with white, 4.9:1 on casRowAlt
-  // Graph colours, f1 onward. f1 and f2 are taken from screenshots; the
-  // rest of the order is unconfirmed.
+  // Graph colours, by name: graphs/colours.ts has the order graphs take them in.
   casF1:          "#1f4fd8",
   casF2:          "#d6271c",
   casF3:          "#1e8c2f",
   casF4:          "#c96a00",
   casF5:          "#7b2fbf",
   casF6:          "#00838f",
+  casF7:          "#993300",
 
   // === Legacy aliases — remapped onto the new system ===
   // No cool greys survive: every alias lands on a warm-cast value.

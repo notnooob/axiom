@@ -61,7 +61,7 @@ export function graphsPointerMenu(p: GraphsPage, m: GraphMenuFor, s: GraphsConte
         graphsMenu({ axes: true, entryLine: false, grid: "none", table: false }).find((it) => it.label === "Window / Zoom")!,
         app(p.pinAxes ? "Unpin" : "Pin", "gt:axesPin"),
         colourSub(palette, "gt:axesColour:", "an axis"),
-        off("Conditions..."),
+        app("Conditions...", "gt:conditions"),
       ];
     case "value":
       // A window end value or the first tick's number: the handheld keeps both with the axes, so it can't
@@ -76,7 +76,21 @@ export function graphsPointerMenu(p: GraphsPage, m: GraphMenuFor, s: GraphsConte
         na("Pin", "an axis' number moves with the axes"),
         na("Attach", "an axis' number stays with the axes"),
         na("Detach", "an axis' number stays with the axes"),
-        off("Conditions..."),
+        app("Conditions...", "gt:conditions"),
+      ];
+    case "axisName":
+      // The x or y at an axis' end is the axis' label (checked on a real CX II CAS).
+      return [
+        recentSub(recent),
+        off("Hide"),
+        off("Delete"),
+        na("Calculate", "an axis' name isn't an expression to work out"),
+        na("Convert to geometric", "an axis' name stays an axis'"),
+        na("Pin", "an axis' name moves with the axes"),
+        na("Attach", "an axis' name stays with the axes"),
+        na("Detach", "an axis' name stays with the axes"),
+        colourSub(palette, "gt:axesColour:", "an axis"),
+        app("Conditions...", "gt:conditions"),
       ];
     case "rel":
     case "par": {
@@ -104,7 +118,7 @@ export function graphsPointerMenu(p: GraphsPage, m: GraphMenuFor, s: GraphsConte
         tableSub(s),
         par ? na("Pin", "a parametric or polar graph can't be dragged, so there's nothing to pin") : app(pinLabel([m]), "gt:pin"),
         colourSub(palette, "gt:colour:", "a graph"),
-        off("Conditions..."),
+        app("Conditions...", "gt:conditions"),
       ];
     }
     case "label":
@@ -118,7 +132,7 @@ export function graphsPointerMenu(p: GraphsPage, m: GraphMenuFor, s: GraphsConte
         off("Attach"),
         na("Detach", "it isn't attached"),
         colourSub(palette, "gt:colour:", "a label"),
-        off("Conditions..."),
+        app("Conditions...", "gt:conditions"),
       ];
     case "text":
       // A text has no Color here, unlike a graph's label (checked on a real CX II CAS).
@@ -131,7 +145,7 @@ export function graphsPointerMenu(p: GraphsPage, m: GraphMenuFor, s: GraphsConte
         app(pinLabel([m]), "gt:pin"),
         off("Attach"),
         na("Detach", "it isn't attached"),
-        off("Conditions..."),
+        app("Conditions...", "gt:conditions"),
       ];
     case "multi": {
       const objs = menuObjs(m);
@@ -140,7 +154,7 @@ export function graphsPointerMenu(p: GraphsPage, m: GraphMenuFor, s: GraphsConte
         app("Delete", "gt:delete"),
         objs.some(canPin) ? app(pinLabel(objs), "gt:pin") : na("Pin", "nothing selected can be pinned"),
         colourSub(palette, "gt:colour:", "the selection"),
-        off("Conditions..."),
+        app("Conditions...", "gt:conditions"),
       ];
     }
   }

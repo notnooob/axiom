@@ -83,13 +83,13 @@ describe("reading a Lists & Spreadsheet page", () => {
     expect(widths).toEqual({ 1: 30.6 });
   });
 
-  it("reads a statistics column's formula without TI's copy of the results, and the results' names in Axiom's characters", () => {
+  it("keeps a statistics column's formula whole, with its copy of the results, and reads the results' names in Axiom's characters", () => {
     const { cols } = readColumns([
       { type: "cell-column", width: 70, cells: [cell(1, '=""', '""'), cell(2, '="sx := s₋₁x"', '"sx := s₋₁x"')] },
       { type: "formula-column", formula: "=OneVar(vals,1): CopyVar Stat., Stat1.", width: 70, cells: [cell(1, '="One-Variable Statistics"', '"One-Variable Statistics"')] },
     ]);
     expect(cols[0]!.values).toEqual(['"x̄"', '"sx := sₙ₋₁x"']);
-    expect(cols[1]!.formula).toBe("=OneVar(vals,1)");
+    expect(cols[1]!.formula).toBe("=OneVar(vals,1): CopyVar Stat., Stat1.");
   });
 
   it("brings captured data across as typed values, keeping the capture formula", () => {

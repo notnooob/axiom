@@ -22,7 +22,7 @@
  * its minus signs aside.
  */
 import { parse, type Ast } from "../math/ast";
-import { ampOperandBracketed, precOf, postPrec, print } from "../math/print";
+import { ampOperandBracketed, precOf, postPrec, print, SPACED } from "../math/print";
 import { fromTiChars, outsideQuotes, toTiChars, toTiText } from "./ti-text";
 
 /** One stretch of a line: text, or a template holding its own pieces. */
@@ -142,7 +142,7 @@ function pieces(a: Ast, minus: string, implicit = false): Piece[] {
       const r = wrap(a.b, rp < prec || (rightTight && rp === prec) || ((a.op === "+" || a.op === "-") && startsMinus(a.b)));
       // The handheld writes every product with its sign (checked on a real CX II CAS: 2a typed in a program is stored as 2*a), but a comment as typed.
       if (a.op === "*" && a.implicit && implicit) return [...l, ...r];
-      if (a.op === "and" || a.op === "or" || a.op === "xor") return [...l, ` ${a.op} `, ...r];
+      if (SPACED.has(a.op)) return [...l, ` ${a.op} `, ...r];
       if (a.op === "∠") return ["(", ...l, "∠", ...r, ")"];
       return [...l, a.op, ...r];
     }

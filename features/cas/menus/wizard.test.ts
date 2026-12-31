@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 import { CONFIDENCE_INTERVALS, STAT_CALCULATIONS, STAT_TESTS } from "./calculator-menu";
+import { COLOURS_ASIDE } from "../graphs/colours";
 import type { MenuAction } from "./types";
-import { buildWizard, openWizard, wizardKeyPress, type WizardState } from "./wizard";
+import { buildWizard, openAside, openWizard, wizardKeyPress, type WizardState } from "./wizard";
 
 type Dialog = Extract<MenuAction, { kind: "wizard" }>;
 const dialogOf = (items: { label: string; action?: MenuAction }[], label: string) => items.find((i) => i.label === label)!.action as Dialog;
@@ -35,5 +36,26 @@ describe("statistics dialogs, step by step as on the handheld", () => {
     const r = wizardKeyPress(stats, { k: "enter" });
     expect(r.error).toBe("Input Error: Required field is empty! Field # 1: x̄:");
     expect(r.state).toBe(stats);
+  });
+});
+
+describe("Conditional Attributes' Colors...", () => {
+  const dialog = openWizard({ kind: "wizard", title: "Conditional Attributes", fields: [{ label: "Show When:" }, { label: "Line Color:" }], aside: COLOURS_ASIDE, build: "{0};{1}" });
+  const press = (w: WizardState, k: "tab" | "enter" | "esc" | "right" | "click") => wizardKeyPress(w, { k });
+
+  it("comes after the fields and before OK and Cancel, as on the handheld", () => {
+    const colours = tab(tab(type(dialog, "a>0")));
+    expect(press(tab(colours), "enter").done).toBe("a>0;");
+    expect(press(press(colours, "right").state!, "enter").done).toBe("a>0;");
+    expect(press(tab(tab(colours)), "enter")).toEqual({ state: null, button: undefined });
+    expect(tab(tab(tab(colours))).focus).toBe(0);
+  });
+
+  it("opens the chart over the dialog, and OK or esc there goes back to it as it was", () => {
+    const colours = tab(tab(type(dialog, "a>0")));
+    for (const chart of [press(colours, "enter").state!, press(colours, "click").state!, openAside(colours)]) {
+      expect(chart.wizard.chart).toHaveLength(15);
+      for (const k of ["enter", "esc", "click"] as const) expect(press(chart, k)).toMatchObject({ state: colours });
+    }
   });
 });

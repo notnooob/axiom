@@ -269,10 +269,11 @@ export function CenterMorphModalContent({
 
               {/* `inset-4` rather than `inset-0 p-4`: same content box, but the
                   layer stays off the viewport edges. It never takes pointer
-                  events, so it carries `inert` alone. */}
+                  events, so it carries `inert` alone.
+                  Axiom: centred safely, so a dialog taller than the window scrolls from its top. */}
               <div
                 inert={!isPresent}
-                className="pointer-events-none fixed inset-4 z-[100] flex items-center justify-center overflow-y-auto drop-shadow-2xl"
+                className="pointer-events-none fixed inset-4 z-[100] flex items-center-safe justify-center overflow-y-auto drop-shadow-2xl"
               >
                 {/* Drop-shadow reads the clipped child's alpha, so depth follows the
                     unfolding silhouette without introducing another panel layer. */}

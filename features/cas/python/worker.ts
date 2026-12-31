@@ -7,9 +7,10 @@
  * In:  init { base, keys?, input?, interrupt? }   the shared buffers exist when the page is cross-origin isolated
  *      run  { id, files: {name, source}[], file?, code? }
  * Out: ready | out { text } | err { text } | draw { op, args } | textAt { row, text, align }
- *      | clearText | input { prompt } | done { id, error? }
+ *      | clearText | input { prompt } | variable { ask } | done { id, error? }
  */
 import { SHIMS } from "./shims";
+import type { VarRequest } from "./variables";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -27,7 +28,7 @@ type Py = {
 let py: Py | null = null;
 /** Keys: a ring of 64 slots of one UTF-16 code each, [0] the write count, [1] the read count. */
 let keys: Int32Array | null = null;
-/** input(): [0] state (1 waiting, 2 answered), [1] length, then UTF-16 codes. */
+/** What input() or a variable waits for: [0] state (1 waiting, 2 answered), [1] length, then UTF-16 codes. */
 let inputBuf: Int32Array | null = null;
 const sleeper = typeof SharedArrayBuffer !== "undefined" ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
@@ -52,10 +53,15 @@ function getKey(): string {
   return KEY_NAMES[code] ?? String.fromCharCode(code);
 }
 
-function readInput(prompt: string): string {
-  self.postMessage({ type: "input", prompt });
-  if (!inputBuf) throw new Error("input() needs this page to be cross-origin isolated; reload it to enable");
-  Atomics.store(inputBuf, 0, 1);
+const readInput = (prompt: string) => ask({ type: "input", prompt }, "input()");
+/** A variable of the problem read or stored, answered in JSON (variables.ts); nothing once the program is stopped. */
+const variable = (op: VarRequest["op"], name: string, value: string) => ask({ type: "variable", ask: { op, name, value } satisfies VarRequest }, "Sharing variables with the calculator") || '{"ok":null}';
+
+/** Ask the page for something and wait for its answer. */
+function ask(message: object, what: string): string {
+  if (inputBuf) Atomics.store(inputBuf, 0, 1);
+  self.postMessage(message);
+  if (!inputBuf) throw new Error(`${what} needs this page to be cross-origin isolated; reload it to enable`);
   while (Atomics.load(inputBuf, 0) === 1) Atomics.wait(inputBuf, 0, 1, 100);
   const n = Atomics.load(inputBuf, 1);
   return String.fromCharCode(...Array.from({ length: n }, (_, i) => Atomics.load(inputBuf!, 2 + i)));
@@ -75,6 +81,7 @@ async function init(base: string) {
     get_key: getKey,
     sleep,
     input: readInput,
+    variable,
   });
   p.FS.mkdirTree("/home/pyodide");
   for (const [name, src] of Object.entries(SHIMS)) p.FS.writeFile(`/home/pyodide/${name}.py`, src);

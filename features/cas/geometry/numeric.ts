@@ -6,7 +6,13 @@
  * (measurements, sliders) and the problem's variables the shell has read.
  * A comparison is 1 when it holds and 0 when it doesn't.
  */
+import { formatFloat } from "../engine/format";
+import { setNumberStyle } from "../engine/number-style";
 import { parse, type Ast } from "../math/ast";
+
+export type AngleUnit = "rad" | "deg" | "grad";
+/** What a degree is in each unit. */
+export const DEGREE: Record<AngleUnit, number> = { rad: Math.PI / 180, deg: 1, grad: 10 / 9 };
 
 const FNS: Record<string, (x: number) => number> = {
   "√": Math.sqrt,
@@ -64,11 +70,11 @@ export function freeNames(src: string): string[] {
   return out;
 }
 
-/** The expression's value with these variables, NaN when it can't be worked out (an unknown name, a syntax error). deg: trig in degrees. */
-export function evalNumber(src: string, vars: Record<string, number>, deg = true): number {
+/** The expression's value with these variables, NaN when it can't be worked out (an unknown name, a syntax error). angle: what trig is in. */
+export function evalNumber(src: string, vars: Record<string, number>, angle: AngleUnit = "deg"): number {
   const a = parsed(src);
   if (!a) return NaN;
-  const toRad = deg ? Math.PI / 180 : 1;
+  const toRad = DEGREE.rad / DEGREE[angle];
   const ev = (x: Ast): number => {
     switch (x.k) {
       case "num":
@@ -90,11 +96,15 @@ export function evalNumber(src: string, vars: Record<string, number>, deg = true
           for (let i = 2; i <= n; i++) f *= i;
           return Number.isInteger(n) && n >= 0 ? f : NaN;
         }
-        if (x.op === "°") return ev(x.a) * (deg ? 1 : Math.PI / 180);
+        if (x.op === "°") return ev(x.a) * DEGREE[angle];
         if (x.op === "%") return ev(x.a) / 100;
         return NaN;
       case "bin": {
+        // 0<a<3 is both of its comparisons, as in a function's domain.
+        if ("<≤>≥".includes(x.op) && x.a.k === "bin" && "<≤>≥".includes(x.a.op)) return ev({ k: "bin", op: "and", a: x.a, b: { ...x, a: x.a.b } });
         const [p, q] = [ev(x.a), ev(x.b)];
+        // Comparing what has no value isn't false: a Show When of it leaves its object showing (checked on a real CX II CAS).
+        if ("=≠<>≤≥".includes(x.op) && (Number.isNaN(p) || Number.isNaN(q))) return NaN;
         switch (x.op) {
           case "+":
             return p + q;
@@ -119,9 +129,9 @@ export function evalNumber(src: string, vars: Record<string, number>, deg = true
           case "≥":
             return p >= q ? 1 : 0;
           case "and":
-            return p && q ? 1 : 0;
+            return p === 0 || q === 0 ? 0 : p && q ? 1 : NaN;
           case "or":
-            return p || q ? 1 : 0;
+            return p || q ? 1 : p === 0 && q === 0 ? 0 : NaN;
           case "xor":
             return Boolean(p) !== Boolean(q) ? 1 : 0;
           default:
@@ -149,20 +159,35 @@ export function evalNumber(src: string, vars: Record<string, number>, deg = true
   return ev(a);
 }
 
+/** formatFloat's own Float n or Fix n, whatever the entry being worked out has it write. */
+const inStyle = (v: number, n: number, fix: boolean): string => {
+  const was = setNumberStyle(fix ? { fix: n } : {});
+  const s = formatFloat(v, n);
+  setNumberStyle(was);
+  return s;
+};
+
+/** Display Digits as Graphs & Geometry Settings names them: Float 4 unless chosen, and Float alone is 6 (checked on a real CX II CAS). */
+export const readDigits = (digits = "Float 4"): { n: number; fix: boolean } => {
+  const m = /^(Float|Fix)\s*(\d+)?/.exec(digits);
+  return { n: Math.min(12, m?.[2] ? Number(m[2]) : m?.[1] === "Fix" ? 3 : m ? 6 : 4), fix: m?.[1] === "Fix" };
+};
+
 /**
- * A number as the Graphs & Geometry settings show it: Float n, n significant digits, with no trailing point.
- * Float 4 is the default, as a new page has it on the handheld (a 5 cm circle measures 31.42 cm; checked on a real CX II CAS).
+ * A number as the Graphs & Geometry settings show it: as the Calculator's Float n or Fix n, but the exponent has its
+ * plus (1.111E+7), a Fix zero its places (0.0), and Float leaves no trailing point (10000, 1E+5). Float n is n digits,
+ * and at most n places: 0.0123 at Float 4, and 1.235E−5 where they'd show nothing. All checked on a real CX II CAS.
  */
-export function geoFormat(v: number, digits = "Float 4"): string {
+export function geoFormat(v: number, digits?: string): string {
   if (!Number.isFinite(v)) return v > 0 ? "∞" : v < 0 ? "−∞" : "undef";
-  const m = /(Float|Fix)\s*(\d+)?/.exec(digits);
-  const n = m?.[2] ? Number(m[2]) : m?.[1] === "Float" ? 12 : 3;
-  let s: string;
-  if (m?.[1] === "Fix") s = v.toFixed(Math.min(12, n));
-  else {
-    const r = Number(v.toPrecision(Math.max(1, Math.min(12, n))));
-    s = Math.abs(r) >= 1e12 || (r !== 0 && Math.abs(r) < 1e-6) ? r.toExponential().replace("e", "E") : String(r);
-  }
-  if (Math.abs(Number(s)) === 0) s = s.replace("-", "");
-  return s.replace(/\.$/, "").replace("-", "−");
+  const { n, fix } = readDigits(digits);
+  if (Math.abs(v) < 1e-14) return fix && n ? (0).toFixed(n) : fix ? "0." : "0";
+  const s = inStyle(v, n, fix);
+  return (fix ? s : s.replace(/\.(?=E|$)/, "")).replace(/E(?=\d)/, "E+").replace(/-/g, "−");
 }
+
+/** A typed decimal as a graph's label writes it: the Calculator's way (2.5, 1.2E7, 4.E14), to the page's digits. */
+export const labelNumber = (v: number, digits?: string): string => {
+  const { n, fix } = readDigits(digits);
+  return inStyle(v, n, fix);
+};

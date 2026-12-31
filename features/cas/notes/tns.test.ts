@@ -103,6 +103,14 @@ describe("Notes to TI", () => {
     expect(readNotesCard(fieldsOf(notesCardFields({ paras }))).paras).toEqual([[{ math: "ℯ^(1)+d(x^2,x)", out: "2*x+ℯ" }, " ", { math: "solve(x^2=-4,x)", out: "x=-2*𝑖 or x=2*𝑖" }]]);
   });
 
+  it("writes a box's strings in the handheld's template, and reads them back", () => {
+    const paras: NotesRun[][] = [[{ math: '"a"&x', out: '"a"&x' }, " ", { math: '"b c"' }, " ", { math: "30°15'20\"", out: "2723*π/16200" }]];
+    const x = fieldsOf(notesCardFields({ paras })).fmtxt!;
+    expect(x).toMatch(/<node name="0mline" id0="\d+">&quot;<node name="0el" id0="\d+"><leaf name="0text" np="1" id0="\d+" pp0="1">a<\/leaf><\/node>&quot;<\/node>/);
+    expect(x).toContain("30°15'20''</leaf>");
+    expect(roundTrip({ paras }).paras).toEqual(paras);
+  });
+
   it("comes back as it went", () => {
     expect(roundTrip({ paras: rich }).paras).toEqual(rich.map((p) => p.map((r) => (typeof r === "object" && "fill" in r ? { ...r, fill: "#ffff00" } : r))));
     const qa: NotesRun[][] = [[{ text: "Question:", b: true }, " Why?"], ["second line"], [{ text: "Answer:", b: true }, " Because ", { math: "2+2", out: "4" }]];

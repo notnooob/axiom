@@ -73,7 +73,7 @@ export function ScreenView({
         </div>
       </div>
       {frame && (
-        <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1.5 rounded-full bg-black/55 px-2 py-0.5 text-[12px] font-medium text-white/70 backdrop-blur-sm">
+        <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1.5 rounded-full bg-black/75 px-2 py-0.5 text-[12px] font-medium text-white backdrop-blur-sm">
           <span aria-hidden className={cn("size-1.5 rounded-full", busy || !live ? "bg-amber-400" : "bg-emerald-400")} />
           {!live ? "paused" : busy ? "held" : `${hz.toFixed(1)}/s`}
         </div>

@@ -4,6 +4,8 @@ import { parse } from "../math/ast";
 import { print } from "../math/print";
 import { catalogKeyPress, openCatalog, unitRows } from "../catalog/catalog";
 import { showUnits, unitHelp, unitToGiac, UnitsError } from "./units";
+import { DEFAULT_SETTINGS } from "./evaluate";
+import { defineParts } from "./translate";
 
 // Answers as Giac gives them back (units as axunit_ symbols), shown the handheld's way;
 // every expected answer here is what TI's software gave for the same entry.
@@ -93,5 +95,11 @@ describe("units", () => {
     expect(opened.unitsOpen).toEqual([1]);
     expect(catalogKeyPress(opened, { k: "enter" })).toEqual({ state: null, insert: "_Ang" });
     expect(catalogKeyPress({ ...tab, unit: 1 }, { k: "enter" })).toEqual({ state: null, insert: "▶" });
+  });
+
+  it("keeps a unit in a function's body a unit, not a letter held for its parameters", () => {
+    const parts = defineParts(parse("Define g(x)=2_m*x*k"), { ...DEFAULT_SETTINGS });
+    expect(parts!.body).toContain("axunit_m");
+    expect(Object.keys(parts!.names).filter((n) => n !== "Turn_q_").sort()).toEqual(["k_q_", "x_p_"]);
   });
 });

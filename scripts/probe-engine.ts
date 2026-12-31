@@ -6,6 +6,7 @@
  *   npx vite-node scripts/probe-engine.ts "6-2x→f(x)" "solve(f(x)=-4,x)"
  */
 import { evaluate } from "../features/cas/engine/evaluate";
+import { statCommands } from "../features/cas/engine/stat-members";
 import { nodeEngine } from "./node-engine";
 
 const { giac, settings, restart } = await nodeEngine();
@@ -14,7 +15,7 @@ const defs: string[] = [];
 for (const line of process.argv.slice(2)) {
   if (line === "#restart") {
     await restart();
-    for (const d of defs) await giac(d);
+    for (const d of defs) await giac(statCommands(d));
     console.log(`(restarted, replayed: ${defs.join(" ; ")})`);
     continue;
   }

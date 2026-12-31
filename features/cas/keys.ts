@@ -50,7 +50,9 @@ export type Key =
   /** Shift ▲ ▼: a block of cells in Lists & Spreadsheet grows up or down, as shift ◀ ▶ grow it across. */
   | { k: "selectUp" }
   | { k: "selectDown" }
-  | { k: "paste"; text: string }
+  /** Text from the system clipboard. `grid` is the same text cut into rows and cells when it holds several
+   *  lines or tabs (a column copied from a spreadsheet or a page), which Lists & Spreadsheet pastes cell by cell. */
+  | { k: "paste"; text: string; grid?: string[][] }
   /** The handheld's home key (Ctrl+H), the scratchpad key, and ctrl+scratchpad: save (Ctrl+S). */
   | { k: "homeScreen" }
   | { k: "scratchpad" }

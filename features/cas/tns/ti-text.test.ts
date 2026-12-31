@@ -30,6 +30,21 @@ describe("TI's characters", () => {
     expect(toTiText("add(x)+ΣInt(1,2)+x2E5")).toBe("add(x)+ΣInt(1,2)+x2E5");
   });
 
+  it("writes angles as the handheld does: its ʳ and ᵍ, and '' for seconds", () => {
+    // Checked on a real CX II CAS: a program with Axiom's ᵍ in it didn't open, and a " for seconds started a string.
+    expect(toTiText("100ᵍ+1ʳ+30°")).toBe("100\uF040+1\uF001+30°");
+    expect(toTiText("85°56'37.2\"+x")).toBe("85°56'37.2''+x");
+    expect(toTiText("85°56′37.2″")).toBe("85°56'37.2''");
+    expect(toTiText("\"5°6'7\"&\"a\"")).toBe("\"5°6'7\"&\"a\"");
+    for (const s of ["100ᵍ+1ʳ", "85°56'37.2\"+x", "{1°2'3\",4°5'6\"}"]) expect(fromTiText(toTiText(s))).toBe(s);
+  });
+
+  it("writes ², ³ and a bare ⁻¹, which the handheld has no characters for, as powers", () => {
+    expect(toTiText("x²+y³")).toBe("x^2+y^3");
+    expect(toTiText("x⁻¹+sin⁻¹(x)+tanh⁻¹(x)")).toBe("x^(-1)+sin\uF005(x)+tanh\uF005(x)".replace("(-1)", toTiText("(-1)")));
+    expect(toTiText('"m²"')).toBe('"m²"');
+  });
+
   it("writes an answer's i and arbitrary integers in TI's characters, unless the entry named them", () => {
     expect(toTiText("2*i", { input: "√(-4)" })).toBe("2*\uF02F");
     expect(toTiText("x=2*n1*π+π/6", { input: "solve(sin(x)=1/2,x)" })).toBe("x=2*\uF042" + "1*π+π/6");

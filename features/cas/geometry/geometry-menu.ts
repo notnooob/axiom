@@ -3,7 +3,7 @@ import { app, na, off, rule, sub, type Menu, type MenuItem } from "../menus/type
 import type { GeometryPage } from "../state/document";
 import { PALETTE } from "../lists/lists-menu";
 import { PTT } from "../state/ptt";
-import { redefinable, resolve, TOOL_NAMES, type GeoTool } from "./model";
+import { redefinable, resolve, TOOL_NAMES, type GeoTool, type Hang } from "./model";
 
 /** What the context menus' Recent ▸ lists: the last menu items used on the page's app, newest first. */
 export type RecentItem = { label: string; id: string };
@@ -30,7 +30,7 @@ export function geometryMenu(p: GeometryPage): Menu {
   return [
     sub("Actions", [
       app("Pointer", "geoSelect"),
-      SELECT,
+      select(p),
       app("Hide/Show", "geoHideShow"),
       rule(app("Attributes", "geoAttrs")),
       mode("Set Conditions", "conditions"),
@@ -91,8 +91,8 @@ export function geometryMenu(p: GeometryPage): Menu {
   ];
 }
 
-/** Select ▸: Region drags a box; a Geometry page has no image, and no grid in Plane Geometry, as the handheld greys them. */
-const SELECT = sub("Select", [app("Region", "geoMode:region"), na("Image", "there's no image on this page"), na("Grid", "there's no grid in Plane Geometry")]);
+/** Select ▸: Region drags a box, Image takes the picture behind the page; with none it's greyed, and so is Grid in Plane Geometry, as on the handheld. */
+const select = (p: GeometryPage) => sub("Select", [app("Region", "geoMode:region"), p.image ? app("Image", "geoImage") : na("Image", "there's no image on this page"), na("Grid", "there's no grid in Plane Geometry")]);
 
 /** Window / Zoom ▸, as in Graphs: the view across the plane. */
 const WINDOW_ZOOM = sub("Window / Zoom", [
@@ -136,7 +136,7 @@ const geoTraceItem = (p: GeometryPage): MenuItem =>
  * an object, a text placed with Actions ▸ Text (by its place in the list), an object's label, or
  * nothing (blank paper). Unset (no pointer on the page: keys alone) goes by what's selected.
  */
-export type GeoUnder = { obj: string } | { text: number } | { label: string } | { none: true };
+export type GeoUnder = { obj: string; hang?: Hang } | { text: number } | { label: string } | { none: true };
 
 /**
  * Objects built from others that can't be moved on their own: the handheld greys Pin on them
@@ -168,7 +168,7 @@ export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], 
       off("Pin"),
       off("Attach"),
       na("Detach", "it isn't attached to a point"),
-      off("Conditions..."),
+      app("Conditions...", `geoTextCond:${i}`),
     ];
   }
   if (under && "label" in under) {
@@ -198,7 +198,7 @@ export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], 
       app("Delete", "geoDelete"),
       app("Pin", "geoPin"),
       sub("Color", [sub("Line Color", colour("line")), fill ? sub("Fill Color", colour("fill")) : na("Fill Color", "none of them has an inside to fill"), na("Text Color", "none of them is a text")]),
-      off("Conditions..."),
+      app("Conditions...", "geoCondSel"),
     ];
   }
   const sel = target ? p.objects.find((o) => o.id === target) : undefined;
@@ -260,7 +260,7 @@ export function geometryContextMenu(p: GeometryPage, recent: RecentItem[] = [], 
       na("Show Dot Grid", "there's no grid in Plane Geometry"),
       na("Show Lined Grid", "there's no grid in Plane Geometry"),
     ]),
-    SELECT,
+    select(p),
     WINDOW_ZOOM,
     app("Text", "geoText"),
     app("Delete all", "geoClear"),

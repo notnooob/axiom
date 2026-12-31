@@ -7,7 +7,7 @@
  */
 export const SHIMS: Record<string, string> = {
   ti_system: `
-import _axiom, time as _time
+import _axiom, json as _json, time as _time
 
 def disp_clr():
     _axiom.clear_text()
@@ -46,10 +46,37 @@ def sleep(seconds):
 
 wait = sleep
 
-def _unavailable(*a, **k):
-    raise NotImplementedError("Sharing variables with the calculator isn't available here yet")
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
-store_value = recall_value = store_list = recall_list = eval_function = _unavailable
+def _variable(op, name, value=""):
+    r = _json.loads(_axiom.variable(op, str(name), value))
+    if "error" in r:
+        raise (ValueError if r["kind"] == "ValueError" else TypeError)(r["error"])
+    return r["ok"]
+
+def store_value(name, value):
+    if not _number(value):
+        raise Exception("Variable must be a number")
+    _variable("store", name, repr(value))
+
+def store_list(name, values):
+    if not isinstance(values, list):
+        raise Exception("Variable must be a list")
+    if not all(_number(v) for v in values):
+        raise TypeError("List element must be a number")
+    _variable("store", name, "{" + ",".join(repr(v) for v in values) + "}")
+
+def recall_value(name):
+    return _variable("value", name)
+
+def recall_list(name):
+    return _variable("list", name)
+
+def eval_function(name, value):
+    if not _number(value):
+        raise TypeError("Variable must be a number")
+    return _variable("call", name, repr(value))
 `,
   ti_draw: `
 import _axiom

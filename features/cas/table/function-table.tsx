@@ -56,7 +56,7 @@ export function FunctionTable({
       for (const f of new Map(cols.filter((c): c is TableFn => Boolean(c)).map((c) => [c.name, c])).values()) {
         if (auto) {
           // A run of x values in one call, as the rows are evenly spaced.
-          const ys = parseNumbers(await giac(`evalf(seq(${f.name}(${t.start}+k_*${t.step}),k_,0,${TABLE_ROWS - 1}))`).catch(() => ""));
+          const ys = parseNumbers(await giac(`evalf(seq(${f.name}(${t.start}+K_*${t.step}),K_,0,${TABLE_ROWS - 1}))`).catch(() => ""));
           xs.forEach((x, i) => (out[vkey(f.name, f.text, x)] = ys[i] ?? NaN));
         } else
           for (const x of xs.filter(Boolean)) out[vkey(f.name, f.text, x)] = parseNumbers(await giac(`evalf(${f.name}(${giacX(x)}))`).catch(() => ""))[0] ?? NaN;

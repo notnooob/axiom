@@ -9,37 +9,32 @@
  * own path, so nothing here can write over a document that never came from it.
  */
 import { useCallback, useEffect, useState } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, Check, GitCompareArrows, RefreshCw } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Check, FileX, GitCompareArrows, RefreshCw } from "lucide-react";
 import { Button } from "@/components/motion/button/base";
 import { Checkbox } from "@/components/motion/checkbox";
 import { cn } from "@/lib/utils";
 import { cue } from "../../sound";
 import { toast } from "../../toast";
-import * as files from "../../files/store";
-import type { HandheldLink } from "../api";
-import { planSync, size, type SyncRow } from "./logic";
+import type { HandheldApi, HandheldLink } from "../api";
+import { parentPath, size, ticked, type SyncRow } from "./logic";
+import { compare, fetchCopy, sendCopy } from "./sync";
 import { MovingBar, useMoving } from "./files-view";
 
 const HOW: Record<SyncRow["action"], { label: string; tone: string; icon: typeof Check }> = {
   send: { label: "Newer here: send it", tone: "text-cyan-300", icon: ArrowUpFromLine },
   fetch: { label: "Newer on the handheld: bring it back", tone: "text-emerald-300", icon: ArrowDownToLine },
   same: { label: "The same on both", tone: "text-muted-foreground", icon: Check },
-  both: { label: "Changed on both: choose one by hand", tone: "text-amber-300", icon: GitCompareArrows },
+  both: { label: "Changed on both", tone: "text-amber-300", icon: GitCompareArrows },
+  gone: { label: "No longer on the handheld", tone: "text-muted-foreground", icon: FileX },
 };
 
-/** Every document on the handheld, by path, however deep. */
-async function everything(link: HandheldLink, dir = "/", out: { path: string; size: number; date: number }[] = [], depth = 0) {
-  if (depth > 6) return out;
-  for (const e of await link.list(dir)) {
-    const p = `${dir === "/" ? "" : dir}/${e.name}`;
-    if (e.dir) await everything(link, p, out, depth + 1);
-    else if (/\.tns$/i.test(e.name)) out.push({ path: p, size: e.size, date: e.date });
-  }
-  return out;
-}
+/** What a row says: how the two sides differ, or which one hasn't got it. */
+const says = (r: SyncRow) => (r.action === "fetch" && !r.local ? "Only on the handheld: bring it here" : HOW[r.action].label);
 
-export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: boolean) => void }) {
+export function SyncTab({ link, api, setBusy }: { link: HandheldLink; api: HandheldApi; setBusy: (b: boolean) => void }) {
   const [rows, setRows] = useState<SyncRow[] | null>(null);
+  /** The documents read to compare them, and how many there are to read. */
+  const [reading, setReading] = useState<[number, number] | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const { moving, run, stop, start, stopped } = useMoving();
@@ -48,13 +43,12 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
 
   const scan = useCallback(async () => {
     setRows(null);
+    setReading(null);
     setError(null);
     try {
-      const [local, remote] = await Promise.all([files.all(), everything(link)]);
-      const here = local.filter((r) => r.type === "file" && r.calc).map((r) => ({ path: r.path, calc: r.calc!, size: r.size, modified: r.modified }));
-      const plan = planSync(here, remote);
+      const plan = await compare(link, (done, total) => setReading([done, total]));
       setRows(plan);
-      setChosen(plan.filter((r) => r.action === "send" || r.action === "fetch").map((r) => r.path));
+      setChosen(ticked(plan));
       if (plan.length && plan.every((r) => r.action === "same")) cue("success", { emphasis: "subtle" });
     } catch (e) {
       setError((e as Error).message);
@@ -65,7 +59,8 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
     void scan();
   }, [scan]);
 
-  const moves = (rows ?? []).filter((r) => r.action === "send" || r.action === "fetch");
+  const moves = (rows ?? []).filter((r) => r.action !== "same" && r.action !== "both");
+  const gone = moves.filter((r) => r.action === "gone").length;
 
   const agree = async () => {
     const todo = moves.filter((r) => chosen.includes(r.path));
@@ -76,24 +71,12 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
     for (const r of todo) {
       if (stopped()) break;
       try {
-        if (r.action === "send" && r.local) {
-          const bytes = (await files.getFile(r.local.path))?.bytes;
-          if (!bytes) {
-            toast.error(`${r.name} has no file to send. Open and save it first.`);
-            continue;
-          }
-          await run(`Sending ${r.name}`, (p) => link.write(r.path, bytes, p));
-          await files.patch(r.local.path, { calcPending: false });
+        if (r.action !== "fetch" && r.local) {
+          const warn = await run(`Sending ${r.name}`, (p) => sendCopy(link, r, p));
+          if (warn) toast(warn);
           sent++;
-        } else if (r.action === "fetch" && r.remote) {
-          const bytes = await run(`Bringing ${r.name} back`, (p) => link.read(r.path, p));
-          const rec = r.local ? await files.getFile(r.local.path) : undefined;
-          if (rec) await files.put({ ...rec, bytes, size: bytes.length, modified: Date.now(), calc: r.path, calcPending: false });
-          // Nothing here yet: it goes in My Documents/Handheld, as a document opened from the handheld would.
-          else {
-            const path = files.join(files.join(files.ROOT, "Handheld"), r.path.replace(/^\/+/, ""));
-            await files.put({ path, type: "file", bytes, size: bytes.length, modified: Date.now(), calc: r.path });
-          }
+        } else if (r.remote) {
+          await run(`Bringing ${r.name} back`, (p) => fetchCopy(link, r, api.openPaths, p));
           got++;
         }
       } catch (e) {
@@ -119,7 +102,7 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
     return (
       <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
         <RefreshCw size={14} className="animate-spin" aria-hidden />
-        Comparing both sides…
+        {reading ? `Reading document ${reading[0] + 1} of ${reading[1]} to compare it…` : "Comparing both sides…"}
       </div>
     );
   }
@@ -139,7 +122,7 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
   return (
     <div className="grid gap-3 p-3">
       <div className="flex items-center gap-2">
-        <p className="mr-auto text-xs text-muted-foreground">{moves.length ? `${moves.length} to move` : "Both sides agree"}</p>
+        <p className="mr-auto text-xs text-muted-foreground">{moves.length > gone ? `${moves.length - gone} to move` : gone ? "Nothing to move" : "Both sides agree"}</p>
         <Button size="sm" variant="ghost" onClick={() => void scan()}>
           <RefreshCw size={14} aria-hidden /> Check again
         </Button>
@@ -149,7 +132,8 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
         {rows.map((r) => {
           const how = HOW[r.action];
           const on = chosen.includes(r.path);
-          const movable = r.action === "send" || r.action === "fetch";
+          const folder = parentPath(r.path).slice(1);
+          const movable = moves.includes(r);
           return (
             <li
               key={r.path}
@@ -157,7 +141,7 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
               onClick={() => movable && setChosen((c) => (on ? c.filter((x) => x !== r.path) : [...c, r.path]))}
             >
               <span className="mt-0.5" onClick={(e) => e.stopPropagation()}>
-                <Checkbox checked={on} disabled={!movable} onCheckedChange={() => setChosen((c) => (on ? c.filter((x) => x !== r.path) : [...c, r.path]))} aria-label={`Choose ${r.name}`} />
+                <Checkbox checked={on} disabled={!movable} onCheckedChange={() => setChosen((c) => (on ? c.filter((x) => x !== r.path) : [...c, r.path]))} aria-label={`Choose ${r.name}${folder && ` in ${folder}`}`} />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
@@ -165,8 +149,11 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
                   <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{size(r.local?.size ?? r.remote?.size ?? 0)}</span>
                 </div>
                 <div className={cn("flex items-center gap-1 text-[12px]", how.tone)}>
-                  <how.icon size={11} aria-hidden />
-                  {how.label}
+                  <how.icon size={11} className="shrink-0" aria-hidden />
+                  <span className="min-w-0 truncate">
+                    {says(r)}
+                    {folder && <span className="text-muted-foreground"> · in {folder}</span>}
+                  </span>
                 </div>
               </div>
             </li>
@@ -185,6 +172,14 @@ export function SyncTab({ link, setBusy }: { link: HandheldLink; setBusy: (b: bo
         >
           Make them agree
         </Button>
+        {gone > 0 && (
+          <p className="text-[12px] leading-relaxed text-muted-foreground">No longer on the handheld? Your copy stays in My Documents. Tick it to send it back there.</p>
+        )}
+        {rows.some((r) => r.action === "both") && (
+          <p className="text-[12px] leading-relaxed text-muted-foreground">
+            Changed on both sides? Open your copy and save it to replace the handheld&apos;s, or copy the handheld&apos;s to My Documents from Files to keep both.
+          </p>
+        )}
         <p className="text-[12px] leading-relaxed text-muted-foreground">
           Only documents that came from the handheld are touched. One open on the calculator can&apos;t be replaced while it&apos;s open there: close it first.
         </p>

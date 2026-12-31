@@ -41,7 +41,7 @@ describe("readDataGrapher", () => {
     expect(line.movable).toEqual({ m: 5.625, b: -0.75, lock: true });
   });
 
-  it("reads plotted functions, values and regressions without their names", () => {
+  it("reads plotted functions, values and regressions, and the variable each is", () => {
     const page = readDataGrapher(
       raw({
         x: "xs",
@@ -55,7 +55,12 @@ describe("readDataGrapher", () => {
         ],
       }),
     );
-    expect(page).toEqual({ plot: "scatter", x: "xs", y: "ys", functions: ["2*x+5"], values: ["mean(xs)"], regression: "QuadReg" });
+    expect(page).toEqual({ plot: "scatter", x: "xs", y: "ys", functions: ["2*x+5"], values: ["mean(xs)"], regression: "QuadReg", names: { functions: ["f1"], values: ["v1"] } });
+  });
+
+  it("reads the movable line's variable, and one list's upright line", () => {
+    expect(readDataGrapher(raw({ x: "xs", y: "ys", galileo: "0", movable: { slope: "2", intercept: "1", name: "m1" } }))).toMatchObject({ movable: { m: 2, b: 1 }, names: { movable: "m1" } });
+    expect(readDataGrapher(raw({ x: "xs", galileo: "1", movable: { slope: "2.5", intercept: "0", name: "m2", upright: true } }))).toMatchObject({ movable: { vx: 2.5 }, names: { movable: "m2" } });
   });
 });
 
@@ -91,6 +96,14 @@ describe("dataGrapherCard", () => {
     return { categorical: (n) => n === "cs", numbers: (n) => (n === "xs" ? [1, 4, 2] : n === "ys" ? [3, 6, 9] : undefined), fresh: (b) => `${b}${++k}` };
   };
 
+  it("names what's plotted as the page's variables", () => {
+    const card = dataGrapherCard({ plot: "scatter", x: "xs", y: "ys", functions: ["2*x"], values: ["mean(xs)"], movable: { m: 2, b: -1 }, names: { functions: ["f2"], values: ["v3"], movable: "m1" } }, lists());
+    expect(card).toContain("<dg:Expression>f2(x) := 2*x</dg:Expression>");
+    expect(card).toContain("<dg:Expression>v3 := mean(xs)</dg:Expression>");
+    expect(card).toContain('<dg:PlotLine type="Movable"><dg:SymName>m1</dg:SymName><dg:LineEquation>m1(x) := 2.0*x-1.0</dg:LineEquation>');
+    expect(dataGrapherCard({ plot: "dot", x: "xs", movable: { m: 0, b: 0, vx: 2.5 }, names: { movable: "m1" } }, lists())).toContain('<dg:PlotLine type="UnivarX"><dg:SymName>m1</dg:SymName><dg:LineEquation>m1 := 2.5</dg:LineEquation><dg:Slope>2.500');
+  });
+
   it("writes each plot's codes as a real CX II CAS does", () => {
     const card = (plot: DataStatsPage["plot"], x = "xs", y?: string) => dataGrapherCard({ plot, x, ...(y ? { y } : {}) }, lists());
     expect(card("histogram")).toContain('<dg:PlotType galileoType="2">&gt;2</dg:PlotType><dg:PlotType2>2</dg:PlotType2>');
@@ -107,6 +120,40 @@ describe("dataGrapherCard", () => {
     );
     expect(dataGrapherCard({ plot: "dot", x: "xs" }, lists())).toContain('<dg:DG_AXIS Orientation="vertical">');
     expect(dataGrapherCard({ plot: "bar", x: "cs" }, lists())).not.toContain("DG_AXIS");
+  });
+
+  describe("a list on the y-axis, and numbers split by categories (each checked on a real CX II CAS)", () => {
+    const split = (): DataLists => ({ ...lists(), groups: (n) => (n === "cs" ? ["a", "b", "a"] : undefined) });
+    const roles = (card: string) => [...card.matchAll(/role="(\w+)">(\w+)</g)].map((m) => `${m[2]} ${m[1]}`);
+    const axes = (card: string) => [...card.matchAll(/<dg:WorldMin>([^<]+)<\/dg:WorldMin><dg:WorldMax>([^<]+)</g)].map((m) => [m[1], m[2]].map((v) => Number(v!.replace(/−/g, "-").replace(/E([-+]?)0*(\d)/, "e$1$2"))));
+
+    it("gives a list alone on y its fit there", () => {
+      const card = dataGrapherCard({ plot: "dot", y: "xs" }, split());
+      expect(roles(card)).toEqual(["xs PrimaryNumeric"]);
+      expect(axes(card)[1]).toEqual([0.7, 4.3]);
+      expect(dataGrapherCard({ plot: "histogram", y: "xs" }, split())).toContain("<dg:Orientation>0</dg:Orientation>");
+    });
+
+    it("names the categories' axis a split, 0 to 1 but for a histogram's counts", () => {
+      const across = dataGrapherCard({ plot: "dot", x: "xs", y: "cs" }, split());
+      expect(roles(across)).toEqual(["xs PrimaryNumeric", "cs SplitNominal"]);
+      expect(axes(across)).toEqual([[0.7, 4.3], [0, 1]]);
+      const up = dataGrapherCard({ plot: "box", x: "cs", y: "xs" }, split());
+      expect(roles(up)).toEqual(["cs SplitNominal", "xs PrimaryNumeric"]);
+      expect(axes(up)).toEqual([[0, 1], [0.7, 4.3]]);
+      const bands = axes(dataGrapherCard({ plot: "histogram", x: "xs", y: "cs" }, split()));
+      expect(bands[1]![1]).toBeCloseTo(1.15);
+    });
+
+    it("gives a bar chart its axis of counts", () => {
+      expect(axes(dataGrapherCard({ plot: "bar", x: "cs" }, split()))).toEqual([[0, 1], [0, 2.2]]);
+      expect(axes(dataGrapherCard({ plot: "bar", y: "cs" }, split()))).toEqual([[0, 2.2], [0, 1]]);
+    });
+
+    it("never writes what freezes the handheld: a dot plot of numbers for categories, a histogram without its bins", () => {
+      expect(dataGrapherCard({ plot: "dot", x: "cs" }, split())).toContain('galileoType="7"');
+      expect(dataGrapherCard({ plot: "histogram", x: "xs", y: "cs" }, split())).toContain("<dg:BinWidth>");
+    });
   });
 
   it("gives each regression the subtype the handheld fits it by, so it survives the handheld's save", () => {
@@ -149,6 +196,19 @@ describe("exporting Data & Statistics and kept pages", () => {
     expect(p1).toContain("<dg:Expression>2*x+5</dg:Expression>");
     // v1 is the problem's already, so the plotted value takes the next name.
     expect(p1).toContain("<dg:Expression>v2 := mean(xs)</dg:Expression>");
+  });
+
+  it("gives a plot of a list from the Calculator, Notes or a program its axes, its exact values worked out", () => {
+    const doc: CasDocument = {
+      title: "t",
+      active: 1,
+      pages: [{ kind: "calculator", id: 1, problem: 1, history: [], entry: [] } as unknown as Page, stats(2, { plot: "dot", x: "la" }), stats(3, { plot: "dot", x: "cs" }), stats(4, { plot: "dot", x: "cs", y: "la" })],
+    };
+    const { bytes } = exportTns(doc, DEFAULT_SETTINGS, ["la:=[1/2,sqrt(4),3]", 'cs:=["a","b","a"]']);
+    const cards = (decodeTns(bytes).xml.get("Problem1.xml") ?? "").split("<card ").filter((c) => c.includes("TI.DataGrapher"));
+    expect(cards[0]).toContain("<dg:WorldMin>2.500000000000000E-00001</dg:WorldMin><dg:WorldMax>3.250000000000000E+00000</dg:WorldMax>");
+    expect(cards[1]).toContain('role="PrimaryNominal">cs<');
+    expect(cards[2]).toContain('role="SplitNominal">cs<');
   });
 
   it("puts a page it can't open, and an untouched Data & Statistics page, back byte for byte", () => {

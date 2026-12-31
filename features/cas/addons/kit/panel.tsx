@@ -76,6 +76,9 @@ const GRIPS = [
   [1, 1, "-right-1 -bottom-1 size-4 cursor-nwse-resize"],
 ] as const;
 
+/** Escape meant for the panel: not one something inside used, nor one that closes a dropdown's open list (it hears the key after the panel would). */
+const escapes = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && !(e.target as Element).closest('[role="listbox"]');
+
 /**
  * A side panel as a window. Dragged by its <header> (not its buttons or
  * fields), resized from any edge or corner (the size and place last for the
@@ -223,7 +226,7 @@ export function FloatingPanel({
               }
               exit={{ opacity: 0, x: side.current === "left" ? -424 : 424, transition: { x: { type: "spring", duration: 0.35, bounce: 0 }, opacity: { duration: 0.3, ease: "easeOut" } } }}
               onKeyDown={(e) => {
-                if (e.key === "Escape" && !e.defaultPrevented) onEscape(e);
+                if (escapes(e)) onEscape(e);
               }}
               style={{ transformOrigin: origin }}
               className="dark flex min-h-0 flex-auto flex-col overflow-hidden rounded-3xl border border-white/[0.08] bg-[#141414]/95 font-sans text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05),0_4px_24px_-4px_rgba(0,0,0,0.5),0_40px_80px_-32px_rgba(0,0,0,0.8)] backdrop-blur-xl [&>header]:cursor-grab [&>header]:touch-none [&>header]:select-none [&>header]:active:cursor-grabbing"
@@ -279,12 +282,15 @@ function SlotPanel({
           exit={{ ...off, transition: { default: { ...spring, duration: 0.35 }, opacity: { duration: 0.2, ease: "easeIn" } } }}
           {...(sheet ? { drag: "y" as const, dragConstraints: { top: 0, bottom: 0 }, dragElastic: { top: 0, bottom: 0.6 }, onDragEnd: end } : {})}
           onKeyDown={(e) => {
-            if (e.key === "Escape" && !e.defaultPrevented) onEscape(e);
+            if (escapes(e)) onEscape(e);
           }}
+          data-tone={slot.tone}
           style={slot.tone === "light" ? LIGHT : undefined}
           className={cn(
             "pointer-events-auto absolute inset-0 flex min-h-0 flex-col overflow-hidden border font-sans text-foreground",
             slot.tone === "light" ? "border-border bg-background shadow-[0_24px_60px_-30px_rgba(70,52,24,0.5)]" : "dark border-white/[0.08] bg-[#141414]",
+            // Paper's page starts under the device's edge (cas-app.tsx): what's on it starts clear of that.
+            !sheet && slot.tone === "light" && "pl-4",
             sheet ? "rounded-t-3xl border-b-0 shadow-[0_-16px_48px_rgba(0,0,0,0.5)]" : "rounded-2xl",
           )}
         >
@@ -301,7 +307,7 @@ function SlotPanel({
   );
 }
 
-/** A light slot's palette (Paper's cream and ink), as the variables the panel's components are drawn from. */
+/** A light slot's palette (Paper's cream and ink), as the variables the panel's components are drawn from; its coloured text is in src/index.css, [data-tone="light"]. */
 export const LIGHT = {
   "--background": "#fbf7ee",
   "--foreground": "#241f19",
@@ -314,10 +320,13 @@ export const LIGHT = {
   "--secondary": "#efe8da",
   "--secondary-foreground": "#241f19",
   "--muted": "#efe8da",
-  "--muted-foreground": "#6f6455",
+  "--muted-foreground": "#665b4d",
   "--accent": "#efe8da",
   "--accent-foreground": "#241f19",
+  "--destructive": "#a03327",
   "--border": "#d8cdb9",
+  "--border-strong": "#bfb199",
+  "--sidebar": "#efe8da",
   "--input": "#d8cdb9",
   "--ring": "#9d622b",
 } as CSSProperties;

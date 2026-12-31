@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test, describe } from "@e2e-dev/web";
 import { expect } from "e2e";
-import { openCalculator } from "./helpers";
+import { openCalculator, openGraphs } from "./helpers";
 
 // Document Settings reach the engine: Display Digits is the number format the
 // answer is written to, not a display-only preference.
@@ -79,6 +79,53 @@ describe("settings", () => {
     await expect(screen.getByRole("status")).toHaveText("limit(sin(x)/x,x,0). Result: π/180");
   });
 
+  // The handheld works a function's derivative out as it's called, not as it's defined.
+  test("works g(60) of g(x)=derivative(sin(x),x) out in degrees after Angle is Degree", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await calculator.pressSequentially("Define g(x)=derivative(sin(x),x)");
+    await calculator.press("Enter");
+    await calculator.press("Control+k");
+    await screen.getByRole("menuitem", /^7 Settings & Status/).tap();
+    await screen.getByRole("menuitem", /^2 Document Settings/).tap();
+    const settings = screen.getByRole("dialog", "Document Settings");
+    await settings.getByRole("button", "Radian").tap();
+    await screen.getByRole("listbox", "Angle").getByRole("option", "Degree").tap();
+    await settings.getByRole("button", "OK").tap();
+
+    await calculator.pressSequentially("g(60)");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("g(60). Result: π/360");
+  });
+
+  test("works u1(60) of a sequence u1(n)=derivative(sin(n),n) out in degrees after Angle is Degree", async ({ app, screen }) => {
+    await openGraphs(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await screen.getByRole("group", "Keypad").getByRole("button", "menu").tap();
+    await screen.getByRole("menuitem", /Graph Entry\/Edit$/).tap();
+    await screen.getByRole("menuitem", "7 Sequence").tap();
+    await screen.getByRole("menuitem", "1 Sequence").tap();
+    await calculator.pressSequentially("derivative(sin(n),n)");
+    await calculator.press("Enter");
+    await screen.getByRole("status").filter({ hasText: "Plotted u1(n)" }).waitFor();
+    await calculator.press("Control+i");
+    await screen.getByRole("menuitem", "1 Add Calculator").tap();
+    await screen.getByRole("status").filter({ hasText: "Page 1.2, Calculator" }).waitFor();
+    await calculator.press("Control+k");
+    await screen.getByRole("menuitem", /^7 Settings & Status/).tap();
+    await screen.getByRole("menuitem", /^2 Document Settings/).tap();
+    const settings = screen.getByRole("dialog", "Document Settings");
+    await settings.getByRole("button", "Radian").tap();
+    await screen.getByRole("listbox", "Angle").getByRole("option", "Degree").tap();
+    await settings.getByRole("button", "OK").tap();
+
+    await calculator.pressSequentially("u1(60)");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("u1(60). Result: π/360");
+  });
+
   test("shows 1_m in feet after Unit System is Eng/US", async ({ app, screen }) => {
     await openCalculator(app, screen);
     const calculator = screen.getByRole("application", "CAS calculator");
@@ -117,6 +164,23 @@ describe("settings", () => {
     await expect(screen.getByRole("status")).toHaveText("solve(f(50)=0,a). Result: a=-9/1250");
   });
 
+  test("writes normCdf(0,1) as a fraction after Calculation Mode is Exact", async ({ app, screen }) => {
+    await openCalculator(app, screen);
+    const calculator = screen.getByRole("application", "CAS calculator");
+    await calculator.press("Control+k");
+    await screen.getByRole("menuitem", /^7 Settings & Status/).tap();
+    await screen.getByRole("menuitem", /^2 Document Settings/).tap();
+    const settings = screen.getByRole("dialog", "Document Settings");
+    await settings.getByRole("button", "Auto").tap();
+    await screen.getByRole("listbox", "Calculation Mode").getByRole("option", "Exact").tap();
+    await settings.getByRole("button", "OK").tap();
+
+    await calculator.pressSequentially("normcdf(0,1)");
+    await calculator.press("Enter");
+
+    await expect(screen.getByRole("status")).toHaveText("normcdf(0,1). Result: 17067236995603/50000000000000");
+  });
+
   // A typed number shows in the document's mode, as the handheld shows it; the cell keeps what was typed (checked on a real CX II CAS).
   test("shows 1/2 typed in a Lists cell as 0.5 after Calculation Mode is Approximate", async ({ app, screen }) => {
     await app.open("/");
@@ -148,5 +212,23 @@ describe("settings", () => {
     await expect(chooser).toBeHidden();
     await expect(settings.getByRole("radio", "Classic")).toBeChecked();
     await expect(settings.getByRole("radio", "QWERTY")).toBeChecked();
+  });
+});
+
+// The first visit on a phone (screen/keypad-choice.tsx), which `?welcome` opens anywhere.
+describe("the keypad asked about on a first visit", () => {
+  test("each choice is one button with none inside it, and Enter takes the default letters", async ({ app, screen, browser }) => {
+    await browser.setViewport({ width: 390, height: 844 });
+    await app.open("/?welcome");
+    const chooser = screen.getByRole("dialog", "Choose your keypad");
+    await chooser.getByRole("button", /^Compact Smaller keys/).waitFor();
+    const nested = await browser.evaluate(() => document.querySelectorAll("button button").length);
+
+    await chooser.getByRole("button", /^Compact Smaller keys/).tap();
+    await chooser.getByRole("button", /^ABC Default/).press("Enter");
+
+    await expect(chooser).toHaveCount(0);
+    expect(nested).toBe(0);
+    expect(await browser.evaluate(() => JSON.parse(localStorage.getItem("axiom.setup")!))).toMatchObject({ keypadStyle: "Compact", keypad: "ABC" });
   });
 });

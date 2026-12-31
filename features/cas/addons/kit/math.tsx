@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /** Linear maths ("x^2/2") drawn as the calculator draws it, for add-on panels. */
 import { useMemo } from "react";
+import { cn } from "@/lib/utils";
 import { parse } from "../../math/ast";
 import { MathView } from "../../math/render";
 import { astToRow, chars, type Row } from "../../math/tree";
@@ -25,5 +26,6 @@ export const mathmlOf = (text: string, display = false) => rowToMathML(rowOf(tex
 /** Screen readers hear it as MathML (speak), so fractions and powers read as such. */
 export function LinearMath({ text, className, keepCase = false }: { text: string; className?: string; keepCase?: boolean }) {
   const row = useMemo(() => rowOf(text, keepCase), [text, keepCase]);
-  return <MathView row={row} className={className} speak />;
+  // Fraction bars and roots in the text's own colour: the screen's ink is black, unseen on a dark panel.
+  return <MathView row={row} className={cn("[&_.bg-casInk]:bg-current [&_.border-casInk]:border-current", className)} speak />;
 }

@@ -10,7 +10,8 @@
  * The numbers follow the handheld (checked on a real CX II CAS): the view
  * opens at eye θ 35°, eye φ 160°, eye distance 1.9 over −5 to 5 on every
  * axis in a cube (Aspect Ratio 1 : 1 : 1). An arrow turns it 0.05 radians
- * (◄ ► change θ, ▲ ▼ change φ); Shrink Box and Magnify Box scale it by 1.2;
+ * (◄ ► change θ, ▲ ▼ change φ); Shrink Box and Magnify Box move the eye 1.2
+ * times as far or as near, and the box is drawn that much smaller or bigger;
  * the x-y, y-z and x-z views are θ, φ = 0, 90 / 90, 180 / 0, 180. φ is 90
  * looking straight down and 180 looking level, so the eye is 180 − φ
  * degrees above the x-y plane.
@@ -18,7 +19,7 @@
 import type { Key } from "../keys";
 import type { MenuAction, WizardField } from "../menus/types";
 import type { GraphsPage } from "../state/document";
-import { conditionColour } from "./colours";
+import { COLOURS_ASIDE, conditionColour } from "./colours";
 
 /** A surface's look: Attributes (style, resolution, transparency, shading) and Color. */
 export type Look3D = {
@@ -29,7 +30,7 @@ export type Look3D = {
   yres?: number;
   /** 0 (solid) to 100; 30 by default. */
   transparency?: number;
-  /** How much the light darkens a patch turned away from it: 0 to 100, 50 by default. */
+  /** How much the light whitens a patch facing it (lit): 0 to 100, 50 by default. */
   shading?: number;
   /** Line Color (the wire, black by default) and Fill Color (the surface; both sides). */
   line?: string;
@@ -39,9 +40,18 @@ export type Look3D = {
   vary?: "height" | "steepness";
   /** The context menu's Hide Label: the surface stays but its definition isn't listed. */
   noLabel?: boolean;
-  /** Conditional Attributes' Show When: the surface is drawn only where this holds (as typed, and for the engine). */
+  /** Conditional Attributes' Show When: the surface is drawn unless the problem's variables make this false (as typed, and for the engine). */
   when?: { text: string; giac: string };
+  /** Its Mesh, Top and Bottom Color: each a colour number's expression, over the colour above while it has a value. */
+  by?: { line?: { text: string; giac: string }; fill?: { text: string; giac: string }; bottom?: { text: string; giac: string } };
 };
+
+/** A surface's look with the colours its conditions pick now (`now`: the value of each expression), worked out as it's drawn. name: the surface's. */
+export function tinted(name: string, l: Look3D, now: { line?: number; fill?: number; bottom?: number }): Look3D {
+  const [line, fill, bottom] = [now.line, now.fill, now.bottom].map((v) => conditionColour(v ?? NaN));
+  // A picked Top Color is a plain one, whatever the surface's own varied by, and leaves the underside its own (checked on a real CX II CAS).
+  return { ...l, ...(line ? { line } : {}), ...(fill ? { fill, vary: undefined, bottom: l.bottom ?? l.fill ?? defaultFill(name) } : {}), ...(bottom ? { bottom } : {}) };
+}
 
 /** 3D Graphing's view and tools, as a Graphs page keeps them. */
 export type View3D = {
@@ -55,7 +65,7 @@ export type View3D = {
   scale?: string[];
   /** Aspect Ratio x : y : z. */
   aspect?: number[];
-  /** Shrink Box and Magnify Box: how big the box is drawn, 1 at the start. */
+  /** Documents saved before Shrink Box and Magnify Box moved the eye: how many times nearer it is than dist. */
   zoom?: number;
   /** View ▸ Hide Box, Hide Axes, Hide Legend and Hide Box End Values; Perspective View. */
   hideBox?: boolean;
@@ -110,14 +120,16 @@ export type Resolved3D = {
 export function resolve3d(v: View3D | undefined): Resolved3D {
   const r = v?.range?.length === 6 && v.range.every(Number.isFinite) ? v.range : RANGE3D;
   const a = v?.aspect?.length === 3 && v.aspect.every((n) => n > 0) ? v.aspect : [1, 1, 1];
+  const dist = (v?.dist ?? EYE.dist) / (v?.zoom ?? 1);
   return {
     theta: v?.theta ?? EYE.theta,
     phi: v?.phi ?? EYE.phi,
-    dist: v?.dist ?? EYE.dist,
+    dist,
     range: r as Resolved3D["range"],
     scale: v?.scale ?? ["Auto", "Auto", "Auto"],
     aspect: a as Resolved3D["aspect"],
-    zoom: v?.zoom ?? 1,
+    // How big the box is drawn, 1 from the distance the view opens at.
+    zoom: EYE.dist / dist,
     box: !v?.hideBox,
     axes: !v?.hideAxes,
     legend: !v?.hideLegend,
@@ -159,8 +171,14 @@ export function toBox(v: Resolved3D): (x: number, y: number, z: number) => Vec {
   return (x, y, z) => [((2 * (x - x0)) / (x1 - x0) - 1) * ax, ((2 * (y - y0)) / (y1 - y0) - 1) * ay, ((2 * (z - z0)) / (z1 - z0) - 1) * az];
 }
 
-/** How far the eye is, in box units, for Perspective View: the handheld's eye distance 1.9 looks about 4.4 half-boxes away. */
-const EYE_UNITS = 2.3;
+/**
+ * How far the eye is from the box's middle, in its own units: the eye distance
+ * counts the box's sides, which are 2 long (checked on a real CX II CAS, from
+ * eye distance 0.9 to 5).
+ */
+export const eyeAway = (v: Resolved3D) => 2 * v.dist;
+/** The nearest to the eye anything is drawn in Perspective View, in the same units. */
+export const NEAR = 0.05;
 
 /**
  * Where a point of the graph lands: screen x and y in box units from the
@@ -169,37 +187,37 @@ const EYE_UNITS = 2.3;
 export function projector(v: Resolved3D): (x: number, y: number, z: number) => Vec {
   const box = toBox(v);
   const { eye, right, up } = basis(v.theta, v.phi);
-  const far = Math.max(1.8, v.dist * EYE_UNITS);
+  const far = eyeAway(v);
   return (x, y, z) => {
     const p = box(x, y, z);
     const d = dot(p, eye);
-    const f = v.perspective ? far / (far - d) : 1;
+    const f = v.perspective ? far / Math.max(NEAR, far - d) : 1;
     return [dot(p, right) * f, dot(p, up) * f, d];
   };
 }
 
-/** The part of a flat polygon (points [x, y, z]) inside the ranges, cut where it leaves, as the handheld clips a surface to its box. */
+/** The part of a flat polygon where `inside` (linear in x, y and z) isn't negative, cut where it leaves. */
+export function clipWhere(poly: Vec[], inside: (q: Vec) => number): Vec[] {
+  const out: Vec[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]!;
+    const b = poly[(i + 1) % poly.length]!;
+    const [va, vb] = [inside(a), inside(b)];
+    if (va >= 0) out.push(a);
+    if (va >= 0 !== vb >= 0) {
+      const t = va / (va - vb);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+    }
+  }
+  return out;
+}
+
+/** The part of a flat polygon (points [x, y, z]) inside the ranges, as the handheld clips a surface to its box. */
 export function clipToRange(poly: Vec[], range: readonly number[]): Vec[] {
   let out = poly;
   for (let axis = 0; axis < 3 && out.length; axis++) {
-    for (const [bound, keep] of [
-      [range[axis * 2]!, (q: number, b: number) => q >= b],
-      [range[axis * 2 + 1]!, (q: number, b: number) => q <= b],
-    ] as const) {
-      const src = out;
-      out = [];
-      for (let i = 0; i < src.length; i++) {
-        const a = src[i]!;
-        const b = src[(i + 1) % src.length]!;
-        const ina = keep(a[axis]!, bound);
-        const inb = keep(b[axis]!, bound);
-        if (ina) out.push(a);
-        if (ina !== inb) {
-          const t = (bound - a[axis]!) / (b[axis]! - a[axis]!);
-          out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
-        }
-      }
-    }
+    out = clipWhere(out, (q) => q[axis]! - range[axis * 2]!);
+    out = clipWhere(out, (q) => range[axis * 2 + 1]! - q[axis]!);
   }
   return out;
 }
@@ -217,6 +235,72 @@ export function tickStep(scale: string | undefined, lo: number, hi: number): num
 export const num3 = (v: number) => String(Number(v.toPrecision(10))).replace("-", "−");
 
 // ─── The surfaces ──────────────────────────────────────────────────────────
+
+/** A condition as typed, or as the engine writes one: a |, a comparison, when or piecewise. */
+const CONDITION = /[<>≤≥≠|]|(?<!:)=|\b(?:when|piecewise)\(/;
+/** The only built-in functions the handheld takes in 3D (each, and the ones left out, tried on a real CX II CAS). */
+const TAKEN = new Set(
+  ["abs", "sign", "int", "floor", "ceiling", "exp", "ln", "log", "root", "√", "real", "imag", "conj", "arcsin", "arccos", "arctan"].concat(
+    ["sin", "cos", "tan", "csc", "sec", "cot"].flatMap((f) => [f, `${f}⁻¹`, `${f}h`, `${f}h⁻¹`]),
+  ),
+);
+/** The engine's names for those in a function's stored body, and what it wraps an answer in. evalf is only ever approx, or a derivative's value, which aren't taken. */
+const TAKEN_STORED = new Set(
+  ["abs", "sign", "floor", "ceil", "exp", "ln", "log10", "logb", "surd", "sqrt", "re", "im", "conj", "regroup", "normal", "simplify"].concat(
+    ["sin", "cos", "tan", "csc", "sec", "cot"].flatMap((f) => [f, `a${f}`, `${f}h`, `a${f}h`]),
+  ),
+);
+/** true or false in a graph: taken, and nothing is drawn. */
+const LOGIC = /(?<![\p{L}\p{N}_])(?:true|false)(?![\p{L}\p{N}_(])/iu;
+/** What has no name and isn't taken either: x!, a list, a matrix, text, an integral, 5%, 30° and x and y. */
+const SIGNS = /[!{["∫%°⇒⇔]|(?<![\p{L}\p{N}_])(?:and|or|not|xor|nand|nor)(?![\p{L}\p{N}_(])/u;
+/** 5% and (x+1)° as the engine keeps them in a function: ((5)/100), brackets only a % writes, and (x+1)*acos(-1)/180. */
+const STORED_SIGNS = /\(\([\w.]+\)\/100\)|\)\*acos\(-1\)\/180/;
+/** round, which the engine keeps worked out (translate.ts). */
+const ROUND = "(1+10^(-13))";
+
+/**
+ * What the handheld refuses in a 3D graph's expression, or null when it takes
+ * it: "condition" for one it has in it, or in a function it calls (h(x) after
+ * h(x):=x|x>0; not even k=2 after a | will do), else the name or sign, as
+ * written. 3D Graphing works its graphs out with a few functions of its own:
+ * max(x,y), Σ and a derivative are "Syntax" when typed, and so are a function
+ * using one, a Func block, and k(x+1), which calls k. In a file it draws
+ * nothing for them. true and false it takes when typed, a function's own too,
+ * and draws nothing (undrawn3d; each checked on a real CX II CAS). `functions` are the problem's
+ * own, as engine/client.ts's definedFunctions gives them: what was typed is
+ * read where it's kept, and else the engine's working (given: a | was typed,
+ * and its value has gone into the body).
+ */
+export function refused3d(text: string, functions: ReadonlyMap<string, { body: string; source?: string; given?: true }> = new Map()): string | null {
+  const seen = new Map<string, string | null>();
+  const refused = (t: string, taken: ReadonlySet<string>): string | null => {
+    if (CONDITION.test(t)) return "condition";
+    let logic = LOGIC.exec(t)?.[0].toLowerCase() ?? null;
+    for (const [, name] of t.matchAll(/([\p{L}_√][\p{L}\p{N}_.]*(?:⁻¹)?)\(/gu)) {
+      const f = functions.get(name!);
+      if (!f) {
+        if (!taken.has(name!.toLowerCase())) return `${name}(`;
+        continue;
+      }
+      if (!seen.has(name!)) {
+        seen.set(name!, null);
+        // A block ({return(…)}) and mod's and det's own working hold signs that aren't the student's condition.
+        const working = /^\s*\{|->|ifte\(/.test(f.body) || f.body.includes(ROUND);
+        const inside = f.source !== undefined ? refused(f.source, TAKEN) : f.given ? "condition" : working ? "" : refused(f.body, TAKEN_STORED);
+        seen.set(name!, inside === null || inside === "condition" || undrawn3d(inside) ? inside : `${name}(`);
+      }
+      const why = seen.get(name!);
+      if (why && !undrawn3d(why)) return why;
+      logic ??= why ?? null;
+    }
+    if (taken === TAKEN_STORED && STORED_SIGNS.test(t)) return "°%";
+    return SIGNS.exec(t)?.[0] ?? logic;
+  };
+  return refused(text, TAKEN);
+}
+/** Whether what refused3d found is only left undrawn: the handheld takes it when it's typed. */
+export const undrawn3d = (what: string) => what === "true" || what === "false";
 
 /** A page's graphs in 3D by name: z1 …, then xp1 … for the parametric ones. */
 export function surfaceList(p: GraphsPage): { name: string; hidden?: boolean; look?: Look3D }[] {
@@ -334,9 +418,9 @@ export function graph3dView(p: GraphsPage, id: string): GraphsPage {
     case "persp":
       return setView(p, { perspective: true });
     case "shrink":
-      return setView(p, { zoom: Number((v.zoom / BOX_FACTOR).toPrecision(12)) });
+      return setView(p, { dist: Number((v.dist * BOX_FACTOR).toPrecision(12)), zoom: undefined });
     case "magnify":
-      return setView(p, { zoom: Number((v.zoom * BOX_FACTOR).toPrecision(12)) });
+      return setView(p, { dist: Number((v.dist / BOX_FACTOR).toPrecision(12)), zoom: undefined });
     case "rotate":
       return setView(p, { mode: "rotate" });
     // Auto Rotation: a turns it on and off; Esc stops it too.
@@ -378,10 +462,10 @@ const STYLES = ["Surface + Wire", "Surface only", "Wire only"];
  * `g3d…:` string that graph3dDone takes back. The surface dialogs need one
  * to act on: an error says so when there's none.
  */
-export function graph3dWizard(p: GraphsPage, id: string, palette: [string, string][]): Wizard | { error: string } {
+export function graph3dWizard(p: GraphsPage, id: string, palette: [string, string][], name?: string): Wizard | { error: string } {
   const v = resolve3d(p.view3d);
   const all = surfaceList(p);
-  const pick = picked3d(p) ?? all[0]?.name;
+  const pick = name ?? picked3d(p) ?? all[0]?.name;
   const colours = palette.map(([n]) => n);
   switch (id) {
     case "range": {
@@ -448,14 +532,21 @@ export function graph3dWizard(p: GraphsPage, id: string, palette: [string, strin
       };
     }
     // Conditional Attributes (the context menu's Conditions…, Actions ▸ Set Conditions with the graph to pick): Show When, and the
-    // mesh, top and bottom colours as the handheld's colour numbers 1 to 15.
+    // mesh, top and bottom colours as the handheld's colour numbers.
     case "conditions":
     case "setConditions": {
-      const expr = (label: string, value = ""): WizardField => ({ label, value, hint: "<Enter expression>" });
-      const fields = [expr("Show When:", l.when?.text), expr("Mesh Color:"), expr("Top Color:"), expr("Bottom Color:")];
-      return id === "conditions"
-        ? { kind: "wizard", title: "Conditional Attributes", arrows: false, fields, build: `g3dwhen:${pick}:{0}:{1}:{2}:{3}` }
-        : { kind: "wizard", title: "Conditional Attributes", arrows: false, fields: [{ label: "Graph:", value: pick, options: all.map((s) => s.name) }, ...fields], build: "g3dwhen:{0}:{1}:{2}:{3}:{4}" };
+      const expr = (label: string, value = "", hint = "<Enter expression>"): WizardField => ({ label, value, hint });
+      const fields = [expr("Show When:", l.when?.text, "<Enter condition>"), expr("Mesh Color:", l.by?.line?.text), expr("Top Color:", l.by?.fill?.text), expr("Bottom Color:", l.by?.bottom?.text)];
+      if (id === "conditions" || all.length === 1) return { kind: "wizard", title: "Conditional Attributes", arrows: false, fields, aside: COLOURS_ASIDE, build: `g3dwhen:${pick}:{0}:{1}:{2}:{3}` };
+      // The handheld's tool takes a click on the graph; here it's picked from a list.
+      return {
+        kind: "wizard",
+        title: "Set Conditions",
+        arrows: false,
+        fields: [{ label: "Graph:", value: pick, options: all.map((s) => s.name) }],
+        build: "",
+        then: ([name]) => graph3dWizard(p, "conditions", palette, name) as Extract<MenuAction, { kind: "wizard" }>,
+      };
     }
     case "hideShow": {
       const list = all.slice(0, 12);
@@ -495,7 +586,7 @@ export function graph3dDone(p: GraphsPage, built: string, palette: [string, stri
       if (!nums.every((x) => Number.isFinite(x)) || !scalesOk || !(dist! > 0)) return bad;
       // The handheld's words for it (checked on a real CX II CAS).
       if (x0! >= x1! || y0! >= y1! || z0! >= z1!) return { error: "Error: Invalid value(s). Minimums must be smaller than maximums" };
-      return setView(p, { range: [x0!, x1!, y0!, y1!, z0!, z1!], scale: scale.every((s) => s === "Auto") ? undefined : scale, theta, phi, dist });
+      return setView(p, { range: [x0!, x1!, y0!, y1!, z0!, z1!], scale: scale.every((s) => s === "Auto") ? undefined : scale, theta, phi, dist, zoom: undefined });
     }
     case "g3daspect": {
       const a = parts.map((s) => evaluate(s.trim()));
@@ -521,17 +612,16 @@ export function graph3dDone(p: GraphsPage, built: string, palette: [string, stri
       return withLook(p, name ?? "", { vary, fill: hexOf(palette, top ?? ""), bottom: hexOf(palette, bottom ?? ""), line: hexOf(palette, wire ?? "") });
     }
     case "g3dwhen": {
-      const [name, when, ...cols] = parts.map((s) => s.trim());
-      const colours = cols.map((c) => (c ? conditionColour(evaluate(c)) : undefined));
-      if (cols.some((c, i) => c && !colours[i])) return bad;
-      let giac: string;
+      const [name, ...typed] = parts.map((s) => s.trim());
       try {
-        giac = when ? toGiac(when) : "";
+        const [when, line, fill, bottom] = [0, 1, 2, 3].map((i) => (typed[i] ? { text: typed[i], giac: toGiac(typed[i]) } : undefined));
+        const by = line || fill || bottom ? { ...(line ? { line } : {}), ...(fill ? { fill } : {}), ...(bottom ? { bottom } : {}) } : undefined;
+        const q = withLook(p, name ?? "", { when, by });
+        // One with a Show When isn't hidden any other way (checked on a real CX II CAS).
+        return when ? mapSurface(q, name ?? "", (s) => ({ ...s, hidden: undefined })) : q;
       } catch {
         return { error: "Error: Syntax" };
       }
-      const [mesh, top, bottom] = colours;
-      return withLook(p, name ?? "", { when: when ? { text: when, giac } : undefined, ...(mesh ? { line: mesh } : {}), ...(top ? { fill: top, vary: undefined } : {}), ...(bottom ? { bottom } : {}) });
     }
     case "g3dhideshow": {
       const names = (parts[0] ?? "").split(",");
@@ -543,12 +633,27 @@ export function graph3dDone(p: GraphsPage, built: string, palette: [string, stri
 
 // ─── Colours ───────────────────────────────────────────────────────────────
 
-/** The handheld fills z1 blue, z2 dark grey, z3 red, z4 magenta, z5 green and z6 gold, then round again (checked on a real CX II CAS). */
-const FILLS = ["#5555ff", "#484848", "#ff4a4a", "#e83ee8", "#45a845", "#c8b450"];
+/** The handheld fills z1 blue, z2 red, z3 black, z4 magenta, z5 green, z6 orange and z7 brown, then round again, and xp1, xp2 … the same (checked on a real CX II CAS). */
+const FILLS = ["#0000ff", "#ff0000", "#000000", "#ff00ff", "#008000", "#ff9933", "#993300"];
 export function defaultFill(name: string): string {
-  const m = /^(z|xp)(\d+)$/.exec(name);
-  const n = m ? Number(m[2]) - 1 + (m[1] === "xp" ? 3 : 0) : 0;
+  const n = Number(/^(?:z|xp)(\d+)$/.exec(name)?.[1] ?? 1) - 1;
   return FILLS[n % FILLS.length]!;
+}
+
+/**
+ * A surface's colour where its normal is `n`, under the light: white, from
+ * over the eye's right shoulder (1 right, 1 up and 2 back towards the eye),
+ * added by the cube of how squarely the surface faces it, times Shading. So
+ * a surface turned away keeps its own colour, and one facing the light at
+ * Shading 100 is white. The side seen is the side lit (all measured on a
+ * real CX II CAS, over 40 planes and two views).
+ */
+export function lit(colour: [number, number, number], n: Vec, theta: number, phi: number, shading: number): [number, number, number] {
+  const { eye, right, up } = basis(theta, phi);
+  const side = Math.sign(dot(n, eye)) / (Math.hypot(...n) || 1);
+  const facing = ((dot(n, right) + dot(n, up) + 2 * dot(n, eye)) * side) / Math.sqrt(6);
+  const white = (shading / 100) * Math.max(0, facing) ** 3;
+  return colour.map((c) => Math.round(c + (255 - c) * white)) as [number, number, number];
 }
 
 /** A colour along blue → green → red for t from 0 to 1 (Vary color by height or steepness). */

@@ -1,7 +1,7 @@
 "use client";
 // beui.dev/components/motion/animated-toast-stack
 
-import { AnimatePresence, motion, type PanInfo, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, type PanInfo, useIsPresent, useReducedMotion } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EASE_OUT } from "@/lib/ease";
@@ -255,6 +255,10 @@ function Island({
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
   const open = hovered || focused || tapped;
+  // Axiom: a button that opens a dialog takes the focus and the pointer away as the island leaves.
+  // Drawing it again then can lose the exit's end, which left it in the page, unseen but still reachable.
+  const present = useRef(true);
+  present.current = useIsPresent();
   const collapseTimer = useRef<number | null>(null);
   // Set when a swipe throws away the last toast: the island leaves that way.
   const [flung, setFlung] = useState<-1 | 0 | 1>(0);
@@ -346,11 +350,11 @@ function Island({
       onPointerLeave={(event) => {
         if (event.pointerType === "touch") return;
         if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
-        collapseTimer.current = window.setTimeout(() => setHovered(false), COLLAPSE_DELAY);
+        collapseTimer.current = window.setTimeout(() => present.current && setHovered(false), COLLAPSE_DELAY);
       }}
       onFocus={() => setFocused(true)}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+        if (present.current && !event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;

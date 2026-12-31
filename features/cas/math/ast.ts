@@ -26,8 +26,10 @@ export type Ast =
   | { k: "num"; v: string; full?: string }
   | { k: "sym"; name: string }
   | { k: "str"; v: string }
-  | { k: "call"; f: string; args: Ast[] }
-  | { k: "bin"; op: BinOp; a: Ast; b: Ast; implicit?: boolean }
+  /** held: left as it is by the engine, a letter in it having no value yet (eval-held.ts). */
+  | { k: "call"; f: string; args: Ast[]; held?: boolean }
+  /** boxed: (1∠2), a complex number in brackets of its own, where [1∠2] is a vector. */
+  | { k: "bin"; op: BinOp; a: Ast; b: Ast; implicit?: boolean; boxed?: boolean }
   | { k: "neg"; a: Ast }
   | { k: "not"; a: Ast }
   | { k: "post"; op: string; a: Ast }
@@ -50,9 +52,19 @@ export type BinOp =
   | "and"
   | "or"
   | "xor"
+  | "nand"
+  | "nor"
+  | "⇒"
+  | "⇔"
   | "|"
   | "→"
   | ":="
+  /** Element by element, a list's or matrix's: [1,2].*[3,4] is [3,8]. */
+  | ".+"
+  | ".-"
+  | ".*"
+  | "./"
+  | ".^"
   /** Several commands on one line, run in turn: 1→a:2→b:a+b. */
   | ":"
   /** Polar form, r∠θ. */
@@ -63,6 +75,14 @@ export type BinOp =
   | "";
 
 export class ParseError extends Error {}
+
+/**
+ * A string's characters Giac rewrites as its own maths even inside quotes
+ * ("cm²" came back as "cmmicro ²", "x≥2" as "x ≥ 2"), as private-use ones it
+ * leaves alone, and back again in what it answers.
+ */
+export const toGiacText = (s: string) => s.replace(/[\u00a0-\u00bf\u00d7\u2192\u2200-\u227f\u25b6\u25ba]/g, (c) => String.fromCharCode(0xe000 + (c.charCodeAt(0) & 0xfff)));
+export const fromGiacText = (s: string) => s.replace(/[\ue0a0-\ue0bf\ue0d7\ue192\ue200-\ue27f\ue5b6\ue5ba]/g, (c) => String.fromCharCode(c.charCodeAt(0) - (c < "\ue100" ? 0xe000 : 0xc000)));
 
 // ---------------------------------------------------------------- tokens
 
@@ -75,11 +95,11 @@ type Tok =
 
 /** Characters that are one-character names on their own. */
 // ? stands for each element in countIf and sumIf criteria (?<5, 2<?<8).
-const SYMBOL_CHARS = new Set(["π", "ℯ", "∞", "𝑖", "θ", "?"]);
+const SYMBOL_CHARS = new Set(["π", "ℯ", "∞", "𝑖", "?"]);
 /** Prefix operators that take a parenthesised argument: √(x), ∫(…), Σ(…). */
 const PREFIX_FUNCS = new Set(["√", "∫", "Σ", "Π", "∂"]);
 const POSTFIX = new Set(["!", "%", "°", "ʳ", "ᵍ", "'", "ᵀ", "⁻¹", "²", "³"]);
-const WORD_OPS = new Set(["and", "or", "xor", "not"]);
+const WORD_OPS = new Set(["and", "or", "xor", "nand", "nor", "not"]);
 /** Commands written without parentheses: "DelVar a,b", "Define f(x)=…". */
 export const COMMAND_WORDS = new Set([
   "Define",
@@ -91,6 +111,7 @@ export const COMMAND_WORDS = new Set([
   "Fill",
   "RandSeed",
   "OneVar",
+  "FiveNumSummary",
   "TwoVar",
   "LinRegMx",
   "LinRegBx",
@@ -145,6 +166,7 @@ for (const n of [
   ...COMMAND_WORDS,
   ...WORD_OPS,
   ...INVERTIBLE,
+  ...[...INVERTIBLE].map((f) => `${f}⁻¹`),
   ...ARROW_NAMES,
   ...COMMAND_NAMES.map((name) => name.replace(/^▶/, "").replace(/\($/, "")),
   // The handheld's, but not in the catalog yet.
@@ -154,6 +176,16 @@ for (const n of [
   ).split(" "),
 ])
   if (!COMMANDS.has(n.toLowerCase())) COMMANDS.set(n.toLowerCase(), n);
+/**
+ * The names that can be typed on a plain keyboard for a function whose own
+ * has a symbol in it, which the entry then shows, as on the handheld.
+ */
+const TYPED_AS: Record<string, string> = {
+  ...Object.fromEntries([...INVERTIBLE].map((f) => [`arc${f}`, `${f}⁻¹`])),
+  sumSeq: "Σ", prodSeq: "Π", nDeriv: "centralDiff", deltaList: "ΔList", deltaTmpCnv: "ΔtmpCnv",
+  chi2Pdf: "χ²Pdf", chi2Cdf: "χ²Cdf", invChi2: "invχ²", chi2GOF: "χ²GOF", chi22way: "χ²2way",
+};
+for (const [name, f] of Object.entries(TYPED_AS)) COMMANDS.set(name.toLowerCase(), f);
 const canonicalName = (v: string) => COMMANDS.get(v.toLowerCase()) ?? v.toLowerCase();
 /** One of the handheld's own commands or functions, not a user's name. */
 export const isCommand = (name: string) => COMMANDS.get(name.toLowerCase()) === name;
@@ -166,7 +198,9 @@ export const isReservedName = (name: string) => COMMANDS.has(name.toLowerCase())
 const isDigit = (c: string) => c >= "0" && c <= "9";
 const isIdStart = (c: string) =>
   /\p{L}/u.test(c) && !SYMBOL_CHARS.has(c) && !PREFIX_FUNCS.has(c) && c !== "ᵀ" && c !== "ʳ" && c !== "ᵍ" && c !== "ᴇ";
-const isIdPart = (c: string) => isIdStart(c) || isDigit(c) || c === "_";
+/** x₁ is a name, as on the handheld. */
+const isSubscript = (c: string) => c >= "₀" && c <= "₉";
+const isIdPart = (c: string) => isIdStart(c) || isDigit(c) || c === "_" || isSubscript(c);
 
 /**
  * The member of a variable group, after the dot in stat.x̄ or aa.b: the
@@ -185,6 +219,13 @@ const SQUARED_MEMBERS = new Set(["r", "adjr", "Σx", "Σy", "χ"]);
  * a combining bar is the one character.
  */
 const foldMember = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(//g, "x̄").normalize("NFC");
+
+/** The commands that take a whole group of variables, and the command an entry's last part starts with. */
+const NAMES_GROUP = new Set(["CopyVar", "DelVar"]);
+const commandOf = (toks: Tok[]): string => {
+  const first = toks[toks.findLastIndex((t) => "v" in t && t.v === ":") + 1];
+  return first?.t === "id" ? first.v : "";
+};
 
 /** `asTyped` leaves names' case alone: Giac's answers (Gamma) aren't a person's typing. */
 export function tokenize(src: string, asTyped = false): Tok[] {
@@ -290,6 +331,13 @@ export function tokenize(src: string, asTyped = false): Tok[] {
         space = false;
         continue;
       }
+      // stat., mine.: a whole group, named to CopyVar or DelVar.
+      if (!asTyped && peek() === "." && !isDigit(peek(1)) && NAMES_GROUP.has(commandOf(out))) {
+        i++;
+        out.push({ t: "id", v: `${foldMember(v)}.`, space });
+        space = false;
+        continue;
+      }
       if (!asTyped) v = canonicalName(v);
       if (WORD_OPS.has(v)) out.push({ t: "op", v, space });
       else out.push({ t: "id", v, space });
@@ -318,12 +366,36 @@ export function tokenize(src: string, asTyped = false): Tok[] {
       while (i < chars.length && isIdPart(peek())) v += take();
       // ▶approxFraction() is written with empty brackets.
       if (peek() === "(" && peek(1) === ")") i += 2;
+      // ▶approxFraction(0.01) and ▶logbase(10): what's in the brackets is part of the conversion, as a unit's name is.
+      else if (peek() === "(" && /^▶(approxFraction|logbase)$/i.test(v)) {
+        let depth = 0;
+        do {
+          if (peek() === "(") depth++;
+          if (peek() === ")") depth--;
+          v += take();
+        } while (depth && i < chars.length);
+      }
       out.push({ t: "op", v, space });
       space = false;
       continue;
     }
+    // .+ .− .· ./ and .^ (Matrix & Vector ▸ Element Operations): 2.+3 is the number 2. and a +.
+    const dotted = c === "." ? /^[-+*/^−–·×÷]/.exec(peek(1))?.[0] : undefined;
+    if (dotted) {
+      out.push({ t: "op", v: `.${{ "−": "-", "–": "-", "·": "*", "×": "*", "÷": "/" }[dotted] ?? dotted}`, space });
+      i += 2;
+      space = false;
+      continue;
+    }
     const two = c + peek(1);
-    const TWO: Record<string, string> = { ":=": ":=", "<=": "≤", ">=": "≥", "/=": "≠", "->": "→", "⁻¹": "⁻¹" };
+    // 5=:a stores as → does.
+    const TWO: Record<string, string> = { "=:": "→", ":=": ":=", "<=": "≤", ">=": "≥", "/=": "≠", "=>": "⇒", "->": "→", "⁻¹": "⁻¹" };
+    if (two === "<=" && peek(2) === ">") {
+      out.push({ t: "op", v: "⇔", space });
+      i += 3;
+      space = false;
+      continue;
+    }
     const twoOp = TWO[two];
     if (twoOp) {
       out.push({ t: "op", v: twoOp, space });
@@ -362,8 +434,13 @@ const BIN_PREC: Record<string, number> = {
   "→": 1.5,
   ":=": 1.5,
   "|": 2,
+  // and before or, or before xor, nand and nor, then ⇒, then ⇔ (checked on a real CX II CAS).
+  "⇔": 2.2,
+  "⇒": 2.4,
+  xor: 2.6,
+  nand: 2.6,
+  nor: 2.6,
   or: 3,
-  xor: 3,
   and: 4,
   "=": 6,
   "≠": 6,
@@ -371,16 +448,22 @@ const BIN_PREC: Record<string, number> = {
   ">": 6,
   "≤": 6,
   "≥": 6,
-  // (4∠π/3): the angle takes the whole product or quotient after it.
+  // (4∠π/3+1): the angle is all that's after it, a sum too (checked on a real CX II CAS).
   "∠": 6.5,
   "+": 7,
   "-": 7,
+  "±": 7,
   "*": 8,
   "/": 8,
   // "a"&"b"*2 is 2·"ab" and −"a"&"b" is −"ab", but "a"&"b"^2 is an error: & binds
   // tighter than × and negation, looser than ^ (checked on a real CX II CAS).
   "&": 9.5,
   "^": 10,
+  ".+": 7,
+  ".-": 7,
+  ".*": 8,
+  "./": 8,
+  ".^": 10,
 };
 /** Everything binds tighter than the ":" between commands. */
 const STATEMENT_PREC = 1;
@@ -395,7 +478,7 @@ const PREC_MUL = 8;
  * name typed into the entry line to lower case, so typing never uses it.
  */
 export function parse(src: string, { giac = false, asTyped = giac }: { giac?: boolean; asTyped?: boolean } = {}): Ast {
-  const p = new Parser(tokenize(src, asTyped));
+  const p = new Parser(tokenize(src, asTyped), !giac);
   const ast = p.statement();
   p.expectEnd();
   return ast;
@@ -406,7 +489,11 @@ const spaced = (tok: Tok) => "space" in tok && tok.space;
 
 class Parser {
   private i = 0;
-  constructor(private toks: Tok[]) {}
+  constructor(
+    private toks: Tok[],
+    /** False for Giac's own answers, which are taken as they come. */
+    private typed: boolean,
+  ) {}
 
   private get tok(): Tok {
     return this.toks[this.i] ?? END;
@@ -443,12 +530,17 @@ class Parser {
     const t = this.tok;
     if (t.t === "id" && t.v === "Define") {
       this.next();
-      const body = this.expr(STATEMENT_PREC);
-      if (body.k === "bin" && body.op === "=") return { k: "define", lhs: body.a, rhs: body.b };
-      // Define f(x)=x²|x≥0: the condition belongs to the body.
-      if (body.k === "bin" && body.op === "|" && body.a.k === "bin" && body.a.op === "=")
-        return { k: "define", lhs: body.a.a, rhs: { ...body, a: body.a.b } };
-      throw new ParseError("Define needs name=expression");
+      // The first = ends the name, and any after it are the definition's own: Define f(x)=x=2.
+      const lhs = this.expr(BIN_PREC["="]! + 1);
+      if (!this.isOp("=")) throw new ParseError("Define needs name=expression");
+      this.next();
+      // A | belongs to the body, but a conversion (▶ln) can't be in one.
+      let rhs = this.expr(BIN_PREC["|"]! + 0.1);
+      while (this.isOp("|")) {
+        this.next();
+        rhs = { k: "bin", op: "|", a: rhs, b: this.expr(BIN_PREC["|"]! + 0.1) };
+      }
+      return { k: "define", lhs, rhs };
     }
     if (t.t === "id" && COMMAND_WORDS.has(t.v) && !this.isOp("(", this.toks[this.i + 1])) {
       this.next();
@@ -479,10 +571,16 @@ class Parser {
       if (t.t === "op" && prec !== undefined) {
         if (prec < minPrec) break;
         this.next();
+        // 3±x is 3+±x: one sum, with the ± its own sign.
+        if (t.v === "±") {
+          left = { k: "bin", op: "+", a: left, b: { k: "call", f: "±", args: [this.expr(prec + 1)] } };
+          continue;
+        }
         // ^ is right-associative; its exponent may carry a sign (2^-3). So is :=,
         // whose right side takes a "|": f(t):=ℯ^(−kt)|k=ln(3).
-        // & sits half a step below ^, so its right side still takes a power ("a"&"b"^2).
-        const right = t.v === "^" || t.v === ":=" ? this.expr(prec) : this.expr(t.v === "&" ? prec + 0.25 : prec + 1);
+        // & sits half a step below ^, so its right side still takes a power ("a"&"b"^2), and
+        // the words between | and or are closer still.
+        const right = t.v === "^" || t.v === ".^" || t.v === ":=" ? this.expr(prec) : this.expr(t.v === "&" ? prec + 0.25 : t.v === "∠" ? prec + 0.5 : prec >= 2 && prec < 3 ? prec + 0.1 : prec + 1);
         left = { k: "bin", op: t.v as BinOp, a: left, b: right };
         continue;
       }
@@ -512,6 +610,10 @@ class Parser {
     if (this.isOp("+")) {
       this.next();
       return this.expr(PREC_NEG);
+    }
+    if (this.isOp("±")) {
+      this.next();
+      return { k: "call", f: "±", args: [this.expr(PREC_NEG)] };
     }
     if (this.isOp("not")) {
       this.next();
@@ -553,20 +655,28 @@ class Parser {
     return a;
   }
 
-  private args(close: string): Ast[] {
+  /** Arguments up to `close`, or to `or` where a row may end there too. */
+  private args(close: string, or = close): Ast[] {
     const args: Ast[] = [];
     if (this.isOp(close)) {
       this.next();
       return args;
     }
+    const ends = () => this.isOp(close) || this.isOp(or);
     // An empty slot (amortTbl(12,60,10,5000,,,12,12)) is an empty name.
-    const arg = () => (this.isOp(",") || this.isOp(close) ? sym("") : this.expr(0));
+    const arg = () => (this.isOp(",") || ends() ? sym("") : this.expr(0));
     args.push(arg());
     while (this.isOp(",")) {
       this.next();
-      args.push(arg());
+      // [5,∠π/3]: a vector's angle goes with the length before it.
+      if (close === "]" && this.isOp("∠")) {
+        const length = args.pop()!;
+        if (args.length) throw new ParseError("only a vector's first entry has an angle");
+        this.next();
+        args.push(bin("∠", length, this.expr(7)));
+      } else args.push(arg());
     }
-    this.eat(close);
+    this.eat(this.isOp(or) ? or : close);
     return args;
   }
 
@@ -577,7 +687,7 @@ class Parser {
     }
     if (t.t === "str") {
       this.next();
-      return { k: "str", v: t.v };
+      return { k: "str", v: this.typed ? t.v : fromGiacText(t.v) };
     }
     if (t.t === "id") {
       this.next();
@@ -601,7 +711,7 @@ class Parser {
         this.next();
         const e = this.expr(0);
         this.eat(")");
-        return e;
+        return e.k === "bin" && e.op === "∠" ? { ...e, boxed: true } : e;
       }
       if (t.v === "{") {
         this.next();
@@ -612,20 +722,30 @@ class Parser {
     throw new ParseError(this.tok.t === "end" ? "unexpected end" : "unexpected input");
   }
 
-  /** [[1,2][3,4]] or [[1,2],[3,4]] (matrix), [1,2,3] (row vector). */
+  /**
+   * [[1,2][3,4]] or [1,2;3,4] (matrix), [1,2,3] (row vector). The two ways of
+   * writing rows don't mix ([[1,2;3,4]]), there's no comma between rows
+   * ([[1,2],[3,4]], as Giac writes them), and typed rows are all as long as
+   * each other with nothing left empty: anything else is a Syntax error
+   * (checked on a real CX II CAS).
+   */
   private matrix(): Ast {
     this.eat("[");
+    const rows: Ast[][] = [];
     if (this.isOp("[")) {
-      const rows: Ast[][] = [];
       while (this.isOp("[")) {
         this.next();
         rows.push(this.args("]"));
-        if (this.isOp(",")) this.next();
+        if (!this.typed && this.isOp(",")) this.next();
       }
       this.eat("]");
-      return { k: "mat", rows };
+    } else {
+      rows.push(this.args("]", ";"));
+      while (this.isOp(";", this.toks[this.i - 1])) rows.push(this.args("]", ";"));
     }
-    return { k: "mat", rows: [this.args("]")] };
+    if (this.typed && rows.some((r) => !r.length || r.length !== rows[0]!.length || r.some((x) => x.k === "sym" && !x.name)))
+      throw new ParseError("rows of a matrix must match");
+    return { k: "mat", rows };
   }
 }
 

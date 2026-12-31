@@ -21,7 +21,7 @@ The Axiom project operates no service that stores your work. There is no account
 
 ## What is stored on your device
 
-Everything Axiom saves stays in this browser, on this device:
+Everything Axiom saves stays on this device, in this browser (and in a backup folder, if you choose one):
 
 - **Documents.** Files in My Documents are kept in the browser's IndexedDB store, including documents opened from a `.tns` file or from a connected handheld.
 - **The Scratchpad and settings.** The unsaved document, preferences (theme, keypad layout, sounds, text size) and the open document are kept in the browser's local storage.
@@ -29,7 +29,9 @@ Everything Axiom saves stays in this browser, on this device:
 - **Add-ons.** Installed add-ons and whatever data each one keeps are stored in this browser. Each add-on's page in the store lists exactly what that is before you install it.
 - **The offline copy.** A service worker keeps the app's files, and the files of the add-ons you installed, so Axiom starts without a network connection.
 
-None of this is transmitted to the Axiom project or to anyone else. Axiom does not back it up for you and it does not sync between devices: if this browser's data is cleared, or the device is lost, it is gone.
+- **A backup folder, if you choose one.** In browsers that allow it, **Settings ▸ Backup** can keep a copy of My Documents and the Scratchpad in a folder on your computer. Axiom writes there only after you pick the folder and your browser gives permission, and it remembers which folder it was and which files it wrote. To tell its own files from others, it may read a file that has the name it wants to use. It never deletes a file that was already there, and copies stay after you delete a document or turn the backup off. If the folder is one that another program syncs (OneDrive, iCloud Drive, Google Drive), that program sends the copies to its own service, under its terms.
+
+None of this is transmitted to the Axiom project or to anyone else, and it does not sync between devices. Unless you have a backup, in that folder or downloaded as a zip, it is gone if this browser's data is cleared or the device is lost.
 
 ## When information leaves your device
 
@@ -95,7 +97,7 @@ Axiom is served over HTTPS and keeps working with the network off. Documents are
 Apart from what you post on the feedback board, the Axiom project holds no personal information about you, so there is nothing for it to disclose, correct, export or erase on request. Your information is on your device, where you can reach it at any time:
 
 - **Read and export it.** Open your documents in My Documents, download them as files, or back everything up.
-- **Delete it.** Delete documents and chats individually, uninstall an add-on and choose to delete its data, or use **Restore Factory Defaults** to remove documents, preferences and the Scratchpad at once. Clearing this site's data in your browser's settings removes everything, including the offline copy.
+- **Delete it.** Delete documents and chats individually, uninstall an add-on and choose to delete its data, or use **Restore Factory Defaults** to remove documents, preferences and the Scratchpad at once. Clearing this site's data in your browser's settings removes everything, including the offline copy. Copies in a backup folder are ordinary files on your computer: delete them there.
 - **Choose the assistant.** Install it or not, use your own key, and remove the key at any time.
 - **Remove what you posted.** Ask in the issue tracker for a feedback board post, comment or attachment to be deleted, as described under "The feedback board".
 
@@ -109,7 +111,7 @@ Axiom is made for students and asks nothing about them. There is no account, no 
 
 This notice is updated when Axiom's behaviour changes, and a change takes effect when it is published. A change that affects what leaves your device is also described in **What's new**, and earlier versions of this notice are kept in the project's public history on GitHub.
 
-Last changed: 5 December 2026.
+Last changed: 27 December 2026.
 
 ## Contact
 

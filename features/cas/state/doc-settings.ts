@@ -27,6 +27,9 @@ const SETTING = ["angle", "exp", "complex", "mode", "cas", "vector", "base", "un
 /** Display Digits' value for the settings: Float, Float n or Fix n. */
 export const digitsValue = (s: Settings): string => (s.fix !== undefined ? `Fix ${s.fix}` : s.digits >= 12 ? "Float" : `Float ${s.digits}`);
 
+/** A Graphs or Geometry page's Display Digits, Auto being the document's (checked on a real CX II CAS); undefined when it has none of its own. */
+export const digitsOf = (p: { gsettings?: { digits?: string } }, s: Settings): string | undefined => (p.gsettings?.digits === "Auto" ? digitsValue(s) : p.gsettings?.digits);
+
 /** The dialog's fields, set to the document's settings. */
 export function settingsFields(s: Settings): WizardField[] {
   return FIELDS.map((f, i) => {

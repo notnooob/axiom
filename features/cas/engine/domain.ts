@@ -140,7 +140,7 @@ export function intoPeriod(c: PiFrac, P: PiFrac): PiFrac {
   return sub(c, times(P, k));
 }
 
-/** n·P + c as the handheld writes a family of points: n·π, (2·n−1)·π/2, (4·n−1)·π/4. */
+/** n·P + c as the handheld writes a family of points: n·π, (2·n−1)·π/2, (4·n−1)·π/4, 2·(6·n−1)·π/3. */
 export function familyText(n: string, P: PiFrac, c: PiFrac): string {
   if (c.p === 0) {
     const k = P.p === 1 ? `${n}*π` : `${P.p}*${n}*π`;
@@ -149,8 +149,11 @@ export function familyText(n: string, P: PiFrac, c: PiFrac): string {
   const L = (P.q * c.q) / gcd(P.q, c.q);
   const A = (P.p * L) / P.q;
   const B = (c.p * L) / c.q;
-  const inner = `${A === 1 ? n : `${A}*${n}`}${B < 0 ? "-" : "+"}${Math.abs(B)}`;
-  return L === 1 ? `(${inner})*π` : `(${inner})*π/${L}`;
+  // What both share is in front: 2·(6·n−1)·π/3.
+  const g = gcd(A, Math.abs(B));
+  const inner = `${A === g ? n : `${A / g}*${n}`}${B < 0 ? "-" : "+"}${Math.abs(B) / g}`;
+  const out = `${g === 1 ? "" : `${g}*`}(${inner})*π`;
+  return L === 1 ? out : `${out}/${L}`;
 }
 
 /** n·P + c as an end of an interval, as the handheld writes one: 2·n·π, 2·n·π+π. */

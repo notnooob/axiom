@@ -6,19 +6,25 @@ import {
   batteryNote,
   biggest,
   crumbs,
+  doubtful,
   duplicates,
   eta,
   foldersOf,
   folderUse,
   hashBytes,
   hwName,
+  onOneLine,
   osNote,
   planSync,
+  ticked,
   readBackup,
   size,
   speed,
   warnRoom,
+  type LocalCopy,
 } from "./logic";
+import { parse } from "../../math/ast";
+import { astToRow, chars } from "../../math/tree";
 
 describe("sizes and speeds", () => {
   it("reads sizes the way a person does", () => {
@@ -44,40 +50,53 @@ describe("sizes and speeds", () => {
 });
 
 describe("what to send and what to bring back", () => {
-  const local = (calc: string, size: number, modified: number) => ({ path: `My Documents/Handheld/${calc.slice(1)}`, calc, size, modified });
+  const THEN = 1_700_000_000;
+  const seen = { size: 10, date: THEN, hash: "a" };
+  const local = (name: string, over: Partial<LocalCopy> = {}): LocalCopy => ({ path: `My Documents/Handheld/${name}`, calc: `/${name}`, size: 10, modified: 0, seen, changed: false, ...over });
+  const there = (name: string, size = 10, date = THEN) => ({ path: `/${name}`, size, date });
+  const actions = (l: LocalCopy[], r: ReturnType<typeof there>[], read?: Map<string, boolean>) => planSync(l, r, read).map((x) => [x.name, x.action]);
 
-  it("sends what's only here, brings back what's only there, and leaves what matches", () => {
-    const rows = planSync([local("/a.tns", 10, 1_700_000_000_000), local("/b.tns", 10, 1_700_000_000_000)], [
-      { path: "/a.tns", size: 10, date: 1_700_000_000 },
-      { path: "/c.tns", size: 4, date: 1_700_000_000 },
-    ]);
-    expect(rows.map((r) => [r.name, r.action])).toEqual([
+  it("ticks what has changed on one side, but not a document the handheld no longer has", () => {
+    const rows = planSync([local("mine.tns", { changed: true }), local("gone.tns"), local("gone too.tns", { changed: true }), local("no.tns", { changed: true, refused: true })], [there("mine.tns"), there("new.tns"), there("no.tns")]);
+    expect(ticked(rows)).toEqual(["/mine.tns", "/new.tns"]);
+  });
+
+  it("says what the handheld no longer has, brings back what's only there, and leaves what matches", () => {
+    expect(actions([local("a.tns"), local("b.tns")], [there("a.tns"), there("c.tns")])).toEqual([
       ["a.tns", "same"],
-      ["b.tns", "send"],
+      ["b.tns", "gone"],
       ["c.tns", "fetch"],
     ]);
   });
 
-  it("sends the newer side, and says both when the handheld's date can't be trusted", () => {
-    const rows = planSync(
-      [local("/newer.tns", 10, 1_700_000_500_000), local("/older.tns", 10, 1_600_000_000_000), local("/unknown.tns", 11, 1_700_000_000_000)],
-      [
-        { path: "/newer.tns", size: 10, date: 1_700_000_000 },
-        { path: "/older.tns", size: 10, date: 1_700_000_000 },
-        // A CX II gives some files a count rather than a date (1 for NspireLogs.zip).
-        { path: "/unknown.tns", size: 10, date: 1 },
-      ],
-    );
-    expect(rows.map((r) => [r.name, r.action])).toEqual([
-      ["newer.tns", "send"],
-      ["older.tns", "fetch"],
-      ["unknown.tns", "both"],
+  it("moves whichever side has changed since the two last matched, and neither when both have", () => {
+    const mine = { changed: true };
+    expect(actions([local("mine.tns", mine), local("theirs.tns"), local("two.tns", mine)], [there("mine.tns"), there("theirs.tns", 12), there("two.tns", 12)])).toEqual([
+      ["mine.tns", "send"],
+      ["theirs.tns", "fetch"],
+      ["two.tns", "both"],
     ]);
   });
 
-  it("counts a second's difference as the same moment", () => {
-    const rows = planSync([local("/a.tns", 10, 1_700_000_000_900)], [{ path: "/a.tns", size: 10, date: 1_700_000_000 }]);
-    expect(rows[0]!.action).toBe("same");
+  it("asks for the bytes of a file its listing can't settle, and only those", () => {
+    const here = [local("same.tns"), local("newer.tns"), local("older.tns"), local("bigger.tns"), local("undated.tns"), local("gone.tns")];
+    const other = [there("same.tns"), there("newer.tns", 10, THEN + 60), there("older.tns", 10, THEN - 60), there("bigger.tns", 12, THEN + 60), there("undated.tns", 10, 1)];
+    // A CX II gives some files a count rather than a date (1 for NspireLogs.zip).
+    expect(doubtful(here, other).map((l) => l.calc)).toEqual(["/newer.tns", "/older.tns", "/undated.tns"]);
+  });
+
+  it("goes by what the bytes said, and takes one that couldn't be read as changed", () => {
+    const mine = { changed: true };
+    const read = new Map([
+      ["/changed.tns", true],
+      ["/not.tns", false],
+    ]);
+    const older = ["changed.tns", "not.tns", "unread.tns"].map((n) => there(n, 10, THEN - 60));
+    expect(actions([local("changed.tns", mine), local("not.tns", mine), local("unread.tns", mine)], older, read)).toEqual([
+      ["changed.tns", "both"],
+      ["not.tns", "send"],
+      ["unread.tns", "both"],
+    ]);
   });
 });
 
@@ -144,5 +163,15 @@ describe("the device in words", () => {
   it("leaves room over what's written", () => {
     expect(warnRoom(200_000, 100_000)).toBeNull();
     expect(warnRoom(100_000, 100_000)).toMatch(/room/);
+  });
+});
+
+describe("an entry in a look inside", () => {
+  it("has only the brackets it needs", () => {
+    for (const text of ["factor(x^3-7*x+6)", "expand((2*x-1)^4)", "x^(n+1)/3", "2^(-1)"]) expect(onOneLine(astToRow(parse(text)))).toBe(text);
+  });
+
+  it("that can't be read as maths is as it was typed", () => {
+    expect(onOneLine(chars("2+("))).toBe("2+(");
   });
 });

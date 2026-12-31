@@ -3,7 +3,9 @@
 import { emptyEdit, type EditState } from "../math/editor";
 import type { Row } from "../math/tree";
 import { STANDARD, type GraphWindow, type Mark, type Tool } from "../graphs/model";
-import type { GeoObj, GeoTool } from "../geometry/model";
+import type { AxisPart } from "../graphs/targets";
+import { geoAngleOf, graphAngleOf, type GeoCond, type GeoObj, type GeoTool, type Hang } from "../geometry/model";
+import type { AngleUnit } from "../geometry/numeric";
 import type { Look3D, View3D } from "../graphs/view3d";
 import type { PageGroup } from "./layout";
 import type { FnTableState } from "../table/fn-table";
@@ -75,17 +77,19 @@ export type GraphFunction = {
   hidden?: boolean;
   /** Attributes: line weight, style and colour (a palette name); unset is the handheld's default. */
   attrs?: { weight?: "Thin" | "Medium" | "Thick"; style?: "Continuous" | "Dotted" | "Dashed"; colour?: string };
-  /** Set Conditions: shown only while this holds (as typed, and as Giac tests it). */
+  /** Set Conditions' Show When, Line Color and Fill Color (as typed, and for the engine): drawn unless the first is false, in the colour the second's number picks. */
   condition?: { text: string; giac: string };
+  line?: { text: string; giac: string };
+  fill?: { text: string; giac: string };
 };
 
-/** A Text on a Graphs page, at a point of the graph. */
-export type GraphText = { x: number; y: number; text: string };
+/** A Text on a Graphs page, at a point of the graph; plane: of its plane (cm), where it was put in the Plane Geometry view. hidden and colour: only as its conditions have it drawn (graphs/conditions.ts). */
+export type GraphText = { x: number; y: number; text: string; plane?: true; cond?: GeoCond; hidden?: boolean; colour?: string };
 
 /** A relation in x and y: x²+y²=4 draws a curve, y<x+1 shades a region. */
 export type RelationOp = "=" | "<" | ">" | "≤" | "≥" | "≠";
-/** colour: its own (a palette name or hex), as a file from the handheld gives each curve; unset follows its place after the functions. */
-export type GraphRelation = { n: number; text: string; row: Row; op: RelationOp; hidden?: boolean; colour?: string };
+/** colour: its own (a palette name or hex), as a file from the handheld gives each curve; unset follows its place after the functions. cond: its Set Conditions, as typed; inside: the region's colour, only as they have it drawn (graphs/conditions.ts). */
+export type GraphRelation = { n: number; text: string; row: Row; op: RelationOp; hidden?: boolean; colour?: string; cond?: GeoCond; inside?: string };
 
 /** A parametric curve: x(t) and y(t) for t from tmin to tmax in steps of tstep. */
 export type GraphParametric = {
@@ -102,24 +106,60 @@ export type GraphParametric = {
   polar?: boolean;
   /** Its own colour (a palette name or hex), as a file from the handheld gives it; unset follows its place after the relations. */
   colour?: string;
+  /** Its Set Conditions, as typed. */
+  cond?: GeoCond;
 };
 
 /**
  * A differential equation y′ = f(x, y) (Graph Entry → Diff Eq): d1 with its
  * own y (y1, or the next one the page's parametric curves leave free), a
- * slope field, and the solution through (x0, y0) when that's given.
+ * slope field, and the solution through (x0, y0) when that's given. One from
+ * a handheld's file may have a colour of its own, as a relation's. starts and
+ * look come from one too, aren't shown, and only go back into it: the
+ * solution's further initial conditions, and what's set on each solution's
+ * graph besides its colour (tns/geographer.ts's solutionLook).
  */
-export type GraphDE = { n: number; y: number; rhs: string; row: Row; x0?: number; y0?: number; hidden?: boolean };
+export type GraphDE = {
+  n: number;
+  y: number;
+  rhs: string;
+  row: Row;
+  x0?: number;
+  y0?: number;
+  hidden?: boolean;
+  colour?: string;
+  starts?: { x0: number; y0: number; look?: Record<string, string> }[];
+  look?: Record<string, string>;
+};
 
 /**
  * A sequence (Graph Entry ▸ Sequence): u1(n) from n and its earlier terms,
  * its initial terms (as many as it looks back, comma-separated), and the n
- * range and step its points are drawn for.
+ * range and step its points are drawn for. A sequence from a handheld's file
+ * may have its own look: colour as a relation's, joined (its points
+ * connected), and dots, the handheld's number for its point style, which
+ * isn't drawn here but goes back into a file.
  */
-export type GraphSequence = { n: number; rhs: string; row: Row; init: string; initValues: number[]; depth: number; nmin: number; nmax: number; nstep: number; hidden?: boolean };
+export type GraphSequence = {
+  n: number;
+  rhs: string;
+  row: Row;
+  init: string;
+  initValues: number[];
+  depth: number;
+  nmin: number;
+  nmax: number;
+  nstep: number;
+  hidden?: boolean;
+  colour?: string;
+  joined?: boolean;
+  dots?: number;
+  /** Its Set Conditions, as typed. */
+  cond?: GeoCond;
+};
 
-/** A Custom sequence plot: one sequence's terms (x) against another's (y). */
-export type CustomPlot = { n: number; x: number; y: number; hidden?: boolean };
+/** A Custom sequence plot: one sequence's terms (x) against another's (y). colour and joined come from a .tns file, as a sequence's do. */
+export type CustomPlot = { n: number; x: number; y: number; hidden?: boolean; colour?: string; joined?: boolean; cond?: GeoCond };
 
 /** The Differential Equation dialog's settings, one set per page; defaults as on the handheld. */
 export type DESettings = {
@@ -130,6 +170,13 @@ export type DESettings = {
   end: number;
   step: number;
   resolution: number;
+  /**
+   * What a .tns's system also sets and Axiom doesn't show, kept to go back into one: Runge-Kutta's error
+   * tolerance, the x a direction field is drawn at, and what the axes stand for (x, y1, y1' …).
+   */
+  tolerance?: number;
+  direction?: number;
+  axes?: [across: string, up: string];
 };
 export const DE_DEFAULTS: DESettings = { method: "Euler", iterations: 1, field: "Slope", start: -10, end: 10, step: 0.1, resolution: 14 };
 
@@ -159,6 +206,9 @@ export type Slider = {
 /** A scatter plot (s1 …): an x list and a y list, by variable name. */
 export type ScatterPlot = { n: number; x: string; y: string; hidden?: boolean };
 
+/** A picture behind a Graphs or a Geometry page: a data URL, and its box as fractions of the page's width (x, w) and height (y, h). */
+export type PagePicture = { src: string; x: number; y: number; w: number; h: number };
+
 export type GraphsPage = {
   kind: "graphs";
   id: number;
@@ -167,8 +217,15 @@ export type GraphsPage = {
   hideScale?: boolean;
   /** The imported card, written back unchanged on export while the page is unedited. */
   xml?: string;
-  /** A picture behind the graph, as a .tns brings it: a data URL, and its box as fractions of the page's width (x, w) and height (y, h). */
-  image?: { src: string; x: number; y: number; w: number; h: number };
+  /** How many graphs a function has whose list isn't in its text (graphs/family.ts), by its number: worked out as it's drawn, not the student's. */
+  families?: Record<number, number>;
+  /** Graphs take their colours by their own number, in the handheld's order (graphs/colours.ts); unset on pages from before, which keep theirs. */
+  numbered?: true;
+  image?: PagePicture;
+  /** Select ▸ Image is moving the picture. */
+  imageSel?: boolean;
+  /** The last mark, an eccentricity or a radius, is being put somewhere: it follows the pointer until a click. */
+  placing?: boolean;
   functions: GraphFunction[];
   /** Missing on documents saved before relations existed. */
   relations?: GraphRelation[];
@@ -212,12 +269,25 @@ export type GraphsPage = {
   picked?: string[];
   /** Graphs' labels hidden or deleted on their own (label:f1 …): the graph stays. */
   hiddenLabels?: string[];
+  /** Graphs' labels' own Set Conditions (label:f1 …), apart from their graphs'. */
+  labelConds?: Record<string, GeoCond>;
+  /** Set Conditions on the axes and what's written on them (graphs/targets.ts AxisPart). */
+  axisConds?: Partial<Record<AxisPart, GeoCond>>;
+  /** What those make of them now, only as the page is drawn (graphs/conditions.ts). */
+  axisLooks?: Partial<Record<AxisPart, { hide: boolean; line?: string }>>;
   /** The pointer the arrows move over the graph (fractions of its width and height, from the top left), once they have. */
   ptr?: { x: number; y: number };
   /** MathDraw: a stroke drawn on the graph becomes the line or circle it looks like. */
   mathDraw?: boolean;
   /** View: Graphing (unset), Plane Geometry (no axes) or 3D Graphing. */
   view?: "plane" | "3d";
+  /**
+   * The page's plane, which Plane Geometry shows and the graph is laid over: what of it is in view, as a Geometry
+   * page's, and where on it the analytic window's frame is (cm; PLANE_FRAME unless a file says), which only that
+   * view has. What's on it are the objects of geo that planeFigures gives, and the texts marked plane. Set once the
+   * page has shown Plane Geometry; unset on a page saved in that view before the two were apart (withPlanes).
+   */
+  plane?: { x: number; y: number; w: number; frame?: PlaneFrame };
   /** 3D Graphing's surfaces z1(x, y) …, and how the view is turned. */
   surfaces?: { n: number; text: string; row: Row; hidden?: boolean; look?: Look3D }[];
   /** 3D Graphing's parametric surfaces xp1(t, u), yp1, zp1 …, drawn over range: tmin, tmax, umin, umax (3D Plot Parameters). */
@@ -382,6 +452,8 @@ export type DataStatsPage = {
   functions?: string[];
   /** Plot Value: expressions (mean(a) …) drawn as vertical lines. */
   values?: string[];
+  /** The variable each of those is, and the movable line (data/plotted.ts): f1, v1, m1 … */
+  names?: { functions?: string[]; values?: string[]; movable?: string };
   /** Shade Under Function: which plotted function (its index in functions) and the bounds, as typed; Shade P value adds the other tail (also) and names the area (label). */
   shade?: { fn: number; from: string; to: string; also?: { from: string; to: string }; label?: string };
   normalPdf?: boolean;
@@ -411,9 +483,10 @@ export type DataStatsPage = {
   texts?: { text: string; x: number; y: number }[];
   /**
    * A picture behind the plot (doc ▸ Insert ▸ Image): its top left and width as
-   * fractions of the page, and its height over its width. imageSel: Select Image is moving it.
+   * fractions of the page, and its height over its width. page: unset on one from before,
+   * whose fractions are of the plot alone, without its axes. imageSel: Select Image is moving it.
    */
-  image?: { src: string; x: number; y: number; w: number; aspect: number };
+  image?: { src: string; x: number; y: number; w: number; aspect: number; page?: true };
   imageSel?: boolean;
   /** Actions ▸ Hide Text: the analyses' equations and values (regressions, the movable line, functions, plotted values) are hidden, the lines stay. */
   hideText?: boolean;
@@ -491,7 +564,8 @@ export type GeoMode =
   | { kind: "trace" }
   | { kind: "mathdraw" }
   | { kind: "region" | "zoombox"; from?: GeoPt; to?: GeoPt }
-  | { kind: "label"; id: string; text: string };
+  /** hang: where a line's, circle's or shape's first label goes, by the pointer. */
+  | { kind: "label"; id: string; text: string; hang?: Hang };
 
 export type GeometryPage = {
   kind: "geometry";
@@ -500,6 +574,9 @@ export type GeometryPage = {
   objects: GeoObj[];
   tool?: { name: GeoTool; picked: string[] } | null;
   sel?: string | null;
+  image?: PagePicture;
+  /** Select ▸ Image is moving the picture. */
+  imageSel?: boolean;
   axes?: boolean;
   grid?: boolean;
   /** View ▸ Show Analytic Window: a framed window around the origin with numbered axes, where coordinates are read. */
@@ -535,6 +612,13 @@ export type GeometryPage = {
    * Analytic Window graphs in. The plane itself isn't moved by it, as on the handheld.
    */
   window?: GraphWindow;
+  /**
+   * The analytic window of a page from a .tns: `window`'s units in a centimetre, across and up, about the
+   * origin. analytic says whether it shows; what's in it goes with it. Unset, the window is Axiom's own.
+   */
+  unit?: GeoPt;
+  /** View ▸ Hide Axes End Values, for that window. */
+  hideEndValues?: boolean;
   /** The imported card, written back unchanged on export while the page is unedited. */
   xml?: string;
 };
@@ -574,14 +658,15 @@ export type CasDocument = {
   tnsFiles?: Record<string, string>;
   /**
    * An opened .tns's problem parts no page reads, by problem number, written
-   * back as they came: sym, the variables no statement here can carry
-   * (stat.results, a data set's run1.temperature); extra, what the problem
+   * back as they came: sym, the variables that are the handheld's own working
+   * (stat.stat, u1.initialterms: ownWorking in tns/sym.ts); results, each set of
+   * statistics results that came with a stat.stat, by its group; extra, what the problem
    * holds besides its variables and pages (a Vernier DataQuest page's data);
    * attrs, each variable's flags and colour (its entry's f and c) where they
    * aren't 0, as TI wrote them (a library's LibPriv data, a graphed function's colour);
    * consts, the arbitrary constants (c5, n1) its variables held as TI's own characters.
    */
-  tnsProblems?: Record<string, { sym?: string; extra?: string; attrs?: Record<string, [f: number, c: number]>; consts?: string[] }>;
+  tnsProblems?: Record<string, { sym?: string; results?: Record<string, string>; extra?: string; attrs?: Record<string, [f: number, c: number]>; consts?: string[] }>;
   /** An opened .tns's Document.xml: its settings Axiom doesn't have (a read-only lock, Graphs & Geometry's) and its rights go back as they came. */
   tnsDocument?: string;
 };
@@ -609,6 +694,7 @@ export function newPage(kind: AppKind, problem = 1): Page {
     kind,
     id: newId(),
     problem,
+    numbered: true,
     functions: [],
     window: STANDARD,
     editing: 1,
@@ -628,13 +714,64 @@ export function newDocument(first: AppKind = "calculator", title = "Untitled"): 
 export const problemOf = (p: Page | undefined): number => p?.problem ?? 1;
 
 /**
+ * What a figure on a graph is measured in: angles in the page's Graphing Angle, lengths in u, the axes'
+ * units; one on its plane in the Geometry Angle (geoAngle: Degree unless changed), and cm, whichever view
+ * shows. Auto, and a Graphing Angle not set, is the document's angle (`angle`). All checked on a real CX II CAS.
+ */
+export const graphMeasures = (p: GraphsPage, angle: AngleUnit): { angle: AngleUnit; geoAngle: AngleUnit; unit: "u" } => ({
+  angle: graphAngleOf(p, angle),
+  geoAngle: geoAngleOf(p, angle),
+  unit: "u",
+});
+
+/** The analytic window's frame on a page's plane, in cm. */
+export type PlaneFrame = { xmin: number; xmax: number; ymin: number; ymax: number };
+/** Where the handheld puts it: 9.6 by 7.1 cm, left of the middle (checked on a real CX II CAS). */
+export const PLANE_FRAME: PlaneFrame = { xmin: -12, xmax: -2.4, ymin: -5.24, ymax: 1.86 };
+/** What a page's plane shows until it's moved: as a new Geometry page (geometry-app.tsx's VIEW). */
+export const PLANE_VIEW = { x: 0, y: 0, w: 32 };
+
+/** Whether a Graphs page shows only its plane: Plane Geometry with the analytic window hidden. */
+export const showsPlane = (p: GraphsPage): boolean => p.view === "plane" && p.hideAnalytic !== false;
+
+/** The range a Graphs page is drawn over: its window, or where only its plane shows, what's in view of that, in cm. */
+export function shownWindow(p: GraphsPage): GraphWindow {
+  if (!showsPlane(p)) return p.window;
+  const { x, y, w } = p.plane ?? PLANE_VIEW;
+  // The screen is two thirds as high as it's wide.
+  return { ...p.window, xmin: x - w / 2, xmax: x + w / 2, ymin: y - w / 3, ymax: y + w / 3 };
+}
+
+/**
+ * A document from before a page's plane and its graph were apart, as it is now: Plane Geometry drew the graph's
+ * drawings then, one unit a centimetre, so on a page saved in that view they're the plane's, where they were.
+ */
+export function withPlanes(doc: CasDocument): CasDocument {
+  const older = (p: Page): p is GraphsPage => p.kind === "graphs" && showsPlane(p) && !p.plane;
+  if (!doc.pages.some(older)) return doc;
+  return {
+    ...doc,
+    pages: doc.pages.map((p) => {
+      if (!older(p)) return p;
+      const { xmin, xmax, ymin, ymax } = p.window;
+      return {
+        ...p,
+        plane: { x: (xmin + xmax) / 2, y: (ymin + ymax) / 2, w: xmax - xmin },
+        ...(p.geo ? { geo: { ...p.geo, objects: p.geo.objects.map((o) => (o.kind === "point" || o.kind === "measure" || o.kind === "calc" || o.kind === "coords" ? { ...o, plane: true as const } : o)) } } : {}),
+        ...(p.texts ? { texts: p.texts.map((t) => ({ ...t, plane: true as const })) } : {}),
+      };
+    }),
+  };
+}
+
+/**
  * What a page shows while it's being worked on, rather than what it holds:
  * the tool in use, the selection, the entry line. Changing only these leaves
  * an imported page's original card still true to it.
  */
 const VIEW_ONLY: Partial<Record<Page["kind"], ReadonlySet<string>>> = {
-  graphs: new Set(["tool", "editing", "entryKind", "edit", "parDraft", "zoomBox", "selected", "mathDraw", "pathPlot"]),
-  geometry: new Set(["tool", "sel", "view"]),
+  graphs: new Set(["tool", "editing", "entryKind", "edit", "parDraft", "zoomBox", "selected", "mathDraw", "pathPlot", "imageSel", "placing", "families"]),
+  geometry: new Set(["tool", "sel", "view", "imageSel"]),
   datastats: new Set(["imageSel"]),
 };
 

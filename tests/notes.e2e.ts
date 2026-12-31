@@ -2,6 +2,7 @@
 import { test, describe } from "@e2e-dev/web";
 import type { Screen } from "e2e";
 import { expect } from "e2e";
+import { slowEngine } from "./helpers";
 
 /** The first maths box on the page: its typed text, and the stacked fractions drawn for its input and its result. */
 function firstBox() {
@@ -11,6 +12,11 @@ function firstBox() {
     stackedIn: box?.querySelectorAll("[data-view] mfrac").length ?? 0,
     stackedOut: box?.querySelectorAll("[data-view-out] mfrac").length ?? 0,
   };
+}
+
+/** Each maths box with an answer: its typed text and the answer. */
+function boxes() {
+  return [...document.querySelectorAll("[data-math]")].map((b) => `${b.querySelector("[data-in]")?.textContent} ${b.querySelector("[data-out]")?.textContent}`).filter((t) => !t.endsWith(" "));
 }
 
 /** A new Notes document with a maths box at the start of its text (menu ▸ Insert ▸ Math Box); keys then go to the box. */
@@ -47,6 +53,19 @@ describe("notes maths boxes", () => {
     await notes.press("6");
 
     await expect.poll(() => browser.evaluate(firstBox)).toMatchObject({ text: "2/6", stackedIn: 0 });
+  });
+
+  test("what's typed while a box is worked out goes in the next box", async ({ app, screen, browser }) => {
+    await app.open("/");
+    const notes = await openMathBox(screen);
+    await browser.evaluate(slowEngine, 60);
+
+    for (const line of ["x:=5", "x+1"]) {
+      await notes.pressSequentially(line);
+      await notes.press("Enter");
+    }
+
+    await expect.poll(() => browser.evaluate(boxes)).toEqual(["x:=5 5", "x+1 6"]);
   });
 
   test("an evaluated box stacks its input and its result", async ({ app, screen, browser }) => {

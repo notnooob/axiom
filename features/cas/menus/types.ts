@@ -74,12 +74,18 @@ export type MenuAction =
       fields: WizardField[];
       /** The buttons, the first being Enter's; OK and Cancel when unset. */
       buttons?: string[];
+      /** A button at the left, before OK, and the dialog it opens over this one (Conditional Attributes' Colors...). */
+      aside?: { label: string; open: Extract<MenuAction, { kind: "wizard" }> };
+      /** A chart of numbered colours, only to look at: its OK goes back to the dialog that opened it. */
+      chart?: string[];
       /**
        * Set by a pack's dialog (extend.ts): the shell answers here instead of
        * building, with the button pressed and the values, or null when it's
        * cancelled or closed some other way.
        */
       resolve?: (r: { button: number; values: string[] } | null) => void;
+      /** The dialog has gone, whatever closed it: OK, Esc, or another dialog. */
+      closed?: () => void;
       build: string;
       /** Builds the command from the values instead of `build`: Math Actions' checked variables, a choice that drops an argument. */
       make?: (values: string[]) => string;
@@ -111,6 +117,12 @@ export type MenuItem = {
   icon?: string;
   /** The handheld's small picture before the row (menus/icons.tsx), by name. */
   glyph?: string;
+  /** What that picture says, for a screen reader: a variable's "list" or "function" (menus/variables.ts). */
+  said?: string;
+  /** A locked variable: a padlock over its picture. */
+  locked?: boolean;
+  /** A row with no number of its own, reached only by the arrows or a click: the var key's list. */
+  bare?: boolean;
   /**
    * Why the item is greyed just now ("select an object first"): it's built,
    * but the page isn't in a state to use it. Unset on a greyed item means

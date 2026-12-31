@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import { GIAC_RESERVED } from "./giac-reserved";
-import { bin, mapAst, num, sym, type Ast } from "../math/ast";
+import { bin, isCommand, mapAst, num, sym, toGiacText, type Ast } from "../math/ast";
+import { multipleAngles } from "./trig";
+import { catalogToGiac, inOtherWords, MATRICES, OWN_NUMBERS, pointwise } from "./catalog-functions";
+import { conversionArg } from "./eval-catalog";
+import { eitherOf, NO_PIECE } from "./eval-piecewise";
+import { plainJoins } from "./conditions";
+import { withoutTruth } from "./truth";
 import { EngineError } from "./format";
+import { signName } from "./plus-minus";
+import { sourceVar } from "./program";
 import { isUnitName, unitToGiac } from "./units";
+import { lnGamma } from "./distributions";
 
 /**
  * Calculator input (AST) → a Giac command string.
@@ -96,9 +105,17 @@ export type Ctx = {
   complex?: "real" | "rect" | "polar";
   /** x^(2/3) as surd(x,3)², for a derivative, an antiderivative or a series (realPower). */
   rootPowers?: boolean;
+  /** In a function's body, half a turn in the angle unit it's called in (HALF_TURN), for its ° and ∠: x° is x in degrees and x·π/180 in radians, whichever it was defined in (checked on a real CX II CAS). */
+  halfTurn?: string;
+  /** The numbers an integral runs between, or both the point of a limit: where a piecewise in it has to be defined. */
+  inside?: { v: string; lo: number; hi: number };
+  /** An antiderivative's variable: a piecewise in it has NO_PIECE where it has no piece (eval-piecewise.ts). */
+  within?: string;
 };
 
 const DEG = 'pi/180';
+/** π, 180 or 200, by the angle unit when Giac works it out. */
+export const HALF_TURN = "acos(-1)";
 
 /**
  * Names Giac reserves that a student may use as variables or functions:
@@ -106,7 +123,7 @@ const DEG = 'pi/180';
  * isn't one of the handheld's (area, length, line, si, fi …: giac-reserved.ts).
  * No prototype, so a name like constructor isn't found on it.
  */
-export const RENAME_IN: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
+const RENAMES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
   ...Object.fromEntries(GIAC_RESERVED.map((n) => [n, `${n}_`])),
   e: "e_",
   D: "D_",
@@ -118,30 +135,58 @@ export const RENAME_IN: Record<string, string> = Object.assign(Object.create(nul
   θ: "theta",
   theta: "theta_",
 });
-export const RENAME_OUT: Record<string, string> = Object.assign(
+const RENAMED: Record<string, string> = Object.assign(
   Object.create(null) as Record<string, string>,
-  Object.fromEntries(Object.entries(RENAME_IN).map(([k, v]) => [v, k])),
+  Object.fromEntries(Object.entries(RENAMES).map(([k, v]) => [v, k])),
 );
+
+/** An end Giac takes for a type: it kept v_s:=3 as the text "3", and made v_i:=2.5 the whole number 2 (_d, _f, _i, _l, _s, _v). */
+const TYPED = /_[dfilsv]$/;
+/**
+ * A name with a letter outside a–z in it (ω, xα, é, x₁) under one Giac can
+ * work with: it takes such a letter for a name but not for a variable, so
+ * 2ω+3ω wasn't 5ω nor ω·ω ω². Each is its code between underscores: ω is uc_969_u.
+ */
+const lettersToGiac = (name: string): string | undefined =>
+  /^[a-z\p{L}]/iu.test(name) && (/[^\x00-\x7f]/.test(name) || TYPED.test(name)) && !name.includes(".") && !/^[πℯ𝑖]$/u.test(name) ? `uc_${Array.from(name, (c) => (/[a-z0-9]/i.test(c) ? c : `_${c.codePointAt(0)}_`)).join("")}u` : undefined;
+function lettersFromGiac(name: string): string | undefined {
+  if (!/^uc_(?:[a-z0-9]|_\d+_)+u$/i.test(name)) return undefined;
+  const out = name.slice(3, -1).replace(/_(\d+)_/g, (_, d: string) => String.fromCodePoint(Number(d)));
+  return lettersToGiac(out) === name ? out : undefined;
+}
+/** A command of Giac's as an earlier Axiom saved it (α:=5 or v_s:=5 in a document), its names the way they're written now. */
+export const lettersInGiac = (cmd: string): string =>
+  /[^\x00-\x7f]|_[dfilsv]\b/.test(cmd) ? cmd.replace(/"(?:[^"]|"")*"|[A-Za-z\p{L}][\w\p{L}₀-₉]*/gu, (m) => (m[0] === '"' ? m : m.replace(/^(.*?)(_[pq]_)?$/s, (_, n: string, held = "") => (/^axunit_|_46_/.test(n) ? n : (lettersToGiac(n) ?? n)) + held))) : cmd;
+
+/** The renamed names, and any with letters Giac can't work with, looked up like a table. */
+const lookUp = (table: Record<string, string>, other: (name: string) => string | undefined) =>
+  new Proxy(table, { get: (t, k) => (typeof k === "string" ? (t[k] ?? other(k)) : undefined) });
+export const RENAME_IN = lookUp(RENAMES, (n) => (/^\D.*\../u.test(n) ? groupToGiac(n) : lettersToGiac(n)));
+export const RENAME_OUT = lookUp(RENAMED, (n) => lettersFromGiac(n) ?? groupFromGiac(n));
 
 /**
  * A member of a variable group (stat.q₁x, aa.b) under a name Giac can hold:
  * the dot and every other character outside a–z and 0–9 is written as its
  * code between underscores, so stat.q₁x is stat_46_q_8321_x.
  */
-const groupToGiac = (name: string) => Array.from(name, (c) => (/[a-z0-9]/.test(c) ? c : `_${c.codePointAt(0)}_`)).join("");
-function groupFromGiac(name: string): string | null {
-  if (!name.includes("_46_") || !/^(?:[a-z0-9]|_\d+_)+$/.test(name)) return null;
+const spelled = (name: string) => Array.from(name, (c) => (/[a-z0-9]/.test(c) ? c : `_${c.codePointAt(0)}_`)).join("");
+/** stat.s would end in a type (TYPED), so its last letter is a code too. */
+const groupToGiac = (name: string) => spelled(name).replace(TYPED, (end) => `__${end.codePointAt(1)}_`);
+function groupFromGiac(name: string): string | undefined {
+  if (!name.includes("_46_") || !/^(?:[a-z0-9]|_\d+_)+$/.test(name)) return undefined;
   const out = name.replace(/_(\d+)_/g, (_, d: string) => String.fromCodePoint(Number(d)));
-  return out.includes(".") && groupToGiac(out) === name ? out : null;
+  return out.includes(".") && (groupToGiac(out) === name || spelled(out) === name) ? out : undefined;
 }
 /** The name Giac knows a user's variable or function by. */
-export const giacName = (name: string): string => RENAME_IN[name] ?? (name.includes(".") ? groupToGiac(name) : name);
+export const giacName = (name: string): string => RENAME_IN[name] ?? name;
+/** What a Graphs page's u1(n−1)-style sequence says at an n it has no term for (graphs/sequence.ts), and a u1(x) left in an answer. */
+export const SEQ_MISUSED = "Invalid use of a sequence";
 /** A Giac name back to the user's: Giac's reserved words and group members renamed on the way in. */
-export const userName = (name: string): string => RENAME_OUT[name] ?? groupFromGiac(name) ?? name;
+export const userName = (name: string): string => RENAME_OUT[name] ?? name;
 
 // ans with no answer yet to stand for: Giac's Ans (its own ans is a function).
-// ? is the element under test in a countIf or sumIf criterion (the bound q_ there).
-const SYMS: Record<string, string> = { "π": "pi", "ℯ": "e", "∞": "inf", i: "i", ans: "Ans", "?": "q_" };
+// ? is the element under test in a countIf or sumIf criterion (the bound Q_ there).
+const SYMS: Record<string, string> = { "π": "pi", "ℯ": "e", "∞": "inf", i: "i", ans: "Ans", errCode: "0", "?": "Q_" };
 
 /** Straight renames: our name → Giac name, same arguments. */
 const RENAME_FN: Record<string, string> = {
@@ -167,7 +212,6 @@ const RENAME_FN: Record<string, string> = {
   "tan⁻¹": "atan",
   "csc⁻¹": "acsc",
   "sec⁻¹": "asec",
-  "cot⁻¹": "acot",
   arcsin: "asin",
   arccos: "acos",
   arctan: "atan",
@@ -224,7 +268,8 @@ const RENAME_FN: Record<string, string> = {
 const g = (f: string, ...args: string[]) => `${f}(${args.join(",")})`;
 
 /** AST → Giac. Throws UnsupportedError for commands with no mapping. */
-export function translate(input: Ast, settings: Ctx): Translation {
+export function translate(typed: Ast, settings: Ctx): Translation {
+  const input = withoutTruth(typed);
   // ? stands for an element only in a countIf or sumIf criterion; anywhere else it's a syntax error.
   const outside = mapAst(input, (a) => (a.k === "call" && (a.f === "countIf" || a.f === "sumIf") && a.args[1] ? { ...a, args: a.args.filter((_, k) => k !== 1) } : a));
   if (mentionsElement(outside)) throw new EngineError("Error: Syntax");
@@ -244,7 +289,7 @@ export function translate(input: Ast, settings: Ctx): Translation {
   let hasI = false;
   mapAst(value, (x) => {
     const held = (n: string) => settings.matrices?.has(RENAME_IN[n] ?? n) || settings.rows?.has(RENAME_IN[n] ?? n);
-    if (x.k === "mat" && !listAnswer) listify = false;
+    if ((x.k === "mat" || (x.k === "call" && (MATRICES.has(x.f) || (/^invBinomN?$/.test(x.f) && x.args.length === 4)))) && !listAnswer) listify = false;
     if (x.k === "sym" && !listAnswer && held(x.name)) listify = false;
     if (x.k === "call" && !listAnswer && settings.vectorFns?.has(RENAME_IN[x.f] ?? x.f)) listify = false;
     if (x.k === "sym" && (x.name === "i" || settings.complexVars?.has(RENAME_IN[x.name] ?? x.name))) hasI = true;
@@ -252,7 +297,7 @@ export function translate(input: Ast, settings: Ctx): Translation {
   });
   const top = input.k === "bin" && input.op === "|" ? input.a : input;
   // ▶approxFraction typed after a value (0.333…▶approxFraction()) is the same request as the call form.
-  const exactCall = (top.k === "call" && (top.f === "exact" || top.f === "▶approxFraction")) || (top.k === "post" && top.op === "▶approxFraction");
+  const exactCall = (top.k === "call" && (top.f === "exact" || top.f === "▶approxFraction" || top.f === "approxRational")) || (top.k === "post" && top.op.startsWith("▶approxFraction"));
   const firstArg = top.k === "call" ? top.args[0] : undefined;
   // invBinom answers a whole number of successes, decimals in or not.
   // List arithmetic keeps Giac's own decimals, element by element: {1.,2,3}·{4,5,6} is {4.,10,18}.
@@ -261,7 +306,7 @@ export function translate(input: Ast, settings: Ctx): Translation {
   const complexRootForm =
     (top.k === "call" && top.f === "√" && top.args.length === 1 && complexRoot(top.args[0]!) !== null) ||
     (top.k === "bin" && top.op === "^" && isHalf(top.b) && complexRoot(top.a) !== null);
-  const decimal: boolean | boolean[] = exactCall || complexRootForm || (top.k === "call" && top.f === "invBinom") || (top.k === "bin" && listy(top, settings))
+  const decimal: boolean | boolean[] = exactCall || complexRootForm || (top.k === "call" && OWN_NUMBERS.has(top.f)) || (top.k === "bin" && listy(top, settings))
     ? false
     : // A typed list too, element by element: {1.5,2} is {1.5,2}, as on the handheld.
       top.k === "list"
@@ -301,8 +346,11 @@ export function translate(input: Ast, settings: Ctx): Translation {
   if (ast.k === "call" && ast.f === "DelVar") {
     return { giac: g("purge", ...ast.args.map((a) => toGiac(a, settings))), hint: "delvar", ...flags };
   }
+  // Done, as the handheld answers; the numbers drawn after it are the same each time.
+  if (ast.k === "call" && ast.f === "RandSeed" && ast.args.length === 1) return { giac: g("srand", toGiac(ast.args[0]!, settings)), hint: "delvar", ...flags };
   if (ast.k === "call" && ast.f === "ClearAZ") {
-    return { giac: g("purge", ..."abcdefghijklmnopqrstuvwxyz".split("").map((c) => RENAME_IN[c] ?? c)), hint: "delvar", ...flags };
+    const names = [..."abcdefghijklmnopqrstuvwxyz"];
+    return { giac: g("purge", ...names.map((c) => RENAME_IN[c] ?? c), ...names.map(sourceVar)), hint: "delvar", ...flags };
   }
 
   // The "|" operator applies to the whole command; look through it for the hint.
@@ -350,7 +398,7 @@ export function translate(input: Ast, settings: Ctx): Translation {
         const F = toGiac(fx, settings);
         const X = toGiac(xv, settings);
         const sign = core.f === "fMax" ? "<" : ">";
-        const fallback = `select(t_->subst(diff(${F},${X},2),${X}=t_)${sign}0,solve(diff(${F},${X})=0,${X}))`;
+        const fallback = `select(T_->subst(diff(${F},${X},2),${X}=T_)${sign}0,solve(diff(${F},${X})=0,${X}))`;
         return { giac: toGiac(ast, settings), hint, vars, fallback, ...flags };
       }
     } else if (core.f === "nfMin" || core.f === "nfMax") hint = "nsolve";
@@ -369,7 +417,7 @@ export function translate(input: Ast, settings: Ctx): Translation {
             ? `,fsolve(${toGiac(core.args[0], settings)},${v}=${toGiac(c.a.a, settings)}..${toGiac(c.b, settings)})`
             : "";
         const roots = `flatten([${toGiac(core, settings)}${within}])`;
-        return { giac: `select(t_->evalb(subst(${cond},${v}=t_)),${roots})`, hint, vars, ...flags };
+        return { giac: `select(T_->evalb(subst(${cond},${v}=T_)),${roots})`, hint, vars, ...flags };
       }
     } else if (core.f === "completeSquare" && core.args[0]?.k === "bin" && core.args[0].op === "=") {
       const eq = core.args[0];
@@ -384,13 +432,14 @@ export function translate(input: Ast, settings: Ctx): Translation {
   // factor(2^6−1): no variable in it, so the integer path in callToGiac (ifactor) takes it.
   if (core === ast && core.k === "call" && core.args.length === 1 && core.args[0]?.k !== "num" && !(core.f === "factor" && !containsSym(core.args[0]!))) {
     const E = toGiac(core.args[0]!, settings);
-    if (core.f === "factor") return { giac: g("factors", E), hint: "factors", ...flags };
+    // ℯ^(2·x) is (ℯ^x)^2 to factor: ℯ^(2·x)−1 is (ℯ^x−1)·(ℯ^x+1).
+    if (core.f === "factor") return { giac: g("factors", toGiac(mapAst(core.args[0]!, powerOfE), settings)), hint: "factors", ...flags };
     if (core.f === "cFactor")
       return { giac: g("factor", E, "i"), hint, alt: { when: /sqrt/, giac: g("factors", E), hint: "factors" }, ...flags, complex: true };
   }
   if (isRelation(core) || (core.k === "bin" && core.op === "=")) hint = "bool";
   // Bit by bit with a whole number on either side (3 and 5 is 1, not true).
-  if (core.k === "bin" && ["and", "or", "xor"].includes(core.op) && wholeLiteral(core.a) === null && wholeLiteral(core.b) === null) hint = "bool";
+  if (core.k === "bin" && core.op in BITS && wholeLiteral(core.a) === null && wholeLiteral(core.b) === null) hint = "bool";
   if (core.k === "not" && wholeLiteral(core.a) === null) hint = "bool";
   if (ast.k === "bin" && ast.op === "|" && hint === "plain" && conjuncts(ast.b).every((c) => c.k === "bin" && c.op === "="))
     Object.assign(flags, { substituted: true });
@@ -401,11 +450,11 @@ export function translate(input: Ast, settings: Ctx): Translation {
     const neq = conds.filter((c) => c.k === "bin" && c.op === "≠");
     const others = conds.filter((c) => !(c.k === "bin" && c.op === "≠"));
     if (neq.length) {
-      // Built on t_ itself: Giac decides x≠1 as true before any substitution.
-      const onT = (c: Ast) => mapAst(c, (x) => (x.k === "sym" && x.name === unknown ? sym("t_") : x));
+      // Built on T_ itself: Giac decides x≠1 as true before any substitution.
+      const onT = (c: Ast) => mapAst(c, (x) => (x.k === "sym" && x.name === unknown ? sym("T_") : x));
       const test = neq.map((c) => `(${toGiac(onT(c), settings)})`).join(" and ");
       const inner = others.length ? toGiac({ k: "bin", op: "|", a: core, b: andAll(others) }, settings) : toGiac(core, settings);
-      return { giac: `select(t_->${test},${inner})`, hint, vars, ...flags };
+      return { giac: `select(T_->${test},${inner})`, hint, vars, ...flags };
     }
   }
   if (
@@ -500,7 +549,7 @@ function realPower(base: Ast, exponent: Ast, s: Ctx): string | null {
   // A list's power is each element's: Giac's ^ on a list is a dot product ({1,8,27}^2 is 794).
   // regroup evaluates the roots its surd leaves in a list: {−8,8,27}^(2/3) is {4,4,9}.
   if (base.k === "list") return g("regroup", `[${base.items.map((x) => toGiac({ k: "bin", op: "^", a: x, b: exponent }, s)).join(",")}]`);
-  if (listy(base, s)) return `map(${toGiac(base, s)},t_->regroup(${realPower(sym("t_"), exponent, s)}))`;
+  if (listy(base, s)) return `map(${toGiac(base, s)},T_->regroup(${realPower(sym("T_"), exponent, s)}))`;
   // x^(1/3) has always been surd(x,3), whatever the base.
   if (f.p === 1) return g("surd", toGiac(base, s), String(f.q));
   if (positiveConstant(base)) return null;
@@ -577,6 +626,16 @@ function wholeLiteral(a: Ast): bigint | null {
     const n = wholeLiteral(a.a);
     return n === null ? null : -n;
   }
+  // 7 nand 8 in 7 nand 8 nand 2: worked out itself.
+  if (a.k === "not") {
+    const n = wholeLiteral(a.a);
+    return n === null ? null : BigInt.asIntN(64, ~n);
+  }
+  if (a.k === "bin" && a.op in BITS) {
+    const [, work, flipped] = BITS[a.op]!;
+    const [p, q] = [wholeLiteral(a.a), wholeLiteral(a.b)];
+    return p === null || q === null ? null : BigInt.asIntN(64, flipped ? ~work(p, q) : work(p, q));
+  }
   return null;
 }
 
@@ -592,7 +651,8 @@ function firstVariable(a: Ast): string | null {
 
 function hasDecimal(a: Ast): boolean {
   let found = false;
-  mapAst(a, (x) => {
+  // Not one in a held call: binomPdf(n,0.5,3)+1 keeps its 1.
+  mapAst(mapAst(a, (x) => (x.k === "call" && x.held ? { ...x, args: [] } : x)), (x) => {
     if (x.k === "num" && /[.E]/.test(x.v)) found = true;
     return x;
   });
@@ -709,13 +769,21 @@ function conjuncts(a: Ast): Ast[] {
 /**
  * Forms the handheld reads that Giac has no word for, rewritten before translating:
  * - solve(x=2y and x=2,x,y), zeros({x-2y,x-2},x,y): the variables one by one are the list {x,y}.
- * - Define f(t)=27ℯ^(−kt)|k=ln(3) (or :=, →): k=… is put into the body, and any
- *   other condition (|x≥0) restricts f's domain, f being undef outside it.
+ * - fMin(x^2,x,1,3): the two bounds are the condition |1≤x≤3 (one bound, |x≥1).
+ * - Define f(t)=27ℯ^(−kt)|k=ln(3) (or :=, →): k=… is put into the body, a
+ *   parameter's t=2 too, and any other condition (|x≥0) restricts f's domain,
+ *   f being undef outside it.
  */
 export function handheldForms(input: Ast): Ast {
-  return mapAst(input, (a) => {
+  return mapAst(input, (x) => {
+    const a = inOtherWords(x);
     if (a.k === "call" && (a.f === "solve" || a.f === "cSolve" || a.f === "zeros" || a.f === "cZeros") && a.args.length > 2 && a.args.slice(1).every((x) => x.k === "sym"))
       return { ...a, args: [a.args[0]!, { k: "list", items: a.args.slice(1) }] };
+    if (a.k === "call" && (a.f === "fMin" || a.f === "fMax") && a.args[1]?.k === "sym" && (a.args.length === 3 || a.args.length === 4)) {
+      const [f, x, lo, hi] = a.args as [Ast, Ast, Ast, Ast | undefined];
+      return bin("|", { ...a, args: [f, x] }, hi ? bin("≤", bin("≤", lo, x), hi) : bin("≥", x, lo));
+    }
+    if (a.k === "mat") return byAngles(a);
     if (a.k === "define") return { ...a, rhs: restricted(a.lhs, a.rhs) };
     if (a.k === "bin" && a.op === ":=" && a.a.k === "call") return { ...a, b: restricted(a.a, a.b) };
     if (a.k === "bin" && a.op === "→" && a.b.k === "call") return { ...a, a: restricted(a.b, a.a) };
@@ -723,17 +791,38 @@ export function handheldForms(input: Ast): Ast {
   });
 }
 
+/** A vector given by its length and angles, [r,∠θ], [r,∠θ,z] and [ρ,∠θ,∠φ], in x, y and z: [5,∠π/3] is [5/2,5·√(3)/2]. */
+function byAngles(a: Extract<Ast, { k: "mat" }>): Ast {
+  const [first, z, ...rest] = a.rows.length === 1 ? a.rows[0]! : [];
+  if (first?.k !== "bin" || first.op !== "∠" || first.boxed || rest.length) return a;
+  const of = (f: string, x: Ast): Ast => ({ k: "call", f, args: [x] });
+  const inner = first.a;
+  const [r, theta, phi] = inner.k === "bin" && inner.op === "∠" && !inner.boxed ? [inner.a, inner.b, first.b] : [first.a, first.b, null];
+  if (phi && z) return a;
+  const flat = phi ? bin("*", r, of("sin", phi)) : r;
+  const last = phi ? bin("*", r, of("cos", phi)) : z;
+  return { ...a, rows: [[bin("*", flat, of("cos", theta)), bin("*", flat, of("sin", theta)), ...(last ? [last] : [])]] };
+}
+
 function restricted(head: Ast, body: Ast): Ast {
   if (!(body.k === "bin" && body.op === "|" && head.k === "call")) return body;
-  const params = new Set(head.args.flatMap((p) => (p.k === "sym" ? [p.name] : [])));
+  // The variable of a command in the body, d(x^3,x)|x=2, takes its value once that's worked out.
+  const own = new Set<string>();
+  mapAst(body.a, (y) => {
+    if (y.k === "call" && y.args.length > 1) for (const v of y.args.slice(1)) if (v.k === "sym") own.add(v.name);
+    return y;
+  });
   const values: Record<string, Ast> = {};
+  const after: Ast[] = [];
   const domain: Ast[] = [];
   for (const c of conjuncts(body.b)) {
-    if (c.k === "bin" && c.op === "=" && c.a.k === "sym" && !params.has(c.a.name)) values[c.a.name] = c.b;
-    else domain.push(c);
+    if (c.k !== "bin" || c.op !== "=" || c.a.k !== "sym") domain.push(c);
+    else if (own.has(c.a.name)) after.push(c);
+    else values[c.a.name] = c.b;
   }
-  const put = mapAst(body.a, (y) => (y.k === "sym" && y.name in values ? values[y.name]! : y));
-  return domain.length ? { k: "call", f: "piecewise", args: [put, andAll(domain), sym("undef")] } : put;
+  const put = (a: Ast) => mapAst(a, (y) => (y.k === "sym" && y.name in values ? values[y.name]! : y));
+  const pieces: Ast = domain.length ? { k: "call", f: "piecewise", args: [put(body.a), put(andAll(domain)), sym("undef")] } : put(body.a);
+  return after.length ? bin("|", pieces, andAll(after)) : pieces;
 }
 
 const OPS: Record<string, string> = { "≠": "!=", "≤": "<=", "≥": ">=" };
@@ -741,7 +830,7 @@ const OPS: Record<string, string> = { "≠": "!=", "≤": "<=", "≥": ">=" };
 /** Commands whose point is the form of the answer. */
 const FORM_COMMANDS = new Set([
   "propFrac", "expand", "factor", "cFactor", "comDenom", "tExpand", "tCollect", "completeSquare", "getNum",
-  "getDenom", "exact", "▶approxFraction", "taylor", "series",
+  "getDenom", "exact", "▶approxFraction", "approxRational", "taylor", "series",
 ]);
 
 const POINTWISE = new Set(["+", "-", "*", "/", "^"]);
@@ -769,10 +858,10 @@ function rowMatrix(a: Ast, s: Ctx): boolean {
 function vectorCall(a: Ast | undefined, s: Ctx): boolean {
   return a?.k === "call" && !!s.vectorFns?.has(RENAME_IN[a.f] ?? a.f);
 }
-const asRow = (v: string) => `(v_->ifte(type(v_[0])==DOM_LIST,v_,[v_]))(${v})`;
+const asRow = (v: string) => `(V_->ifte(type(V_[0])==DOM_LIST,V_,[V_]))(${v})`;
 
 /** True if the expression is a list on the handheld. */
-function listy(a: Ast, s: Ctx): boolean {
+export function listy(a: Ast, s: Ctx): boolean {
   switch (a.k) {
     case "list":
       return true;
@@ -781,13 +870,25 @@ function listy(a: Ast, s: Ctx): boolean {
     case "neg":
       return listy(a.a, s);
     case "bin":
-      return POINTWISE.has(a.op) && (listy(a.a, s) || listy(a.b, s));
+      return POINTWISE.has(a.op.replace(".", "")) && (listy(a.a, s) || listy(a.b, s));
     case "call":
-      return LIST_FNS.has(a.f) || (ELEMENTWISE.has(a.f) && !!a.args[0] && listy(a.args[0], s));
+      // s.lists has a function too where it's known to give a list (h(x):={x,x+1}, graphs/definitions.ts).
+      return LIST_FNS.has(a.f) || !!s.lists?.has(RENAME_IN[a.f] ?? a.f) || (ELEMENTWISE.has(a.f) && !!a.args[0] && listy(a.args[0], s));
     default:
       return false;
   }
 }
+
+/** What each word does to two whole numbers' bits: Giac's name for it, the same here, and whether the answer's bits are flipped. */
+const BITS: Record<string, [string, (p: bigint, q: bigint) => bigint, boolean?]> = {
+  and: ["bitand", (p, q) => p & q],
+  or: ["bitor", (p, q) => p | q],
+  xor: ["bitxor", (p, q) => p ^ q],
+  nand: ["bitand", (p, q) => p & q, true],
+  nor: ["bitor", (p, q) => p | q, true],
+  "⇒": ["bitor", (p, q) => ~p | q],
+  "⇔": ["bitxor", (p, q) => p ^ q, true],
+};
 
 /** An AST as Giac source. Brackets are generous: Giac doesn't care. */
 export function toGiac(a: Ast, s: Ctx): string {
@@ -804,9 +905,10 @@ export function toGiac(a: Ast, s: Ctx): string {
     case "sym":
       if (a.name === "") return "";
       if (isUnitName(a.name)) return unitToGiac(a.name);
-      return SYMS[a.name] ?? a.name;
+      // An answer sent back to be worked on has the user's names: e is e_, or it came back as ℯ. (theta is θ here, already renamed.)
+      return SYMS[a.name] ?? (a.name === "theta" ? a.name : giacName(a.name));
     case "str":
-      return JSON.stringify(a.v);
+      return JSON.stringify(toGiacText(a.v));
     case "list":
       return `[${a.items.map(t).join(",")}]`;
     case "mat":
@@ -829,9 +931,9 @@ export function toGiac(a: Ast, s: Ctx): string {
       // name with nothing stored) is refused, as on the handheld; Giac's + would join "ab"&3.
       // Raised as Giac's error, so it stops the whole entry ("a"&x=2 too).
       if (a.op === "&")
-        return `((p_,q_)->ifte(type(p_)==DOM_STRING and type(q_)==DOM_STRING,p_+q_,error("Wrong kind of input")))(${t(a.a)},${t(a.b)})`;
+        return `((P_,Q_)->ifte(type(P_)==DOM_STRING and type(Q_)==DOM_STRING,P_+Q_,error("Wrong kind of input")))(${t(a.a)},${t(a.b)})`;
       // r∠θ is r·ℯ^(iθ), θ in the current angle unit.
-      if (a.op === "∠") return `((${t(a.a)})*exp(i*(${t(a.b)})${s.angle === "deg" ? `*${DEG}` : s.angle === "grad" ? "*pi/200" : ""}))`;
+      if (a.op === "∠") return `((${t(a.a)})*exp(i*(${t(a.b)})${s.halfTurn ? `*pi/${s.halfTurn}` : s.angle === "deg" ? `*${DEG}` : s.angle === "grad" ? "*pi/200" : ""}))`;
       if (a.op === "^" && a.a.k === "sym" && a.a.name === "ℯ") return g("exp", t(a.b));
       if (a.op === "^") {
         const root = isHalf(a.b) ? complexRoot(a.a) : null;
@@ -892,14 +994,13 @@ export function toGiac(a: Ast, s: Ctx): string {
         if ((a.op === "+" || a.op === "-") && one && scalar(single(a.a) ? a.b : a.a))
           return single(a.a) ? `[(${t(one)})${a.op}(${t(a.b)})]` : `[(${t(a.a)})${a.op}(${t(one)})]`;
       }
-      // and, or and xor of two whole numbers work bit by bit (64-bit two's complement), as on the
+      // and, or, xor, nand, nor, ⇒ and ⇔ of two whole numbers work bit by bit (64-bit two's complement), as on the
       // handheld: 130 or 44 is 174, −5 and 3 is 3. A decimal or true/false with a number is refused there.
-      if (a.op === "and" || a.op === "or" || a.op === "xor") {
+      if (a.op in BITS) {
+        const [bits, , flipped] = BITS[a.op]!;
+        const n = wholeLiteral(a);
+        if (n !== null) return n < 0n ? `(${n})` : String(n);
         const [p, q] = [wholeLiteral(a.a), wholeLiteral(a.b)];
-        if (p !== null && q !== null) {
-          const n = BigInt.asIntN(64, a.op === "and" ? p & q : a.op === "or" ? p | q : p ^ q);
-          return n < 0n ? `(${n})` : String(n);
-        }
         const other = p !== null ? a.b : q !== null ? a.a : null;
         const refusal = "Error: Argument must be true, false or a whole number";
         if (other && ((other.k === "num" && /[.E]/.test(other.v)) || (other.k === "sym" && (other.name === "true" || other.name === "false"))))
@@ -909,12 +1010,17 @@ export function toGiac(a: Ast, s: Ctx): string {
         if (other?.k === "sym" && other.name !== "" && !listy(other, s)) {
           const v = t(other);
           const n = String(p ?? q);
-          const bits = a.op === "and" ? "bitand" : a.op === "or" ? "bitor" : "bitxor";
-          return `ifte(type(${v})==DOM_INT,${bits}(${v},${n.startsWith("-") ? `(${n})` : n}),${JSON.stringify(refusal)})`;
+          // p⇒q is not p or q: the left side's bits are flipped first.
+          const [x, y] = a.op === "⇒" ? (p === null ? [`(-${v}-1)`, n] : [v, String(-p - 1n)]) : [v, n];
+          const worked = `${bits}(${x},${y.startsWith("-") ? `(${y})` : y})`;
+          return `ifte(type(${v})==DOM_INT,${flipped ? `(-${worked}-1)` : worked},${JSON.stringify(refusal)})`;
         }
+        if (a.op !== "and" && a.op !== "or" && a.op !== "xor") return t(plainJoins(a, true));
       }
+      if (a.op.startsWith(".") && ((a.a.k === "list" && a.b.k === "mat") || (a.a.k === "mat" && a.b.k === "list"))) throw new EngineError("Error: Sizes do not match");
+      if (a.op.startsWith(".")) return pointwise(`(P_,Q_)->P_${a.op[1]}Q_`, t(a.a), t(a.b));
       // {0,2}^x: each element to the power, as the handheld does ({undef,2^x}); Giac's .^ makes the list undef.
-      if (a.op === "^" && listy(a.a, s) && !listy(a.b, s) && a.a.k !== "mat") return `map(${t(a.a)},e_->e_^(${t(a.b)}))`;
+      if (a.op === "^" && listy(a.a, s) && !listy(a.b, s) && a.a.k !== "mat") return `map(${t(a.a)},T_->T_^(${t(a.b)}))`;
       // With a list on either side, arithmetic is element by element: 15−{10,15,20}.
       if (POINTWISE.has(a.op) && (listy(a.a, s) || listy(a.b, s)) && a.a.k !== "mat" && a.b.k !== "mat") {
         return `${paren(a.a)} .${a.op} ${paren(a.b)}`;
@@ -923,7 +1029,7 @@ export function toGiac(a: Ast, s: Ctx): string {
       return `${paren(a.a)}${op === "and" || op === "or" || op === "xor" ? ` ${op} ` : op}${paren(a.b)}`;
     }
     case "call":
-      return callToGiac(a.f, a.args, s);
+      return a.held ? g(heldName(a.f), ...a.args.map(t)) : callToGiac(a.f, a.args, s);
   }
 }
 
@@ -931,6 +1037,8 @@ function postToGiac(op: string, a: Ast, s: Ctx): string {
   const x = toGiac(a, s);
   // ▶_ft: the value as it is; evaluate() shows the answer in those units.
   if (op.startsWith("▶_")) return x;
+  const tolerance = conversionArg({ k: "post", op, a }, "▶approxFraction");
+  if (tolerance) return toGiac({ k: "call", f: "approxRational", args: [a, tolerance] }, s);
   switch (op) {
     case "!":
       return `(${x})!`;
@@ -938,10 +1046,13 @@ function postToGiac(op: string, a: Ast, s: Ctx): string {
       return `(${x})/100`;
     // The degree, radian and gradian marks: the angle in that unit, whatever the mode.
     case "°":
+      if (s.halfTurn) return `(${x})*${s.halfTurn}/180`;
       return s.angle === "deg" ? `(${x})` : s.angle === "grad" ? `(${x})*10/9` : `(${x})*${DEG}`;
     case "ʳ":
+      if (s.halfTurn) return `(${x})*${s.halfTurn}/pi`;
       return s.angle === "deg" ? `(${x})*180/pi` : s.angle === "grad" ? `(${x})*200/pi` : `(${x})`;
     case "ᵍ":
+      if (s.halfTurn) return `(${x})*${s.halfTurn}/200`;
       return s.angle === "deg" ? `(${x})*9/10` : s.angle === "grad" ? `(${x})` : `(${x})*pi/200`;
     case "ᵀ":
       return g("transpose", x);
@@ -1083,7 +1194,47 @@ function complexRoot(z: Ast): string | null {
   return `(${part(ap)}${sign}${part(-ap)}*i)`;
 }
 
+/** The functions the handheld leaves alone while a letter in them has no value (eval-held.ts). */
+export const HELD = [
+  "isPrime", "iPart", "fPart", "round", "gcd", "lcm", "mod", "remain", "log", "sinh⁻¹", "cosh⁻¹", "left", "right", "inString", "nInt",
+  "normPdf", "normCdf", "invNorm", "tPdf", "tCdf", "invt", "χ²Pdf", "χ²Cdf", "invχ²", "FPdf", "FCdf", "invF",
+  "binomPdf", "binomCdf", "invBinom", "invBinomN", "poissPdf", "poissCdf", "geomPdf", "geomCdf", "index",
+];
+/** One of them as a name Giac doesn't know, and back (format.ts). */
+const heldName = (f: string) => `H${HELD.indexOf(f)}_`;
+export const unheld = (name: string): string | undefined => HELD[Number(/^H(\d+)_$/.exec(name)?.[1] ?? -1)];
+
+/** ℯ^(2·x) as (ℯ^x)^2. */
+export const powerOfE = (x: Ast): Ast =>
+  x.k === "bin" && x.op === "^" && x.a.k === "sym" && x.a.name === "ℯ" && x.b.k === "bin" && x.b.op === "*" && x.b.a.k === "num" && /^\d+$/.test(x.b.a.v) && containsSym(x.b.b)
+    ? { ...x, a: { ...x, b: x.b.b }, b: x.b.a }
+    : x;
+
+/** (ℯ^x+1)/ℯ^x as 1+ℯ^(−x), as the handheld takes it before a derivative: d((ℯ^x+1)/ℯ^x,x) is −ℯ^(−x). */
+const overPowerOfE = (a: Ast): Ast => {
+  const isPower = (x: Ast): boolean => x.k === "bin" && x.op === "^" && x.a.k === "sym" && x.a.name === "ℯ";
+  return mapAst(a, (x) => {
+    if (x.k !== "bin" || x.op !== "/" || !isPower(x.b)) return x;
+    const by = x.b as Extract<Ast, { k: "bin" }>;
+    const each = (y: Ast): Ast | null => {
+      if (y.k === "bin" && (y.op === "+" || y.op === "-")) {
+        const [l, r] = [each(y.a), each(y.b)];
+        return l && r && { ...y, a: l, b: r };
+      }
+      if (y.k === "bin" && isPower(y)) return { ...y, b: { k: "bin", op: "-", a: y.b, b: by.b } };
+      if (y.k === "bin" && y.op === "*") {
+        const [l, r] = [isPower(y.a) ? each(y.a) : null, isPower(y.b) ? each(y.b) : null];
+        return l ? { ...y, a: l } : r ? { ...y, b: r } : { k: "bin", op: "*", a: y, b: { ...by, b: { k: "neg", a: by.b } } };
+      }
+      return { k: "bin", op: "*", a: y, b: { ...by, b: { k: "neg", a: by.b } } };
+    };
+    const has = (y: Ast): boolean => isPower(y) || (y.k === "bin" && ["+", "-", "*"].includes(y.op) && (has(y.a) || has(y.b)));
+    return x.a.k === "bin" && (x.a.op === "+" || x.a.op === "-") && has(x.a) ? (each(x.a) ?? x) : x;
+  });
+};
+
 function callToGiac(f: string, args: Ast[], s: Ctx): string {
+  if (f === "±" && args.length === 1) return `(${giacName(signName())}*(${toGiac(args[0]!, s)}))`;
   if (f === "√" && args.length === 1) {
     const root = complexRoot(args[0]!);
     if (root) return root;
@@ -1127,6 +1278,8 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
   const t = (x: Ast) => toGiac(x, s);
   const A = args.map(t);
   const [a0, a1, a2, a3] = A;
+  const own = catalogToGiac(f, args, s, toGiac);
+  if (own) return own;
   switch (f) {
     case "solve":
     case "cSolve": {
@@ -1157,7 +1310,7 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
         const gf = f === "zeros" ? "solve" : "csolve";
         return g("normal", g(gf, `[${(exprs.k === "list" ? exprs.items : [exprs]).map(t).join(",")}]`, `[${target.items.map(t).join(",")}]`));
       }
-      return g(f, ...A);
+      return f === "zeros" ? g("sort", g(f, ...A)) : g(f, ...A);
     }
     case "nSolve": {
       const eq = a0 ?? "";
@@ -1172,20 +1325,25 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       // Element by element on matrices; symbolic n with a whole k is the
       // product n·(n−1)…, and both symbolic is the factorial form.
       const [n, k] = args;
-      if (n?.k === "mat" || k?.k === "mat") return elementwise(`(a_,b_)->${f}(a_,b_)`, args, A);
+      if (n?.k === "mat" || k?.k === "mat") return elementwise(`(A_,B_)->${f}(A_,B_)`, args, A);
       const whole = k?.k === "num" && /^\d+$/.test(k.v) ? Number(k.v) : k?.k === "neg" && k.a.k === "num" && /^\d+$/.test(k.a.v) ? -Number(k.a.v) : null;
-      if (n && containsSym(n) && whole !== null) {
-        const falling = whole >= 0 ? (whole ? g("factor", `product((${a0})-k_,k_,0,${whole - 1})`) : "1") : `1/${g("factor", `product((${a0})+k_,k_,1,${-whole})`)}`;
+      // A fraction too, or in a list it's left in terms of √(π): nCr({1/2,5},2) is {−1/8,10}.
+      const fraction = n?.k === "bin" && n.op === "/" && n.a.k === "num" && n.b.k === "num" && /^\d+$/.test(n.a.v + n.b.v);
+      if (n && whole !== null && (containsSym(n) || (fraction && whole >= 0))) {
+        const falling = whole >= 0 ? (whole ? g("factor", `product((${a0})-K_,K_,0,${whole - 1})`) : "1") : `1/${g("factor", `product((${a0})+K_,K_,1,${-whole})`)}`;
         return f === "nPr" ? falling : `${falling}/${g("factorial", String(Math.abs(whole)))}`;
       }
-      if (n && k && containsSym(n) && containsSym(k)) return f === "nPr" ? `(${a0})!/((${a0})-(${a1}))!` : `(${a0})!/((${a1})!*((${a0})-(${a1}))!)`;
+      if (n && k && containsSym(k) && (containsSym(n) || n.k === "num")) return f === "nPr" ? `(${a0})!/(${g("normal", `(${a0})-(${a1})`)})!` : `(${a0})!/((${a1})!*(${g("normal", `(${a0})-(${a1})`)})!)`;
       return g(f, ...A);
     }
+    case "cot⁻¹":
+      // From 0 to a half turn, as on the handheld: cot⁻¹(−1) is 3π/4, where Giac's acot gives −π/4.
+      return args.some(containsSym) ? `(acos(0)-atan(${a0}))` : `(X_->ifte(evalf(X_)<0,acos(-1)+acot(X_),acot(X_)))(${a0})`;
     case "gcd":
-      return args.some((x) => x.k === "mat") ? elementwise("(a_,b_)->gcd(a_,b_)", args, A) : g("gcd", ...A);
+      return args.some((x) => x.k === "mat") ? elementwise("(A_,B_)->gcd(A_,B_)", args, A) : g("gcd", ...A);
     case "tExpand":
       // Like terms combined: tExpand(cos(x−y)−cos(x+y)) is 2·sin(x)·sin(y).
-      return g("regroup", g("texpand", ...A));
+      return g("regroup", g("texpand", ...args.map((x) => toGiac(multipleAngles(x), s))));
     case "cFactor":
       // Over i and radicals; other variables' factors are left real: a·(a²+1)·(x−i)·(x+i).
       return g("factor", a0!, "i");
@@ -1194,7 +1352,7 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       if (args.length === 1 && args[0]?.k === "num" && /^\d+$/.test(args[0].v)) return g("ifactor", a0!);
       // So does an integer worked out first: factor(2^6−1) is 3²·7 (it stayed 63).
       if (args.length === 1 && args[0] && !containsSym(args[0])) return `ifte(type(${a0})==DOM_INT,ifactor(${a0}),factor(${a0}))`;
-      return g("factor", ...A);
+      return g("factor", ...args.map((x) => t(mapAst(x, powerOfE))));
     case "expand": {
       // The handheld's expand also splits a fraction into partial fractions:
       // over the rationals without a variable (a denominator that doesn't
@@ -1205,21 +1363,39 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
         if (args[1]) return g("partfrac", a0!, a1!);
         const v = mainVar(e);
         if (!v) return g("expand", a0!);
-        return `ifte(size(factors(denom(normal(${a0}))))<=2,propfrac(${a0},${v}),partfrac(${a0},${v}))`;
+        // With decimals partfrac answers in fractions, so a number in front (6·(x−1)) isn't a second factor there.
+        const low = `denom(normal(${a0}))`;
+        return `ifte(size(factors(${hasDecimal(e) ? `primpart(${low})` : low}))<=2,propfrac(${a0},${v}),partfrac(${a0},${v}))`;
       }
+      // Giac leaves a bracket with a decimal in it the first time: x·(0.5·x+0.5).
+      if (e && hasDecimal(e)) return g("expand", g("expand", a0!));
       return g("expand", a0!);
+    }
+    case "polyEval":
+      // Multiplied out, or over one denominator, where there's a name in it.
+      return args.some((x) => mainVar(x)) ? g(args.some(hasDecimal) ? "expand" : "normal", g("polyEval", ...A)) : g("polyEval", ...A);
+    case "propFrac": {
+      // A complex number is its own, and a matrix is done element by element.
+      const e = args[0];
+      let complex = false;
+      if (e) mapAst(e, (x) => (x.k === "sym" && x.name === "i" && (complex = true), x));
+      if (args.length === 1 && e && complex && !mainVar(e)) return g("normal", a0!);
+      if (args.length === 1 && e?.k === "mat") return `[${e.rows.map((r) => `[${r.map((x) => g("propfrac", t(x))).join(",")}]`).join(",")}]`;
+      return g("propfrac", ...A);
     }
     case "polyRoots":
     case "cPolyRoots": {
       const v = a1 ?? "x";
       // A list is the coefficients, highest power first: cPolyRoots({1,0,1}) is x²+1's roots.
       const p = !a1 && args[0] && listy(args[0], s) ? g("poly2symb", a0!, "x") : a0!;
-      const roots = `flatten(map(roots(${p},${v}),r_->seq(r_[0],k_,1,r_[1])))`;
-      if (f === "polyRoots") return `select(r_->im(r_)==0,sort(${roots}))`;
+      // roots() of a polynomial in decimals finds only the real ones.
+      const decimals = f === "cPolyRoots" && args[0] && (hasDecimal(args[0]) || (args[0].k === "call" && args[0].f === "approx"));
+      const roots = decimals ? `map(proot(evalf(${p}),${v}),Z_->ifte(abs(im(Z_))<1e-9*abs(Z_),re(Z_),ifte(abs(re(Z_))<1e-9*abs(Z_),i*im(Z_),Z_)))` : `flatten(map(roots(${p},${v}),R_->seq(R_[0],K_,1,R_[1])))`;
+      if (f === "polyRoots") return `select(R_->im(R_)==0,sort(${roots}))`;
       // By real part, then the size of the imaginary part, then its sign, as the handheld
       // lists them: {0,−i,i}, {−1,−i,i,1}, {−1/2−√3/2·i,−1/2+√3/2·i,1}.
       const less = (x: string) => `abs(evalf(${x}))<=1e-9`;
-      return `sort(${roots},(a_,b_)->evalf(re(a_)-re(b_))< -1e-9 or (${less("re(a_)-re(b_)")} and (evalf(abs(im(a_))-abs(im(b_)))< -1e-9 or (${less("abs(im(a_))-abs(im(b_))")} and evalf(im(a_)-im(b_))<0))))`;
+      return `sort(${roots},(A_,B_)->evalf(re(A_)-re(B_))< -1e-9 or (${less("re(A_)-re(B_)")} and (evalf(abs(im(A_))-abs(im(B_)))< -1e-9 or (${less("abs(im(A_))-abs(im(B_))")} and evalf(im(A_)-im(B_))<0))))`;
     }
     case "intDiv": {
       // The quotient cut toward zero, as the handheld does (intDiv(−7,2) is −3); a decimal keeps its point (3.).
@@ -1251,20 +1427,26 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
         const D = g("diff", asSinCos, ...A.slice(1));
         return g("normal", cosine && !sine ? g("trigcos", D) : sine && !cosine ? g("trigsin", D) : D);
       }
-      return g("regroup", g("diff", ...A));
+      return g("regroup", g("diff", args[0] ? toGiac(overPowerOfE(args[0]), s) : (a0 ?? ""), ...A.slice(1)));
     case "∫":
     case "integral":
-      if (args.length >= 4) return g("integrate", ...A);
-      return g("regroup", g("integrate", ...args.map((x) => toGiac(x, { ...s, rootPowers: true }))));
+      if (args.length >= 4) return g("integrate", between(args[0]!, args[1]!, constantValue(args[2]!), constantValue(args[3]!), s), ...A.slice(1));
+      return g("regroup", g("integrate", ...args.map((x) => toGiac(x, { ...s, rootPowers: true, within: args[1]?.k === "sym" ? args[1].name : undefined }))));
     case "limit":
     case "lim":
-      return g("limit", ...A);
+      // From the right for any number over 0, 2 too.
+      if (args[3] && Number.isFinite(constantValue(args[3]))) A[3] = String(Math.sign(constantValue(args[3])));
+      return args.length >= 3 ? g("limit", between(args[0]!, args[1]!, constantValue(args[2]!), constantValue(args[2]!), s), ...A.slice(1)) : g("limit", ...A);
     case "Σ":
     case "sumSeq":
+      // Of a piecewise, term by term: Giac's sum looks for its limits where the pieces meet, and stops there.
+      if (args.length === 4 && steps(args) <= 1000 && branches(args[0]!)) return g("sum", `seq(${a0},${a1},${a2},${a3})`);
       // A sum to n is factored, as the handheld shows it: k·(k+1)/2.
       return args.slice(1).some(containsSym) && args[3] && containsSym(args[3]) ? g("factor", g("sum", ...A)) : g("sum", ...A);
     case "Π":
     case "prodSeq":
+      // Of a list, each element's own; Giac multiplies the lists as vectors.
+      if (args[0]?.k === "list") return `[${args[0].items.map((x) => g("product", t(x), ...A.slice(1))).join(",")}]`;
       return g("product", ...A);
     case "tangentLine": {
       const [fx, x, at] = [a0!, ...lineAt(args, s)];
@@ -1307,17 +1489,19 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       if (!(args[0] && listy(args[0], s)))
         return listData(args[0], a0!, args[0] && !hasDecimal(args[0]) ? g("exact", g("median", ...A)) : g("median", ...A));
       {
-        const L = a1 ? `flatten(seq(seq((${a0})[k_],j_,1,(${a1})[k_]),k_,0,size(${a0})-1))` : a0!;
+        const L = a1 ? `flatten(seq(seq((${a0})[K_],J_,1,(${a1})[K_]),K_,0,size(${a0})-1))` : a0!;
         return freqSized(A, `(L_->(sort(L_)[floor((size(L_)-1)/2)]+sort(L_)[ceil((size(L_)-1)/2)])/2)(${L})`);
       }
     case "root":
+      // root(16,5) is 2^(4/5), as 16^(1/5) is, where simplify leaves 2^(1/5) four times.
+      if (args.every((x) => x.k === "num" && /^[1-9]\d*$/.test(x.v)) && Number((args[1] as { v?: string } | undefined)?.v) > 2) return `((${a0})^(1/${a1}))`;
       // Giac leaves surd(8,3) as 8^(1/3); the handheld shows 2.
       return g("simplify", g("surd", a0!, a1 ?? "2"));
     // mod(x,0) and remain(x,0) are x; lists and matrices go element by element.
     case "mod":
-      return elementwise("(a_,b_)->when(b_==0,a_,a_-b_*floor(a_/b_))", args, A);
+      return elementwise("(A_,B_)->when(B_==0,A_,A_-B_*floor(A_/B_))", args, A);
     case "remain":
-      return elementwise("(a_,b_)->when(b_==0,a_,a_-b_*trunc(a_/b_))", args, A);
+      return elementwise("(A_,B_)->when(B_==0,A_,A_-B_*trunc(A_/B_))", args, A);
     case "lcm":
       return g("abs", g("lcm", ...A));
     case "sum":
@@ -1378,6 +1562,8 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
         const from = constantValue(args[2]!);
         if (Number.isInteger(from) && from <= 1) return from <= 0 ? "1" : `(1-${g("binomial_cdf", a0!, a1!, "0", "0")})`;
       }
+      // With no bounds, one for each number of successes.
+      if (args.length === 2) return g("seq", g("binomial_cdf", a0!, a1!, "k"), "k", "0", a0!);
       return args.length === 3 ? g("binomial_cdf", a0!, a1!, a2!) : g("binomial_cdf", a0!, a1!, a2!, a3!);
     case "invBinom":
       return g("binomial_icdf", a1!, a2!, a0!);
@@ -1392,6 +1578,11 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       if (infiniteBound(args.slice(1))) return `"Error: Domain error"`;
       return args.length === 2 ? g("geometric_cdf", a0!, a1!) : g("geometric_cdf", a0!, a1!, a2!);
     case "tPdf":
+      // Giac's takes only whole degrees of freedom.
+      if (args[1] && constantValue(args[1]) > 0 && !Number.isInteger(constantValue(args[1]))) {
+        const v = constantValue(args[1]);
+        return `(${(Math.exp(lnGamma((v + 1) / 2) - lnGamma(v / 2)) / Math.sqrt(Math.PI * v)).toPrecision(15)}*(1+(${a0})^2/${v})^(${-(v + 1) / 2}))`;
+      }
       return g("studentd", a1!, a0!);
     case "tCdf":
       return g("student_cdf", a2!, infinite(a0!), infinite(a1!));
@@ -1420,7 +1611,7 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       // 10·√2·√(3t²−30t+100), where Giac's l2norm leaves √(100·t·t+(100−10t)·(100−10t)+…).
       return args[0] && containsSym(args[0]) && !heavy(a0!) ? g("normal", g("l2norm", a0!)) : g("l2norm", a0!);
     case "nInt":
-      return g("evalf", g("integrate", ...A));
+      return g("evalf", args.length >= 4 ? g("integrate", between(args[0]!, args[1]!, constantValue(args[2]!), constantValue(args[3]!), s), ...A.slice(1)) : g("integrate", ...A));
     // nfMin(f,x,a,b): the bounds as Giac's range.
     case "nfMin":
     case "nfMax":
@@ -1439,18 +1630,22 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       // det(m − x·I), the handheld's sign.
       return g("expand", g("det", `(${a0})-(${a1 ?? "x"})*idn(rowdim(${a0}))`));
     case "nDerivative":
-      return g("evalf", g("subst", g("diff", a0!, varOf(args[1], s)), a1 ?? "x"));
+      // Exact where the place is; k!'s slope only has a decimal.
+      return (/!|\bfactorial\b/.test(a0!) ? (t: string) => g("evalf", t) : (t: string) => t)(g("subst", g("diff", a0!, varOf(args[1], s)), a1 ?? "x"));
     case "index": {
       // The handheld counts from 1, Giac from 0. zeros(…)[k] counts in the
       // handheld's ascending order; a matrix's row stays a one-row matrix.
       const x = args[0];
       // A one-row matrix is a flat vector in Giac: q[1,2] is read from [q].
       const row = args.length === 3 && !!x && (rowMatrix(x, s) || (x.k === "sym" && !!s.lists?.has(RENAME_IN[x.name] ?? x.name)));
-      const base = x?.k === "call" && x.f === "zeros" ? g("sort", a0!) : args.length === 3 && vectorCall(x, s) ? asRow(a0!) : row ? `[${a0}]` : x?.k === "sym" || x?.k === "call" ? a0! : `(${a0})`;
+      const base = args.length === 3 && vectorCall(x, s) ? asRow(a0!) : row ? `[${a0}]` : x?.k === "sym" || x?.k === "call" ? a0! : `(${a0})`;
       const at = `${base}[${A.slice(1).map((k) => `(${k})-1`).join(",")}]`;
       const matrixVar = args[0]?.k === "sym" && s.matrices?.has(RENAME_IN[args[0].name] ?? args[0].name);
       return matrixVar && args.length === 2 ? `[${at}]` : at;
     }
+    case "char":
+      // Past ASCII, Giac's char is one byte of the character.
+      return args[0]?.k === "num" && /^\d+$/.test(args[0].v) && Number(args[0].v) > 127 && Number(args[0].v) < 0xd800 ? JSON.stringify(toGiacText(String.fromCharCode(Number(args[0].v)))) : g("char", ...A);
     case "newMat":
       return g("matrix", a0!, a1!);
     case "dim":
@@ -1472,8 +1667,9 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
         };
         const x = args[0];
         const matrix = x && (x.k === "mat" || (x.k === "sym" && s.matrices?.has(RENAME_IN[x.name] ?? x.name)));
-        const r = matrix ? `map(${a0},r_->map(r_,t_->${one("t_")}))` : x && listy(x, s) ? `map(${a0},t_->${one("t_")})` : one(a0!);
-        return a1 ? `evalf(${r})` : r;
+        const r = matrix ? `map(${a0},R_->map(R_,T_->${one("T_")}))` : x && listy(x, s) ? `map(${a0},T_->${one("T_")})` : one(a0!);
+        // Exact mode gives round(1/3,2) as 33/100.
+        return a1 && s.mode !== "exact" ? `evalf(${r})` : r;
       }
     case "cumulativeSum":
       return g("cumSum", ...A);
@@ -1485,21 +1681,21 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
     case "sumIf": {
       if (args.length < 2 || args.length > (f === "countIf" ? 2 : 3)) break;
       const crit = args[1]!;
-      const test = mentionsElement(crit) ? a1! : `q_==(${a1})`;
+      const test = mentionsElement(crit) ? a1! : `Q_==(${a1})`;
       // evalb leaves an undecided test as it is, so only a true one counts. A string
       // against an order test ("abc"<5) is skipped before Giac compares them, which crashes it.
-      const met = (then: string) => `ifte(type(q_)==DOM_STRING and ${mentionsElement(crit) ? 1 : 0},0,ifte(evalb(${test})==1,${then},0))`;
-      if (f === "countIf") return `sum(map(${a0},q_->${met("1")}))`;
-      if (!a2) return `normal(sum(map(${a0},q_->${met("q_")})))`;
-      return `ifte(size(${a0})==size(${a2}),normal(sum(zip((q_,w_)->${met("w_")},${a0},${a2}))),"Error: Sizes do not match")`;
+      const met = (then: string) => `ifte(type(Q_)==DOM_STRING and ${mentionsElement(crit) ? 1 : 0},0,ifte(evalb(${test})==1,${then},0))`;
+      if (f === "countIf") return `sum(map(${a0},Q_->${met("1")}))`;
+      if (!a2) return `normal(sum(map(${a0},Q_->${met("Q_")})))`;
+      return `ifte(size(${a0})==size(${a2}),normal(sum(zip((Q_,W_)->${met("W_")},${a0},${a2}))),"Error: Sizes do not match")`;
     }
     // seqGen(expr, n, u, {n0, nMax}, {first terms}, step): the terms for n = n0, n0+step, … nMax,
     // the first ones given and each after from expr, where u(n−1) is the term before. One Giac
     // program builds the list with n local to it, so a stored n is left as it was.
     case "seqGen": {
       const [expr, v, dep, range, first, step] = args;
-      // A system of sequences ({expr, expr}, {u1, u2}) and CeilingValue aren't done yet.
-      if (!expr || expr.k === "list" || v?.k !== "sym" || dep?.k !== "sym" || range?.k !== "list" || range.items.length !== 2 || args.length > 6)
+      // A system of sequences ({expr, expr}, {u1, u2}) isn't done yet.
+      if (!expr || expr.k === "list" || v?.k !== "sym" || dep?.k !== "sym" || range?.k !== "list" || range.items.length !== 2 || args.length > 7)
         throw new UnsupportedError(f);
       const [n0, nMax] = range.items as [Ast, Ast];
       const by = step ?? num(1);
@@ -1519,12 +1715,22 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       const body = at.reduceRight((text, code, k) => text.replaceAll(`seqat${k}_`, code), t(term));
       const n = t(v);
       const last = `((${t(nMax)})-(${t(n0)}))/(${t(by)})`;
-      return `((L_)->{local k_,${n}; for(k_:=size(L_);k_<=${last};k_++){${n}:=(${t(n0)})+k_*(${t(by)}); L_:=append(L_,${body});} return L_;})(${first ? t(first) : "[]"})`;
+      return `((L_)->{local K_,${n}; for(K_:=size(L_);K_<=${last};K_++){${n}:=(${t(n0)})+K_*(${t(by)}); L_:=append(L_,${body});${args[6] ? ` if(L_[size(L_)-1]>(${t(args[6])})) return left(L_,size(L_)-1);` : ""}} return L_;})(${first ? t(first) : "[]"})`;
     }
     case "ΔList":
     case "deltaList":
       return g("deltalist", ...A);
     // Positions count from 1 on the handheld, from 0 in Giac.
+    // Giac's arg() is a decimal in degrees: angle(1+i) is 45 there.
+    case "angle":
+      if (s.angle === "rad" || args.length !== 1 || containsSym(args[0]!)) break;
+      {
+        const half = s.angle === "deg" ? 180 : 200;
+        return `(Z_->ifte(re(Z_)==0,ifte(im(Z_)==0,0,${half}/2*sign(im(Z_))),atan(im(Z_)/re(Z_))+ifte(evalf(re(Z_))>0,0,ifte(evalf(im(Z_))<0,-${half},${half}))))(${a0})`;
+      }
+    case "shift":
+    case "rotate":
+      return moved(f, a0!, a1 ?? "-1");
     case "mid":
       if (A.length < 2) break;
       return g("mid", a0!, `(${a1})-1`, ...A.slice(2));
@@ -1552,10 +1758,10 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       // non-zero entry. A matrix with names in it keeps Giac's ref: there's no size to compare.
       return (
         `ifte(type(${a0})!=DOM_LIST,ref(${a0}),ifte(type((${a0})[0])!=DOM_LIST or size(lname(${a0}))>0,ref(${a0}),` +
-        `((M_)->{local r_,c_,i_,j_,k_,p_; r_:=rowdim(M_); c_:=coldim(M_); i_:=0; ` +
-        `for(j_:=0;j_<c_ and i_<r_;j_++){ p_:=i_; for(k_:=i_+1;k_<r_;k_++){ if(abs(evalf(M_[k_,j_]))>abs(evalf(M_[p_,j_]))) p_:=k_; } ` +
-        `if(M_[p_,j_]!=0){ if(p_!=i_) M_:=rowSwap(M_,i_,p_); M_[i_]:=normal(M_[i_]/M_[i_,j_]); ` +
-        `for(k_:=i_+1;k_<r_;k_++){ M_[k_]:=normal(M_[k_]-M_[k_,j_]*M_[i_]); } i_:=i_+1; } } return M_; })(${a0})))`
+        `((M_)->{local R_,C_,Ii_,J_,K_,P_; R_:=rowdim(M_); C_:=coldim(M_); Ii_:=0; ` +
+        `for(J_:=0;J_<C_ and Ii_<R_;J_++){ P_:=Ii_; for(K_:=Ii_+1;K_<R_;K_++){ if(abs(evalf(M_[K_,J_]))>abs(evalf(M_[P_,J_]))) P_:=K_; } ` +
+        `if(M_[P_,J_]!=0){ if(P_!=Ii_) M_:=rowSwap(M_,Ii_,P_); M_[Ii_]:=normal(M_[Ii_]/M_[Ii_,J_]); ` +
+        `for(K_:=Ii_+1;K_<R_;K_++){ M_[K_]:=normal(M_[K_]-M_[K_,J_]*M_[Ii_]); } Ii_:=Ii_+1; } } return M_; })(${a0})))`
       );
     case "det":
       if (A.length !== 1) break;
@@ -1573,24 +1779,6 @@ function exactCall(f: string, args: Ast[], ctx: Ctx): string {
       return g("mRow", a0!, a1!, `(${a2})-1`);
     case "mRowAdd":
       return g("mRowAdd", a0!, a1!, `(${a2})-1`, `(${a3})-1`);
-    case "colAugment":
-      // Needs one-row matrices kept as matrices, which this engine flattens to vectors.
-      throw new UnsupportedError(f);
-    case "dominantTerm":
-      // Giac's dominant_term is undef at ±∞; for a polynomial or rational function it's the ratio of leading terms.
-      if (a0 && a1 && a2 && /inf/.test(a2))
-        return g("normal", `lcoeff(numer(${a0}),${a1})/lcoeff(denom(${a0}),${a1})*${a1}^(degree(numer(${a0}),${a1})-degree(denom(${a0}),${a1}))`);
-      break;
-    case "centralDiff": {
-      // centralDiff(f, x=a[, h]): the symmetric difference quotient, h 0.001 by default, as the handheld.
-      const at = args[1];
-      if (a0 && at?.k === "bin" && at.op === "=") {
-        const [x, v] = [toGiac(at.a, s), toGiac(at.b, s)];
-        const h = a2 ?? "0.001";
-        return g("evalf", `(subst(${a0},${x},(${v})+(${h}))-subst(${a0},${x},(${v})-(${h})))/(2*(${h}))`);
-      }
-      break;
-    }
   }
   const renamed = RENAME_FN[f];
   if (renamed) return g(renamed, ...A);
@@ -1664,8 +1852,8 @@ function elementwise(fn: string, args: Ast[], A: string[]): string {
   const [a, b] = A;
   const many = (t?: Ast) => t?.k === "list" || t?.k === "mat";
   if (many(x) && many(y)) return `zip(${fn},${a},${b})`;
-  if (many(x)) return `map(${a},t_->(${fn})(t_,${b}))`;
-  if (many(y)) return `map(${b},t_->(${fn})(${a},t_))`;
+  if (many(x)) return `map(${a},T_->(${fn})(T_,${b}))`;
+  if (many(y)) return `map(${b},T_->(${fn})(${a},T_))`;
   return `(${fn})(${a},${b})`;
 }
 
@@ -1699,7 +1887,7 @@ function decimalFraction(v: string): string {
  * names back and stores the result; this plain form is the fallback.
  */
 function defineGiac(lhs: Ast, rhs: Ast, s: Ctx): string {
-  return `${toGiac(lhs, s)}:=${toGiac(rhs, s)}`;
+  return `${toGiac(lhs, s)}:=${toGiac(rhs, { ...s, halfTurn: HALF_TURN })}`;
 }
 
 /** A number written with digits, π, ℯ, √ and + − × ÷ ^ (NaN for anything else). */
@@ -1722,6 +1910,27 @@ function constantValue(a: Ast): number {
   }
 }
 
+/**
+ * An integrand between two numbers, or a limit's expression near one: a
+ * piecewise with nothing there for some x outside them (3/4·(1−x²),−1≤x≤1
+ * from −1 to 1) is defined where it counts, and undef anywhere in it would
+ * make Giac's whole answer undef.
+ */
+const between = (e: Ast, x: Ast, a: number, b: number, s: Ctx): string =>
+  toGiac(e, x.k === "sym" && Number.isFinite(a) && Number.isFinite(b) ? { ...s, inside: { v: x.name, lo: Math.min(a, b), hi: Math.max(a, b) } } : s);
+
+/** How many terms a sum between two whole numbers has; NaN for any other. */
+const steps = (args: Ast[]): number => {
+  const [from, to] = [constantValue(args[2]!), constantValue(args[3]!)];
+  return Number.isInteger(from) && Number.isInteger(to) && to >= from ? to - from + 1 : NaN;
+};
+/** Whether an expression has a piecewise in it, or a function that may be one. */
+const branches = (e: Ast): boolean => {
+  let found = false;
+  mapAst(e, (x) => (x.k === "call" && (x.f === "piecewise" || x.f === "when" || !isCommand(x.f)) && (found = true), x));
+  return found;
+};
+
 type Piece = { value: Ast; lo?: { at: Ast; n: number; closed: boolean }; hi?: { at: Ast; n: number; closed: boolean } };
 
 /**
@@ -1731,7 +1940,10 @@ type Piece = { value: Ast; lo?: { at: Ast; n: number; closed: boolean }; hi?: { 
  * (∫ over −∞..∞ is undef; solve(g(x)=2,x) is false); with one comparison
  * per piece they can. Only for pieces that are intervals of one variable
  * with number ends that don't overlap; anything else is left as written.
- * format's piecewiseBack shows the chain as intervals again.
+ * format's piecewiseBack shows the chain as intervals again. Pieces that
+ * leave no gap (x²,x<0 and 2x,x≥0) end with the last one again as the
+ * otherwise value, which none of them needs: an undef there makes Giac's ∫,
+ * limit and value at a point undef.
  */
 function orderedPiecewise(args: Ast[], s: Ctx): string | null {
   const REL = ["<", "≤", ">", "≥"];
@@ -1767,15 +1979,22 @@ function orderedPiecewise(args: Ast[], s: Ctx): string | null {
   };
   const pieces: Piece[] = [];
   for (let i = 0; i + 1 < args.length; i += 2) {
-    const p: Piece = { value: args[i]! };
-    if (!interval(args[i + 1]!, p)) return null;
-    pieces.push(p);
+    for (const c of eitherOf(args[i + 1]!)) {
+      const p: Piece = { value: args[i]! };
+      if (!interval(c, p)) return null;
+      pieces.push(p);
+    }
   }
-  if (!v || !pieces.some((p) => p.lo && p.hi)) return null;
-  const otherwise = args.length % 2 ? toGiac(args[args.length - 1]!, s) : "undef";
+  if (!v) return null;
+  const otherwise = args.length % 2 ? toGiac(args[args.length - 1]!, s) : s.within === v ? NO_PIECE : "undef";
   pieces.sort((p, q) => (p.lo?.n ?? -Infinity) - (q.lo?.n ?? -Infinity));
   const X = toGiac(sym(v), s);
   const out: string[] = [];
+  const twoSided = s.within === v || pieces.some((p) => p.lo && p.hi);
+  const within = s.inside?.v === v ? s.inside : undefined;
+  // The otherwise value for a gap: 0 for one that is no part of the integral, or not at the limit's point.
+  const missing = (from: number, to: number): string =>
+    otherwise === "undef" && within && (within.lo === within.hi ? within.hi < from || within.lo > to : from === to || within.hi <= from || within.lo >= to) ? "0" : otherwise;
   let cursor = -Infinity;
   let cursorClosed = true;
   for (const [i, p] of pieces.entries()) {
@@ -1783,17 +2002,25 @@ function orderedPiecewise(args: Ast[], s: Ctx): string | null {
     const hi = p.hi?.n ?? Infinity;
     if (lo > hi || lo < cursor || (lo === cursor && lo !== -Infinity && cursorClosed && p.lo?.closed)) return null;
     // The gap below this piece, if there is one, takes the otherwise value.
-    if (p.lo && (lo > cursor || (!cursorClosed && !p.lo.closed))) out.push(`${X}${p.lo.closed ? "<" : "<="}${toGiac(p.lo.at, s)}`, otherwise);
+    if (p.lo && (lo > cursor || (!cursorClosed && !p.lo.closed))) {
+      if (!twoSided && !within) return null;
+      out.push(`${X}${p.lo.closed ? "<" : "<="}${toGiac(p.lo.at, s)}`, missing(cursor, lo));
+    }
     if (!p.hi) {
       if (i !== pieces.length - 1) return null;
-      out.push(toGiac(p.value, s));
+      const last = toGiac(p.value, s);
+      if (p.lo) out.push(`${X}${p.lo.closed ? ">=" : ">"}${toGiac(p.lo.at, s)}`, last);
+      // x²,x≥0 and then x,x<0, as typed.
+      if (out.length === 4 && p.value === args[0]) return g("piecewise", out[2]!, last, out[0]!, out[1]!, out[1]!);
+      out.push(last);
       return g("piecewise", ...out);
     }
     out.push(`${X}${p.hi.closed ? "<=" : "<"}${toGiac(p.hi.at, s)}`, toGiac(p.value, s));
     cursor = hi;
     cursorClosed = p.hi.closed;
   }
-  out.push(otherwise);
+  if (!twoSided && !within) return null;
+  out.push(missing(cursor, Infinity));
   return g("piecewise", ...out);
 }
 
@@ -1815,12 +2042,37 @@ export function defineParts(input: Ast, s: Ctx): DefineParts | null {
   const params = lhs.args.map((p) => (p as { name: string }).name);
   const names: Record<string, string> = {};
   const body = mapAst(rhs, (y) => {
-    if (y.k !== "sym" || y.name in SYMS || y.name === "") return y;
+    // A unit isn't a variable: held, it came back as "_m_q_".
+    if (y.k !== "sym" || y.name in SYMS || y.name === "" || isUnitName(y.name)) return y;
     const giacName = RENAME_IN[y.name] ?? y.name;
     const held = params.includes(y.name) ? `${giacName}_p_` : `${giacName}_q_`;
     names[held] = giacName;
     return sym(held);
   });
   const head: Ast = { ...lhs, args: lhs.args.map((p) => sym(`${RENAME_IN[(p as { name: string }).name] ?? (p as { name: string }).name}_p_`)) };
-  return { head: toGiac(head, s), body: toGiac(body, s), names };
+  // Held too, as the body is worked out before it's stored.
+  names.Turn_q_ = HALF_TURN;
+  return { head: toGiac(head, s), body: toGiac(body, { ...s, halfTurn: "Turn_q_" }), names };
+}
+
+/**
+ * shift() and rotate(): a whole number's bits move left by n (right for a
+ * negative n, and by one without it) in a 64-bit word with a sign, so
+ * shift(41,3) is 328 and rotate(1,−1) is −2^63, and what a list or a string
+ * lets go is filled with undef or a space (checked on a real CX II CAS).
+ * Giac's own go the other way for numbers.
+ */
+function moved(f: "shift" | "rotate", of: string, n: string): string {
+  const word = "2^64";
+  const signed = (m: string) => `(M_->ifte(M_>=2^63,M_-${word},M_))(${m})`;
+  const under = (m: string) => `(${m}-${word}*floor((${m})/${word}))`;
+  const number =
+    f === "shift"
+      ? `ifte(N_<0,floor(L_/2^(-N_)),${signed(under("(L_*2^N_)"))})`
+      : `(U_->(K_->${signed(under("(U_*2^K_+floor(U_/2^(64-K_)))"))})(N_-64*floor(N_/64)))(${under("L_")})`;
+  const rest = "min(abs(N_),size(L_))";
+  const list = "seq(ifte(J_+N_<0 or J_+N_>=size(L_),undef,L_[J_+N_]),J_,0,size(L_)-1)";
+  const text = `(R_->ifte(N_<0,char(seq(32,J_,1,R_))+mid(L_,0,size(L_)-R_),mid(L_,R_)+char(seq(32,J_,1,R_))))(${rest})`;
+  const other = f === "rotate" ? "rotate(L_,N_)" : `ifte(type(L_)==DOM_STRING,${text},ifte(type(L_)==DOM_LIST,${list},ifte(evalf(L_)-evalf(L_)==0 and im(L_)==0 and type(evalf(L_))==DOM_FLOAT,error("Wrong kind of input"),shift(L_,N_))))`;
+  return `((L_,N_)->ifte(type(L_)==DOM_INT and type(N_)==DOM_INT,${number},${other}))(${of},${n})`;
 }

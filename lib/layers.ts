@@ -5,6 +5,11 @@ export interface Layer {
   traps?: boolean;
   /** False for a layer that ignores Escape, so the key reaches the one below. */
   escape?: boolean;
+  /**
+   * Axiom: false for a layer focus never moves into (a tooltip). What it's about
+   * stays the panel's below: a tooltip on a dialog's last button let Tab out of the dialog.
+   */
+  focus?: boolean;
 }
 
 const stack: Layer[] = [];
@@ -46,10 +51,10 @@ export function ownsEscape(layer: Layer, event: KeyboardEvent) {
   return owner === layer;
 }
 
-/** Whether `target` sits in a layer opened on top of `layer`. */
+/** Whether `target` sits in a layer opened on top of `layer` that focus can be in. */
 export function inLayerAbove(layer: Layer, target: Node) {
   const index = stack.indexOf(layer);
-  return stack.slice(index + 1).some((above) => above.contains(target));
+  return stack.slice(index + 1).some((above) => above.focus !== false && above.contains(target));
 }
 
 /** Whether a focus trap is open on top of `layer`; stray focus is that one's to pull back. */

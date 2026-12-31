@@ -21,7 +21,9 @@ import { Tooltip } from "@/components/motion/tooltip";
 import { cn } from "@/lib/utils";
 import { cue } from "../../sound";
 import { toast } from "../../toast";
+import * as files from "../../files/store";
 import type { Entry } from "../../link/navnet";
+import { replaceQuestion } from "../../link/seen";
 import type { HandheldApi, HandheldLink } from "../api";
 import { baseName, batteryNote, crumbs, eta, isDoc, joinPath, parentPath, size, speed, warnRoom } from "./logic";
 import { Preview } from "./preview";
@@ -160,25 +162,27 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
       return on ? c.filter((x) => x !== e.name) : [...c, e.name];
     });
 
-  /** Everything a send should know before a byte goes: room, a name clash, a low battery. */
-  const ready = async (name: string, bytes: number) => {
+  /** Everything a send should know before a byte goes: room, what's there already, a low battery. */
+  const ready = async (target: string, bytes: number) => {
     const info = await link.refresh().catch(() => link.info);
     const why = warnRoom(info.storage.free, bytes);
     if (why) {
       toast.error(why);
       return false;
     }
-    if (items?.some((e) => !e.dir && e.name.toLowerCase() === name.toLowerCase()) && !window.confirm(`${name} is already here. Replace it?`)) return false;
+    const ask = await replaceQuestion(link, target, await files.all());
+    if (ask && !window.confirm(ask)) return false;
     const note = batteryNote(info.battery, info.charging, bytes);
     if (note) toast(note);
     return true;
   };
 
-  const send = async (name: string, bytes: Uint8Array, warn?: string | null) => {
+  const send = async (name: string, bytes: Uint8Array, warn?: string | null, from?: string) => {
     const ext = link.info.ext.file || "tns";
     const target = joinPath(dir, /\.\w+$/.test(name) ? name : `${name}.${ext}`);
-    if (!(await ready(baseName(target), bytes.length))) return false;
+    if (!(await ready(target, bytes.length))) return false;
     await run(`Sending ${baseName(target)}`, (p) => link.write(target, bytes, p));
+    if (from && !warn) await files.sentToHandheld(link, from, target, bytes);
     toast.success(`Sent ${baseName(target)}`);
     if (warn) toast(warn);
     await load(dir);
@@ -186,9 +190,9 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
   };
 
   const sendOpen = async () => {
-    const out = api.outgoing();
+    const out = await api.outgoing();
     if (!out) return toast("Open a document first.");
-    await send(out.name, out.bytes, out.warn);
+    await send(out.name, out.bytes, out.warn, out.path);
   };
 
   const sendFiles = async (list: File[]) => {
@@ -211,7 +215,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
     if (!isDoc(e)) return toast(`${e.name} isn't a document Axiom can open.`);
     const p = joinPath(dir, e.name);
     const bytes = await run(`Opening ${e.name}`, (pr) => link.read(p, pr));
-    await api.openDoc(p, bytes);
+    await api.openDoc(p, bytes, e.date);
   };
 
   const keep = async () => {
@@ -247,7 +251,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
     for (const e of was) {
       if (stopped()) break;
       const p = joinPath(dir, e.name);
-      await run(`Deleting ${e.name}`, async () => (e.dir ? link.rmdir(p) : link.remove(p)));
+      await run(`Deleting ${e.name}`, () => files.deleteOnHandheld(link, p, e.dir));
     }
     cue("close");
     toast.success(was.length === 1 ? `Deleted ${was[0]!.name}` : `Deleted ${was.length} items`);
@@ -258,16 +262,23 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
   const paste = async () => {
     if (!clip) return;
     start();
+    // A name already taken gets a number, as in My Documents, so nothing there is ever replaced.
+    const taken = new Set((await link.list(dir)).map((e) => e.name.toLowerCase()));
     for (const from of clip.paths) {
       if (stopped()) break;
-      const to = joinPath(dir, baseName(from));
-      if (to === from) continue;
-      await run(`${clip.cut ? "Moving" : "Copying"} ${baseName(from)}`, async () => (clip.cut ? link.rename(from, to) : link.copy(from, to)));
+      if (clip.cut && parentPath(from) === dir) continue;
+      const name = files.freeIn(taken, baseName(from));
+      taken.add(name.toLowerCase());
+      const to = joinPath(dir, name);
+      await run(`${clip.cut ? "Moving" : "Copying"} ${baseName(from)}`, () => (clip.cut ? files.renameOnHandheld(link, from, to) : link.copy(from, to)));
     }
     if (clip.cut) setClip(null);
     toast.success(`${clip.cut ? "Moved" : "Copied"} into ${dir === "/" ? "Documents" : baseName(dir)}`);
     await load(dir);
   };
+
+  /** Says why something didn't work, and shows the folder as it is now. */
+  const told = (p: Promise<unknown>) => void p.catch((e: unknown) => (toast.error((e as Error).message), load(dir)));
 
   const keys = (ev: React.KeyboardEvent) => {
     if (ask || !items) return;
@@ -279,7 +290,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
         setChosen([next.name]);
       }
     } else if (ev.key === "a" && (ev.ctrlKey || ev.metaKey)) setChosen(items.map((e) => e.name));
-    else if (ev.key === "Enter" && one) void open(one);
+    else if (ev.key === "Enter" && one) told(open(one));
     else if (ev.key === "Backspace" && dir !== "/") setDir(parentPath(dir));
     else if (ev.key === "Delete" && picked.length) bin.current?.querySelector("button")?.click();
     else if (ev.key === "F2" && one) setAsk({ kind: "rename", value: one.name.replace(/\.\w+$/, "") });
@@ -329,7 +340,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
           ev.preventDefault();
           setOver(false);
           const dropped = [...ev.dataTransfer.files].filter((f) => /\.(tns|py)$/i.test(f.name));
-          if (dropped.length) void sendFiles(dropped);
+          if (dropped.length) told(sendFiles(dropped));
           else toast("Drop .tns or .py files here to send them.");
         }}
         className={cn(
@@ -350,7 +361,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
                 role="option"
                 aria-selected={on}
                 onClick={(ev) => choose(e, ev.shiftKey)}
-                onDoubleClick={() => void open(e)}
+                onDoubleClick={() => told(open(e))}
                 className={cn("group flex cursor-default items-center gap-2 px-2.5 py-1.5 text-sm", on ? "bg-white/[0.07]" : "hover:bg-white/[0.03]")}
               >
                 <span onClick={(ev) => ev.stopPropagation()}>
@@ -387,10 +398,12 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
             const name = ask.value.trim();
             setAsk(null);
             if (!name || /[/\\]/.test(name)) return;
-            if (ask.kind === "mkdir") void run(`Making ${name}`, () => link.mkdir(joinPath(dir, name))).then(() => load(dir));
+            if (ask.kind === "mkdir") told(run(`Making ${name}`, () => link.mkdir(joinPath(dir, name))).then(() => load(dir)));
             else if (one) {
               const ext = !one.dir && !/\.\w+$/.test(name) ? (one.name.match(/\.\w+$/) ?? [""])[0]! : "";
-              void run(`Renaming ${one.name}`, () => link.rename(joinPath(dir, one.name), joinPath(dir, name + ext))).then(() => load(dir));
+              told(
+                run(`Renaming ${one.name}`, () => files.renameOnHandheld(link, joinPath(dir, one.name), joinPath(dir, name + ext))).then(() => load(dir)),
+              );
             }
           }}
         >
@@ -411,13 +424,13 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
       <MovingBar moving={moving} onStop={stop} />
 
       <div className="flex flex-wrap items-center gap-0.5">
-        <Button size="sm" disabled={!one} onClick={() => one && void open(one)}>
+        <Button size="sm" disabled={!one} onClick={() => one && told(open(one))}>
           Open
         </Button>
-        <Icon label="Copy to My Documents" onClick={() => void keep()} disabled={!picked.some(isDoc)}>
+        <Icon label="Copy to My Documents" onClick={() => told(keep())} disabled={!picked.some(isDoc)}>
           <FolderSymlink />
         </Icon>
-        <Icon label="Save to the computer" onClick={() => void download()} disabled={!picked.some((e) => !e.dir)}>
+        <Icon label="Save to the computer" onClick={() => told(download())} disabled={!picked.some((e) => !e.dir)}>
           <Send className="rotate-90" />
         </Icon>
         <span className="mx-1 h-4 w-px bg-white/10" aria-hidden />
@@ -441,7 +454,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
         >
           <Scissors />
         </Icon>
-        <Icon label={clip ? `Paste ${clip.paths.length} here` : "Paste"} onClick={() => void paste()} disabled={!clip}>
+        <Icon label={clip ? `Paste ${clip.paths.length} here` : "Paste"} onClick={() => told(paste())} disabled={!clip}>
           <ClipboardPaste />
         </Icon>
         <span className="flex-1" />
@@ -461,7 +474,7 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-2.5">
-        <Button size="sm" variant="secondary" onClick={() => void sendOpen()} disabled={Boolean(moving)}>
+        <Button size="sm" variant="secondary" onClick={() => told(sendOpen())} disabled={Boolean(moving)}>
           <Upload size={14} aria-hidden />
           Send open document
         </Button>
@@ -480,14 +493,14 @@ export function FilesTab({ api, link, setBusy }: { api: HandheldApi; link: Handh
         aria-label="Choose files"
         multiple
         hidden
-        onChange={async (ev) => {
-          const files = [...(ev.target.files ?? [])];
+        onChange={(ev) => {
+          const picks = [...(ev.target.files ?? [])];
           ev.target.value = "";
-          await sendFiles(files);
+          told(sendFiles(picks));
         }}
       />
 
-      <Preview entry={peek} path={peek ? joinPath(dir, peek.name) : null} link={link} onClose={() => setPeek(null)} onOpen={(p, bytes) => void api.openDoc(p, bytes)} />
+      <Preview entry={peek} path={peek ? joinPath(dir, peek.name) : null} link={link} onClose={() => setPeek(null)} onOpen={(p, bytes, date) => void api.openDoc(p, bytes, date)} />
     </div>
   );
 }

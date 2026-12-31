@@ -234,7 +234,7 @@ export default function ReadAloud({ surface, setSurface, host }: AddonProps) {
                           transition={{ type: "spring", stiffness: 500, damping: 40 }}
                         />
                       )}
-                      <span className={`relative block rounded-lg px-2 py-1 text-sm leading-relaxed ${i === at ? "text-foreground" : i < (at ?? 0) ? "text-muted-foreground/55" : "text-muted-foreground"}`}>{line}</span>
+                      <span className={`relative block rounded-lg px-2 py-1 text-sm leading-relaxed ${i < (at ?? 0) ? "text-muted-foreground" : "text-foreground"}`}>{line}</span>
                     </li>
                   ))}
                 </ol>

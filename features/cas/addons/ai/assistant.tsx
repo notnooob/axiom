@@ -584,9 +584,10 @@ function toolSubject(name: string, input: Record<string, unknown> | undefined): 
     }
     case "analyze_graph": {
       // "minimum of f1 on [0, 3]", "intersection of f1 and f2 on [−1, 2]", "dy/dx of f1 at x = 2".
-      const f = `f${a.fn ?? ""}`;
+      const of = (n: unknown, member: unknown) => `f${n ?? ""}${member !== undefined ? `_${member}` : ""}`;
+      const f = of(a.fn, a.member);
       if (a.type === "dydx") return `dy/dx of ${f}${a.x !== undefined ? ` at x = ${a.x}` : ""}`;
-      const what = a.type === "intersection" ? `intersection of ${f}${a.other !== undefined ? ` and f${a.other}` : ""}` : `${a.type ?? ""} of ${f}`;
+      const what = a.type === "intersection" ? `intersection of ${f}${a.other !== undefined ? ` and ${of(a.other, a.otherMember)}` : ""}` : `${a.type ?? ""} of ${f}`;
       return a.lower !== undefined && a.upper !== undefined ? `${what} on [${a.lower}, ${a.upper}]` : what;
     }
     case "construct_geometry": {
@@ -1708,7 +1709,7 @@ export const AssistantChat = React.memo(function AssistantChat({
       ...(note ? { note } : {}),
       ...(prefs ? { preferences: prefs } : {}),
     };
-    const context = contextBlock(state, s.view === "doc" ? pageContent(s.doc, s.doc.active, s.geoValues) : null);
+    const context = contextBlock(state, s.view === "doc" ? pageContent(s.doc, s.doc.active, s.geoValues, s.settings) : null);
     clearError();
     void sendMessage({ text: text.trim(), files, metadata: { context, ...(mode !== "solve" ? { mode } : {}) } });
     // Their message comes into view, and the chat follows the reply from there, even if they'd scrolled up.

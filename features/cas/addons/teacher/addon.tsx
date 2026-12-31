@@ -33,7 +33,7 @@ import { engineUp, sameAnswer } from "../kit/check";
 import { escapeHtml, printHtml } from "../kit/files";
 import { LinearMath, mathmlOf } from "../kit/math";
 import { AddonPanel } from "../kit/panel";
-import { fingerprint, isMathsAnswer, migrateQuiz, optionText, quizLink, readReport, type Item, type Kind, type Quiz, type Report, type Work } from "./quiz";
+import { ANGLES, angleOf, fingerprint, hasAngles, isMathsAnswer, migrateQuiz, optionText, quizLink, readReport, type Item, type Kind, type Quiz, type Report, type Work } from "./quiz";
 import { StudentQuiz } from "./student";
 
 const START: Quiz = { title: "Quiz", items: [{ id: 1, kind: "answer", q: "", a: "" }] };
@@ -90,6 +90,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
   const changeKind = (i: Item, kind: Kind) =>
     edit(i.id, {
       kind,
+      unit: undefined,
       ...(kind === "choice" ? { options: i.options?.length ? i.options : ["", ""], correct: Math.min(i.correct ?? 0, 5), a: undefined } : {}),
       ...(kind === "bool" ? { correct: Math.min(i.correct ?? 0, 1), options: undefined, a: undefined } : {}),
       ...(kind === "answer" ? { a: i.a ?? "", options: undefined, correct: undefined } : {}),
@@ -107,7 +108,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
     const list = quiz.items
       .map((i) => {
         const options = i.kind === "choice" || i.kind === "bool" ? (i.kind === "bool" ? ["True", "False"] : (i.options ?? [])).filter((o) => o.trim()) : [];
-        const body = `<div class="q">${escapeHtml(i.q)}</div>`;
+        const body = `<div class="q">${escapeHtml(i.unit ? `${i.q} (${ANGLES[i.unit]})` : i.q)}</div>`;
         const choice = options.length ? `<ol type="A" class="opts">${options.map((o) => `<li>${escapeHtml(o)}</li>`).join("")}</ol>` : "";
         const space = !withAnswers && (i.kind === "answer" || i.kind === "work") ? '<span class="blank"></span>' : "";
         const key = withAnswers
@@ -151,7 +152,9 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
           setAdding("idle");
           return;
         }
-        auto[item.id] = await sameAnswer(h.evaluate, given.v, item.a);
+        const right = await sameAnswer(h.evaluate, given.v, item.a, angleOf(item));
+        // One the engine can't mark (it stores something, say) is the teacher's to read, not wrong.
+        if (right !== null) auto[item.id] = right;
       }
     }
     const next = [...students, { code, report, auto, manual: {} }];
@@ -297,6 +300,19 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
                         <LinearMath text={i.a} />
                       </div>
                     )}
+                    {hasAngles(i) && (
+                      <div role="group" aria-label={`Question ${n + 1} angles`} className="grid gap-1 rounded-lg bg-white/[0.02] px-2 py-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="mr-auto text-xs font-medium">Angles in</p>
+                          {(["rad", "deg"] as const).map((u) => (
+                            <Button key={u} size="sm" variant={angleOf(i) === u ? "primary" : "secondary"} className="h-7 rounded-full px-2.5 text-[12px]" aria-pressed={angleOf(i) === u} onClick={() => (cue("select"), edit(i.id, { unit: u }))}>
+                              {u === "rad" ? "Radians" : "Degrees"}
+                            </Button>
+                          ))}
+                        </div>
+                        {!angleOf(i) && <p className="text-[12px] leading-relaxed text-muted-foreground">Choose one, or an answer that depends on it is left for you to mark.</p>}
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.02] px-2 py-1.5">
                       <div className="min-w-0">
                         <p className="text-xs font-medium">Needs working</p>
@@ -342,7 +358,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
                       <Switch checked={Boolean(quiz.lock)} onCheckedChange={(v) => (cue("toggle", { direction: v ? "forward" : "back" }), setQuiz({ ...quiz, lock: v }))} ariaLabel="Lock the calculator" />
                     </div>
                     <div className="grid gap-1.5">
-                      <code className="max-h-16 overflow-y-auto rounded-lg bg-black/25 p-2 font-mono text-[12px] leading-relaxed break-all text-muted-foreground">{url}</code>
+                      <code className="max-h-16 overflow-y-auto rounded-lg bg-background/60 p-2 font-mono text-[12px] leading-relaxed break-all text-muted-foreground">{url}</code>
                       <div className="flex flex-wrap items-center gap-2">
                         <CopyButton value={() => url} showLabel disabled={!items.length} labels={{ copy: "Copy quiz link" }} onCopy={() => cue("success", { emphasis: "subtle" })} />
                         <span className="text-[12px] text-muted-foreground">Students need Teacher Kit: opening the link offers it.</span>
@@ -355,7 +371,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
           </>
         ) : (
           <>
-            <p className="text-sm text-muted-foreground">Paste the code a student sends. Choices and maths answers are marked here; anything typed as prose, and all working, is yours to mark.</p>
+            <p className="text-sm text-muted-foreground">Paste the code a student sends. Choices and maths answers are marked here. Working, prose, and an answer the engine can't compare are yours to mark.</p>
             <Input aria-label="Student's code" placeholder="A1.…" value={paste} onChange={setPaste} spellCheck={false} className="font-mono text-xs" />
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="primary" size="md" className="rounded-full" disabled={!paste.trim() || !items.length || adding === "loading"} onClick={() => void addStudent()}>
@@ -372,7 +388,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
             </div>
 
             {students.length ? (
-              <div className="grid gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 {students.map((s) => {
                   const open = expanded === s.code;
                   const score = scoreOf(s);
@@ -402,7 +418,7 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
                             initial={{ opacity: 0, y: -4 }}
                             animate={{ opacity: 1, y: 0, transition: { duration: 0.18, ease: [0.23, 1, 0.32, 1] } }}
                             exit={{ opacity: 0, transition: { duration: 0.1 } }}
-                            className="grid gap-2"
+                            className="grid grid-cols-1 gap-2"
                           >
                             <Input label="Their name" value={s.report.name} onChange={(v) => rename(s.code, v)} data-cuelume-type />
                             {quiz.items.map((i, n) => {
@@ -501,11 +517,11 @@ function TeacherPanel({ surface, setSurface, host }: Pick<AddonProps, "surface" 
 /** The lines a student sent: a calculator entry, or a page's content under its label. */
 function WorkLines({ work }: { work: Work[] }) {
   return (
-    <div className="grid max-h-40 gap-1 overflow-y-auto rounded-lg bg-black/25 p-2 font-mono text-[12px] leading-relaxed text-neutral-300">
+    <div className="grid max-h-40 gap-1 overflow-y-auto rounded-lg bg-background/60 p-2 font-mono text-[12px] leading-relaxed text-foreground/85">
       {work.map((w, k) =>
         w.p ? (
           <div key={k} className="border-t border-white/[0.06] pt-1 first:border-0 first:pt-0">
-            <p className="text-[12px] tracking-[0.06em] text-neutral-500 uppercase">{w.i}</p>
+            <p className="text-[12px] tracking-[0.06em] text-muted-foreground uppercase">{w.i}</p>
             <pre className="whitespace-pre-wrap">{w.o}</pre>
           </div>
         ) : (

@@ -21,6 +21,12 @@ export async function writeToDisk(handle: FileSystemFileHandle, bytes: Uint8Arra
   if (typeof h.createWritable !== "function") return "denied";
   const mode = { mode: "readwrite" as const };
   if ((await h.queryPermission?.(mode)) !== "granted" && (await h.requestPermission?.(mode)) !== "granted") return "denied";
+  await writeBytes(h, bytes);
+  return "written";
+}
+
+/** Write the file whole: the browser swaps it in as it closes, so one cut short leaves the old contents. */
+export async function writeBytes(h: FileSystemFileHandle, bytes: Uint8Array): Promise<void> {
   const w = await h.createWritable();
   try {
     await w.write(bytes as BlobPart);
@@ -29,5 +35,4 @@ export async function writeToDisk(handle: FileSystemFileHandle, bytes: Uint8Arra
     throw err;
   }
   await w.close();
-  return "written";
 }

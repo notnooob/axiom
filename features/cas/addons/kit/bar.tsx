@@ -64,9 +64,9 @@ export function AddonBar({
                     if (e.button === 0) drag.start(e);
                   }}
                   style={{ touchAction: "none" }}
-                  className="group flex h-5 w-full cursor-grab items-center justify-center rounded-t-2xl text-neutral-600 transition-colors active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50 disabled:opacity-50 disabled:pointer-events-none"
+                  className="group flex h-5 w-full cursor-grab items-center justify-center rounded-t-2xl transition-colors active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/50 disabled:opacity-50 disabled:pointer-events-none"
                 >
-                  <span aria-hidden className="h-[3px] w-9 rounded-full bg-neutral-600 transition-colors group-hover:bg-neutral-400 motion-reduce:transition-none" />
+                  <span aria-hidden className="h-[3px] w-9 rounded-full bg-neutral-500 transition-colors group-hover:bg-neutral-400 motion-reduce:transition-none" />
                 </button>
               )}
               {children}

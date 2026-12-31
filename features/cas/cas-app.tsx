@@ -32,19 +32,19 @@ import { textBoxKey } from "./text-box";
 import { historySaid, markSaid, menuSaid, pageSaid, toolSaid, wizardSaid } from "./a11y";
 import { calcKey, isTemplateWizard, mathActionEdit, wizardInsert, wizardLinear } from "./calculator/calc-keys";
 import { CalculatorApp } from "./calculator/calculator-app";
-import { CasEngine, definedFunctions, definedNames, type EngineProgress, type EngineStatus } from "./engine/client";
+import { CasEngine, definedFunctions, definedNames, definitionsFor, type EngineProgress, type EngineStatus } from "./engine/client";
 import { definedSources, readDefinition } from "./engine/program";
 import { fillRegion, groupIndex, groupWithNext, LAYOUTS, moveSplit, nextRegion, selectLayout, splitWith, swapApp, ungroup, unitOf, units } from "./state/layout";
 import { deletePage, deleteProblem, movePage, renameProblem } from "./state/pages";
 import { changesContent } from "./state/dirty";
-import { storedValueKey, storesToValue, withStoredValues } from "./tns/sym";
+import { listDigits, listVars, storedValueKey, storesToValue, withStoredValues } from "./tns/sym";
 import { LayoutFrame } from "./screen/layout-frame";
 import { PageSorter } from "./screen/page-sorter";
 import { libraryDefinition, loadLibraries } from "./files/library";
-import { DEFAULT_SETTINGS, evaluate, withAnswer, type Settings } from "./engine/evaluate";
+import { DEFAULT_SETTINGS, evaluate, withAnswer, type Giac, type Settings } from "./engine/evaluate";
 import type { ProgramIO } from "./engine/eval-program";
 import { formatFloat, unrounded } from "./engine/format";
-import { analyze, valueAt } from "./graphs/analyze";
+import { analyze, conicOf, followMarks, slopeMark, valueAt } from "./graphs/analyze";
 import {
   graphKey,
   nextFree,
@@ -61,6 +61,7 @@ import {
   rowOf,
   startZoomAt,
   startZoomBox,
+  placeValue,
   zoomBoxAt,
   openRelation,
   startTool,
@@ -73,20 +74,24 @@ import { FunctionTable } from "./table/function-table";
 import * as fnt from "./table/fn-table";
 import type { FnTableState, TableFn } from "./table/fn-table";
 import { columnMenu, tableContextMenu } from "./table/table-menu";
-import { deDefinition, fnBody, pageDefinitions, polarXY } from "./graphs/definitions";
+import { undrawnTruth } from "./engine/truth";
+import { curveVariables } from "./graphs/variables";
+import { curveDefinition, curveSettings, deBody, deDefinition, fnBody, listDefinition, pageDefinitions, polarXY, sequenceCalls, sequenceDefinition } from "./graphs/definitions";
+import { graphName, graphsOf } from "./graphs/family";
 import { recognise } from "./graphs/mathdraw";
 import { Graph3D, psurfaceNames, surfaceName } from "./graphs/graph3d";
-import { graph3dDone, graph3dView, graph3dWizard, turn3d } from "./graphs/view3d";
-import { classify as classifyConic, feature as conicFeature, type ConicFeature } from "./graphs/conics";
-import { seqDefinition } from "./graphs/sequence";
-import { autoScale, fitLastX, fitWindow, fnName, isPar, marksAfterEdit, parNames, sameMark, relName, STANDARD, dataWindow as zoomDataWindow, windowInput, windowNumber, windowText, windowValue, withAutoScales, zoomed, type Mark, type Samples, type TraceStop } from "./graphs/model";
+import { graph3dDone, graph3dView, graph3dWizard, picked3d, refused3d, surfaceList, turn3d, undrawn3d } from "./graphs/view3d";
+import { feature as conicFeature, type ConicFeature } from "./graphs/conics";
+import { seqFaulty } from "./graphs/sequence";
+import { autoScale, fitLastX, fitWindow, framedWindow, fnName, functionMarks, isPar, pageNumber, parNames, sameMark, relName, STANDARD, dataWindow as zoomDataWindow, windowInput, windowNumber, windowText, windowValue, wheelZoom, withAutoScales, zoomed, type Mark, type Samples, type TraceStop } from "./graphs/model";
 import { Keypad } from "./keypad/keypad";
 import { keyFromEvent, typedKeys, type Key } from "./keys";
+import { KeyQueue } from "./key-queue";
 import { comboOf, dialogToWizard, Extensions, reservedReason, withPacks } from "./extend";
-import { isReservedName, parse, type Ast } from "./math/ast";
+import { bin, isReservedName, parse, type Ast } from "./math/ast";
 import { print } from "./math/print";
 import { giacName, RENAME_IN, translate } from "./engine/translate";
-import { DE_DEFAULTS, type RelationOp, type Slider } from "./state/document";
+import { DE_DEFAULTS, graphMeasures, PLANE_FRAME, PLANE_VIEW, shownWindow, showsPlane, withPlanes, type PlaneFrame, type RelationOp, type Slider } from "./state/document";
 import { CARET, emptyEdit, insertText, selectBetween, selectedNodes, selection, selectionText, setRow } from "./math/editor";
 import { fromPaste as pasted, rowToLatex, rowToMathML } from "./math/latex";
 import { DefinedNames } from "./math/render";
@@ -95,7 +100,8 @@ import { calculatorContextMenu, calculatorMenu, mathMenu } from "./menus/calcula
 import { MATH_ACTION } from "./menus/math-actions";
 import { graph3dContextMenu, graphsContextMenu, graphsMenu, graphsObjectContextMenu } from "./menus/graphs-menu";
 import { graphsPointerMenu, menuObjs } from "./menus/graphs-context";
-import { clickObj, colourObjs, deleteObjs, hideObj, menuFor, PAGE, pickedObjs, showLabel, togglePins, traceOn, type GraphMenuFor, type GraphTarget } from "./graphs/targets";
+import { conditioned, conditionNames, conditionsOf, setConditions } from "./graphs/conditions";
+import { AXIS_PARTS, clickObj, colourObjs, deleteObjs, hideObj, menuFor, objKey, PAGE, pickedObjs, showLabel, togglePins, traceOn, type GraphMenuFor, type GraphTarget } from "./graphs/targets";
 import { clickAsKeys, MenuOverlay, menuKeyPress, openMenu, openMenuOn, type MenuState } from "./menus/menu";
 import { type Menu, type MenuAction, type MenuItem, type WizardField } from "./menus/types";
 import { paletteCommands, templateCommands, type Command } from "./menus/command-list";
@@ -110,23 +116,25 @@ import {
   type CatalogState,
 } from "./catalog/catalog";
 import { PALETTE, paletteKeyPress, pickCell, TemplatePalette } from "./menus/palette";
-import { FinanceSolver, financeKeyPress, financePick, newFinance, PMT_AT, type FinanceState } from "./finance/finance-solver";
-import { openWizard, WizardDialog, wizardKeyPress, wizardPick, type WizardState } from "./menus/wizard";
+import { FinanceSolver, financeKeyPress, financeFrom, financePick, PMT_AT, TVM_VARS, type FinanceState } from "./finance/finance-solver";
+import { openAside, openWizard, WizardDialog, wizardKeyPress, wizardPick, type WizardState } from "./menus/wizard";
 import { download, screenPng } from "./screen/capture";
 import { ADD_PAGE, browseContextMenu, browseMenu, colorFrom, DOC_MENU, docMenu, SETTINGS_MENU, type BrowseMenuState, type DocMenuState } from "./menus/doc-menus";
 import { ICON_PLANS, withIcons } from "./menus/icons";
+import { byName, variablesMenu, withKinds, type VarKind, type VarKinds } from "./menus/variables";
 import { app as menuApp, off as menuOff, rule as menuRule, sub as menuSub } from "./menus/types";
 import { BROWSE_START, BrowseScreen, browseKeyPress, targetFolder, UNSAVED, UNSAVED_ROW, visibleRows, type BrowseState } from "./files/browse";
 import { HOME_START, HomeScreen, homeKeyPress, type HomeAction, type HomeSel } from "./files/home";
 import * as files from "./files/store";
 import { addFiles, record } from "./files/upload";
 import { classify, decodeTns } from "./tns/decode";
-import { addLoss, droppedMessage, exportTns, leftOut, type ExportLoss } from "./tns/export";
+import { addLoss, droppedMessage, exportDocument, leftOut, type ExportLoss } from "./tns/export";
 import { writeToDisk } from "./files/disk";
+import { canBackUpToFolder, forgetFolder, scratchpadKept } from "./files/backup";
 import { isShareFragment, readShareFragment, AXIOM_EXT, axiomFile, shareFragment } from "./files/share";
 import { ShareMenu } from "./screen/share-menu";
 import { AddonIcons, ChromeButton, Island, KeysButton, LAYOUT_SPRING, MoreMenu, PaperTabs, PhoneTabs, PictureButtons, ScreenStrip, SettingsButton, SplitPane, slotEnter, slotKind } from "./screen/layouts";
-import { importTns } from "./tns/import";
+import { importTns, pageGgSettings } from "./tns/import";
 import { ListsApp } from "./lists/lists-app";
 import { listsContextMenu, listsMenu, listsVarMenu, PALETTE as COLOUR_PALETTE, type ListsMenuInfo } from "./lists/lists-menu";
 import * as sheet from "./lists/sheet";
@@ -136,17 +144,22 @@ import { mathBoxAttributes, notesContextMenu, notesMenu, readMathBoxAttributes }
 import { DataStatsApp } from "./data/data-app";
 import { dataContextMenu, dataMenu, type DataUnder } from "./data/data-menu";
 import { dataKey, dataTakesEsc } from "./data/keys";
-import { GeometryApp, geometryKey, selectionAction, SELECTION_ACTION, VIEW as GEO_VIEW, withAnalyticWindow, zoomed as zoomedGeo } from "./geometry/geometry-app";
-import { COLOUR_OPTIONS } from "./graphs/colours";
+import { GeometryApp, geometryKey, selectionAction, SELECTION_ACTION, squared, unlabelled, VIEW as GEO_VIEW, withAnalyticWindow, withWindow, writtenOn, zoomed as zoomedGeo } from "./geometry/geometry-app";
+import { COLOUR_OPTIONS, COLOURS_ASIDE, numberColour } from "./graphs/colours";
 import { geometryContextMenu, onGraphsPage, geometryMenu, type GeoUnder, type RecentItem } from "./geometry/geometry-menu";
 import { freeNames } from "./geometry/numeric";
-import { ASKS, nextId as nextGeoId, nextLabel as nextGeoLabel, remove as removeGeo, resolve as resolveGeo, transformWith, TOOL_NAMES as GEO_TOOLS, VAR_NAME, type GeoTool } from "./geometry/model";
+import { ASKS, coordsFrom, geoAngleOf, graphAngleOf, letterNewPoints, planeFigures, windowUnits, nextId as nextGeoId, nextLabel as nextGeoLabel, offPlane, remove as removeGeo, resolve as resolveGeo, transformWith, TOOL_NAMES as GEO_TOOLS, VAR_NAME, type GeoTool, type GeoCond, type Hang } from "./geometry/model";
+import { decimalText, namePlotted, plotted, replot, withoutName } from "./data/plotted";
 import { effectivePlot, logicalPage, NO_INFO, ONE_VAR, type DataInfo } from "./data/plot";
 import type { GraphWindow } from "./graphs/model";
 import { PythonCanvas, PythonEditor, PythonShell, type DrawOp } from "./python/python-app";
 import { python, type PyStatus } from "./python/runner";
+import { answerPython, type VarRequest } from "./python/variables";
 import type { StatResult } from "./engine/stats";
+import { kindsOf } from "./engine/eval-catalog";
+import { lockedNames } from "./engine/eval-program";
 import { loadStats } from "./engine/eval-stats";
+import { statNames } from "./engine/stat-members";
 import { freeVariables, SLIDER_DIGITS, sliderStep, snap } from "./graphs/sliders";
 import { Screen } from "./screen/screen";
 import { EnginePill, ErrorDialog, LoadingScreen, MessageDialog, Notice, SliderPrompt, type Choice, type SliderAsk } from "./screen/dialogs";
@@ -163,22 +176,28 @@ import { LIGHT, PanelWindow } from "./addons/kit/panel";
 import { clearPrefs, clearTestPrefs, load, pref, restoreOf, save, setPref, type Saved } from "./state/persist";
 import { captureProfile, loadProfiles, sameAsProfile, saveProfiles, type Profile } from "./state/profiles";
 import { blockedCommands, parsePtt, PTT, PTT_OPTIONS, pttLines, setPtt, type PressToTest } from "./state/ptt";
-import { settingsFields, settingsFrom } from "./state/doc-settings";
+import { digitsOf, settingsFields, settingsFrom } from "./state/doc-settings";
 import { setBlocked } from "./engine/restrict";
 import { PttPill } from "./screen/ptt-pill";
-import { placeImage, shrinkImage } from "./data/image";
+import { PictureFrame } from "./screen/page-picture";
+import { geometryRegion } from "./tns/geometry-write";
+import { pageShape } from "./tns/picture";
+import { imageKey, PAGE_SIDE, placeImage, shrinkImage } from "./data/image";
+import { plotStats, type PlotStats } from "./data/stat-vars";
 import { HandheldPanel, HEADER_PILL, type Outgoing } from "./link/handheld-panel";
 import { SettingsPanel } from "./screen/settings-panel";
+import { useBackup } from "./screen/backup-settings";
 import { ProfilesMenu } from "./screen/profiles-menu";
 import { ChangelogPanel } from "./screen/changelog-panel";
 import { bugReportUrl, Footer } from "./screen/footer";
 import { APP_VERSION, bundledReleases } from "./screen/changelog";
 import { connected as connectedHandheld, disconnect as disconnectHandheld, linkState, pickHandheld, subscribe as subscribeLink } from "./link/manager";
 import { baseName as handheldName } from "./link/handheld";
+import { changedThere, replaceQuestion } from "./link/seen";
 import { docDefaults, isPhone, loadSetup, parseSetup, SETUP_OPTIONS, TEXT_SCALE, type Setup } from "./state/setup";
 import { KeypadChoice } from "./screen/keypad-choice";
 import { PythonPrompt, pythonOn } from "./python/enable";
-import { recordStep, undoStep, type UndoStacks } from "./state/undo";
+import { carrySheet, joinSteps, recordDrag, recordStep, sameCells, undoStep, type ListItem, type Settle, type UndoStacks } from "./state/undo";
 import {
   bumpIds,
   editsContent,
@@ -229,7 +248,7 @@ function shownAnswer(page: CalculatorPage): Ast | undefined {
  * opens it for a new slider (v1, v2 …). OK builds "slider:<old name>:<fields>",
  * handled in wizardDone.
  */
-/** Everything an evaluation defined, for the engine to replay. */
+/** Everything an evaluation defined, for the engine to replay. A recursive function's helper (in definitions) comes before the function itself. */
 const definitionsOf = (r: { definitions?: string[]; definition?: string }) => [...(r.definitions ?? []), ...(r.definition ? [r.definition] : [])];
 
 /** A page's sliders with `name`'s changed, or taken out when `change` gives null. */
@@ -287,7 +306,7 @@ const GEO_ASPECT = 2 / 3;
 /** Grid's choices in the settings, by the page's grid. */
 const GRID_NAMES = { none: "No Grid", dot: "Dot Grid", line: "Lined Grid" } as const;
 /** Display Digits' choices, as the settings list them. */
-const GEO_DIGITS = ["Float", ...Array.from({ length: 12 }, (_, i) => `Float ${i + 1}`), ...Array.from({ length: 13 }, (_, i) => `Fix ${i}`)];
+const GEO_DIGITS = ["Auto", "Float", ...Array.from({ length: 12 }, (_, i) => `Float ${i + 1}`), ...Array.from({ length: 13 }, (_, i) => `Fix ${i}`)];
 /** The settings back from the dialog's values (Display Digits … Automatically label points). */
 function geoSettingsFrom(v: string[]): GeoSettings {
   const yes = (x: string | undefined) => x?.trim() === "Yes";
@@ -345,11 +364,43 @@ function withScratchPages(doc: CasDocument): CasDocument {
   const pages = doc.pages.slice();
   if (!pages.some((p) => p.kind === "calculator")) pages.unshift(newPage("calculator"));
   if (!pages.some((p) => p.kind === "graphs")) pages.push(newPage("graphs"));
+  // The Graph page is the same one for good, so one from before with nothing on it takes a new page's colours.
+  const empty = (p: GraphsPage) => [p.functions, p.relations, p.parametrics, p.des, p.sequences, p.customPlots, p.scatters].every((l) => !l?.length);
+  pages.forEach((p, i) => p.kind === "graphs" && !p.numbered && empty(p) && (pages[i] = { ...p, numbered: true }));
   return { ...doc, title: "Scratchpad", pages };
 }
 const freshScratch = (): Saved => ({ doc: withScratchPages(newDocument()), settings: docDefaults(), definitions: [] });
 
+/**
+ * Whether what's running is the student's own press or click, whose changes React has on the page before anything
+ * else happens. An answer's, a timer's or a drag's get there a moment later.
+ */
+const pressed = () => window.event !== undefined && !/^(message|pointermove|mousemove|touchmove|wheel)$/.test(window.event.type);
+
+/** What went wrong, for an error dialog. */
+const errorText = (err: unknown) => {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.startsWith("Error") ? message : `Error: ${message}`;
+};
 const stem = (name: string) => name.replace(/\.tns$/i, "");
+
+/** A Graphs or Geometry page as it's drawn: with Display Digits Auto as the document's. */
+/** A number with no exact form as Analyze Conics writes it: in Approximate mode in the page's Display Digits, not the document's (checked on a real CX II CAS). */
+const conicDecimal = (p: GraphsPage, settings: Settings) => (v: number) => (settings.mode === "approx" ? pageNumber(p, v) : formatFloat(v, settings.digits));
+const withDigits = <P extends GraphsPage | GeometryPage>(p: P, settings: Settings): P => (p.gsettings?.digits === "Auto" ? { ...p, gsettings: { ...p.gsettings, digits: digitsOf(p, settings) } } : p);
+
+/** A Graphs page's functions defined again where a list they name (a in a·x) has come or gone since. Whether any was. */
+async function defineLists(e: CasEngine, page: GraphsPage, settings: Settings): Promise<boolean> {
+  let any = false;
+  for (const f of page.functions) {
+    const d = await listDefinition(e.giac, e.saved, page.id, f, settings).catch(() => null);
+    if (!d) continue;
+    any = true;
+    await e.giac(d);
+    e.remember(d);
+  }
+  return any;
+}
 
 /**
  * A problem's Graphs pages' own copies of their curves (graphs/definitions.ts), in the engine
@@ -360,11 +411,25 @@ const stem = (name: string) => name.replace(/\.tns$/i, "");
 async function definePages(e: CasEngine, pages: Page[], problem: number, settings: Settings) {
   for (const pg of pages)
     if (pg.kind === "graphs" && problemOf(pg) === problem)
-      for (const d of pageDefinitions(pg, settings)) {
+      for (const d of await pageDefinitions(pg, settings, e.giac)) {
         if (e.saved.includes(d)) continue;
         await e.giac(d);
         e.remember(d);
       }
+  for (const pg of pages) if (pg.kind === "graphs" && problemOf(pg) === problem) await defineLists(e, pg, settings);
+  // Its u1(n) for the rest of the problem, unless the name is already something (a student's own u1).
+  const names = definedNames(e.saved);
+  for (const pg of pages) {
+    if (pg.kind !== "graphs" || problemOf(pg) !== problem) continue;
+    const seqs = (pg.sequences ?? []).filter((s) => !names.has(`u${s.n}`));
+    for (const d of await sequenceCalls(pg.id, pg.sequences ?? [], e.giac, settings)) {
+      const call = /^u(\d+)\(/.exec(d)?.[1];
+      if (!seqs.length || (call && !seqs.some((s) => s.n === Number(call)))) continue;
+      await e.giac(d);
+      e.remember(d);
+    }
+    for (const s of seqs) names.add(`u${s.n}`);
+  }
 }
 
 /**
@@ -404,12 +469,23 @@ export function CasApp() {
   /** What a program has drawn (DrawLine …), over the page under a bar that says Finished once it's done; any key closes it. */
   const [basicDraw, setBasicDraw] = useState<{ ops: DrawOp[]; done: boolean } | null>(null);
   const [menu, setMenu] = useState<{ items: Menu; state: MenuState } | null>(null);
+  /** What each of the problem's variables holds, for the pictures beside them in menus: read again whenever one is defined. */
+  const varKinds = useRef<VarKinds>(new Map());
   /** Opens a menu on its first item that isn't greyed, as the handheld does. */
-  const showMenu = useCallback((items: Menu) => setMenu({ items, state: openMenuOn(items) }), []);
+  const showMenu = useCallback((menu: Menu) => {
+    const items = withKinds(menu, varKinds.current);
+    setMenu({ items, state: openMenuOn(items) });
+  }, []);
   const [wizard, setWizard] = useState<WizardState | null>(null);
   // A pack's dialog closed by anything but its own buttons (Esc, Cancel, another dialog) answers null, once.
   const openDialog = wizard?.wizard;
-  useEffect(() => () => openDialog?.resolve?.(null), [openDialog]);
+  useEffect(
+    () => () => {
+      openDialog?.resolve?.(null);
+      openDialog?.closed?.();
+    },
+    [openDialog],
+  );
   /** What packs add (extend.ts): commands, key combinations, dialogs and events, lent to the Packs add-on. */
   const ext = useMemo(() => new Extensions(), []);
   const extVersion = useSyncExternalStore(ext.subscribe, ext.version);
@@ -422,13 +498,28 @@ export function CasApp() {
   const [sliderPrompt, setSliderPrompt] = useState<SliderAsk | null>(null);
   /** Finance Solver while it's open; its values stay for the next opening. */
   const [finance, setFinance] = useState<FinanceState | null>(null);
-  const lastFinance = useRef<FinanceState>(newFinance());
   const engine = useRef<CasEngine | null>(null);
+  /** The problem's variables, functions and programs as the var key and the context menus list them (names ending _ are the engine's own). */
+  const userVars = useMemo(() => [...new Set([...defined, ...definedSources(engine.current?.saved ?? []).keys()])].filter((n) => !/_$/.test(n)).sort(byName), [defined]);
   const lastAns = useRef<Ast | undefined>(undefined);
   const samples = useRef<Samples[]>([]);
   /** The Graphs page's parametric, polar and scatter points, which Zoom – Fit takes in too. */
   const fitPoints = useRef<[number, number][]>([]);
-  const busy = useRef(false);
+  /** Entries being worked out, on a Calculator page or in Notes: what's typed meanwhile waits its turn (key-queue.ts). */
+  const busy = useRef(0);
+  const waiting = useRef(new KeyQueue());
+  /** What's running has waited its turn already, or is a key's own doing. */
+  const passing = useRef(false);
+  /** Bumped when an entry ends and as each waiting key is done, so the next is given the page as that left it. */
+  const [turn, setTurn] = useState(0);
+  /** Something is done but not on the page yet: a key taken now would work on the page before it, and undo it. */
+  const settling = useRef(false);
+  const settle = useCallback(() => {
+    settling.current = true;
+    setTurn((n) => n + 1);
+  }, []);
+  /** An entry has taken a moment: the screen says so. */
+  const [long, setLong] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const screenBox = useRef<HTMLDivElement>(null);
   // Read out through the live region; n changes so a repeat is read again.
@@ -467,8 +558,8 @@ export function CasApp() {
     docOwnerRef.current = thread;
     setDocOwner(thread);
   }, []);
-  /** What to do once a Save As (asked for by "save changes?") is done. */
-  const afterSave = useRef<(() => void) | null>(null);
+  /** Tells whoever asked for a save what came of its Save As: true once it's saved, false when it failed or was cancelled. */
+  const saveAsked = useRef<((saved: boolean) => void) | null>(null);
   const scratchWarned = useRef(false);
   const [setup, setSetupState] = useState<Setup>(loadSetup);
   useEffect(() => setSounds(setup.sounds), [setup.sounds]);
@@ -553,7 +644,7 @@ export function CasApp() {
   const clipUsed = useRef(false);
   /** A Notes page in another region gets its own handle, so the active one's isn't replaced. */
   const otherNotes = useRef<NotesApi | null>(null);
-  const [confirm, setConfirm] = useState<{ title: string; lines: string[]; ok: () => void; buttons?: Choice[] } | null>(null);
+  const [confirm, setConfirm] = useState<{ title: string; lines: string[]; ok: () => void; buttons?: Choice[]; /** Esc, where the last button isn't Cancel. */ cancel?: () => void } | null>(null);
 
   // Sounds for what the whole shell sees: the engine coming up (once: switching
   // problems restarts it too) or failing, an error box, and menus and dialogs opening and closing.
@@ -716,7 +807,13 @@ export function CasApp() {
         // The value as stored (eval one level: c:=x^2+q stays x^2+q after q:=2), as text.
         const m = /^"([\s\S]*)"$/.exec((await e.giac(`string(eval(${name},1))`)).trim());
         const value = m?.[1]!.replace(/""/g, '"');
-        // A decimal is left as it was worked out: Giac's text has fewer digits than the engine holds.
+        // A decimal is left as it was worked out: Giac's text has fewer digits than the engine holds. Not in a list
+        // (ys:=xs*1.5), which a .tns's plot needs the numbers of: that has the 14 digits the handheld keeps.
+        const list = value?.startsWith("[") && /\d\.|\.\d/.test(value) ? listDigits(value, (await e.giac(`evalf(eval(${name},1),17)`)).trim()) : null;
+        if (list && !gone) {
+          storedValues.current.set(key, list);
+          continue;
+        }
         if (gone || !value || /error/i.test(value) || /\d\.\d|(^|\D)\.\d/.test(value)) continue;
         storedValues.current.set(key, value);
       }
@@ -731,11 +828,24 @@ export function CasApp() {
     const scratch = c.isScratch ? snapshot() : load();
     return files.backupAll(scratch ? { "Scratchpad.axiom": scratch } : {}, !c.isScratch && c.dirty && c.openPath ? { path: c.openPath, saved: snapshot() } : undefined);
   }, [snapshot]);
+  const downloadBackup = useCallback(
+    () =>
+      void backupAll()
+        .then((zip) => {
+          download(new Blob([zip as BlobPart], { type: "application/zip" }), `Axiom backup ${new Date().toLocaleDateString("en-CA")}.zip`);
+          // A test's own files aren't the student's documents.
+          if (!PTT) setPref("backedUp", Date.now());
+          toast.success("Backup downloaded");
+        })
+        .catch((err: unknown) => toast.error(`Couldn't make the backup: ${(err as Error).message}`)),
+    [backupAll],
+  );
   const writeNow = useCallback(async () => {
     const c = current.current;
     if (c.isScratch) {
       // Told once a session: the Scratchpad keeps working, it just isn't kept.
-      if (!save(snapshot()) && !scratchWarned.current) {
+      if (save(snapshot())) scratchpadKept();
+      else if (!scratchWarned.current) {
         scratchWarned.current = true;
         toast.error("The Scratchpad couldn't be saved: browser storage is full");
       }
@@ -799,6 +909,8 @@ export function CasApp() {
     }
     const from = shownProblem.current;
     if (!e || from === activeProblem) return;
+    // An entry still being worked out is the other problem's.
+    e.stop();
     shownProblem.current = activeProblem;
     const leaving = engineDefs();
     const arriving: string[] = latestDoc.current.problems?.[String(activeProblem)] ?? [];
@@ -828,19 +940,24 @@ export function CasApp() {
   const storedGeo = useMemo(() => {
     const out: [string, string][] = [];
     for (const pg of doc.pages) {
-      if (pg.kind !== "geometry" || problemOf(pg) !== activeProblem || !pg.objects.some((o) => (o.kind === "measure" || o.kind === "calc") && o.store)) continue;
-      const shapes = resolveGeo(pg.objects, { vars: Object.fromEntries((pg.sliders ?? []).map((sl) => [sl.name, sl.value])) });
-      for (const o of pg.objects) {
+      // What's measured on a graph is in its Graphing Angle, on a Geometry page in its Geometry Angle.
+      const objects = pg.kind === "geometry" ? pg.objects : pg.kind === "graphs" ? (pg.geo?.objects ?? []) : [];
+      if ((pg.kind !== "geometry" && pg.kind !== "graphs") || problemOf(pg) !== activeProblem || !objects.some((o) => (o.kind === "measure" || o.kind === "calc") && o.store)) continue;
+      const angles = pg.kind === "graphs" ? graphMeasures(pg, settings.angle) : { angle: geoAngleOf(pg, settings.angle), graphAngle: graphAngleOf(pg, settings.angle) };
+      const shapes = resolveGeo(objects, { vars: Object.fromEntries((pg.sliders ?? []).map((sl) => [sl.name, sl.value])), ...angles });
+      for (const o of objects) {
         const s = shapes.get(o.id);
         if ((o.kind === "measure" || o.kind === "calc") && o.store && s?.t === "value" && Number.isFinite(s.value))
           out.push([o.store, String(Math.abs(s.value) < 1e-10 ? 0 : Number(s.value.toPrecision(12)))]);
       }
     }
     return out;
-  }, [doc.pages, activeProblem]);
+  }, [doc.pages, activeProblem, settings.angle]);
   const sentGeo = useRef(new Map<string, string>());
   useEffect(() => {
-    if (status !== "ready" || !storedGeo.length) return;
+    // A document (or a problem) being opened puts its own definitions in the engine: what was sent before is gone, and what's sent now would be too.
+    if (!engineReady) sentGeo.current.clear();
+    if (!engineReady || !storedGeo.length) return;
     const t = setTimeout(async () => {
       const e = engine.current;
       if (!e) return;
@@ -859,7 +976,146 @@ export function CasApp() {
       setDefined(definedNames(e.saved));
     }, 250);
     return () => clearTimeout(t);
-  }, [storedGeo, activeProblem, status]);
+  }, [storedGeo, activeProblem, engineReady]);
+
+  /**
+   * The problem's polar, parametric, relation and 3D graphs are its functions r1(θ), x1(t), rel1(x,y),
+   * z1(x,y) … (graphs/variables.ts): defined as each is graphed, and again as its text changes. One the
+   * student has defined since on the Calculator stays theirs until then. A graph taken off its page takes
+   * its function with it, f1 too (checked on a real CX II CAS).
+   */
+  const sentCurves = useRef(new Map<string, string>());
+  /** The page each graph's function was last on, by problem and name. */
+  const curvePages = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (!engineReady) sentCurves.current.clear();
+    if (!engineReady) return;
+    const graphs = doc.pages.filter((pg): pg is GraphsPage => pg.kind === "graphs" && problemOf(pg) === activeProblem);
+    // A page as its file has it (xml) brought its variables with it, and what it graphs without a name is none.
+    const curves = graphs.flatMap((pg) => (pg.xml ? [] : curveVariables(pg)));
+    const held = new Set([...graphs.flatMap((pg) => curveVariables(pg).map((c) => c.name)), ...doc.pages.flatMap((pg) => (pg.kind === "datastats" && problemOf(pg) === activeProblem ? (pg.names?.functions ?? []) : []))]);
+    const taken = [...curvePages.current].flatMap(([key, id]) => {
+      const name = key.slice(`${activeProblem}:`.length);
+      return key.startsWith(`${activeProblem}:`) && !held.has(name) && graphs.some((pg) => pg.id === id) ? [name] : [];
+    });
+    for (const pg of graphs) for (const c of curveVariables(pg)) curvePages.current.set(`${activeProblem}:${c.name}`, pg.id);
+    if (!curves.length && !taken.length) return;
+    let gone = false;
+    void (async () => {
+      const e = engine.current;
+      if (!e) return;
+      for (const name of taken) {
+        const key = `${activeProblem}:${name}`;
+        const r = definedFunctions(e.saved).has(name) ? await evaluate(`DelVar ${name}`, e.giac, { settings: current.current.settings }).catch(() => null) : null;
+        if (gone) return;
+        curvePages.current.delete(key);
+        sentCurves.current.delete(key);
+        if (r?.ok) for (const d of definitionsOf(r)) e.remember(d);
+        setDefined(definedNames(e.saved));
+      }
+      // Two pages with an r1 each: the first page's is the problem's.
+      for (const c of curves.filter((v, i) => curves.findIndex((o) => o.name === v.name) === i)) {
+        const key = `${activeProblem}:${c.name}`;
+        const was = sentCurves.current.get(key);
+        if (was === c.text) continue;
+        // There already as the document opens, or a variable of the student's own; an f1 typed on the page is stored as it's entered.
+        if (definedNames(e.saved).has(c.name) && (was === undefined || /^f\d/.test(c.name) || !definedFunctions(e.saved).has(c.name))) {
+          sentCurves.current.set(key, c.text);
+          continue;
+        }
+        const r = await evaluate(`Define ${c.name}(${c.params})=${c.text}`, e.giac, { settings: current.current.settings }).catch(() => null);
+        if (gone) return;
+        sentCurves.current.set(key, c.text);
+        if (!r?.ok) continue;
+        for (const d of definitionsOf(r)) e.remember(d);
+        // At once: another change may come before the rest are in.
+        setDefined(definedNames(e.saved));
+      }
+    })();
+    return () => {
+      gone = true;
+    };
+  }, [doc.pages, activeProblem, engineReady]);
+
+  /**
+   * What the problem's Data & Statistics pages plot by hand is variables of the problem: f1(x), v1 and
+   * m1 (data/plotted.ts). A new one is named, then sent; each is sent again when
+   * what it stands for changes, and one the student has stored something else in is plotted as that.
+   */
+  const sentPlotted = useRef(new Map<string, { text: string; def: string }>());
+  useEffect(() => {
+    if (!engineReady) sentPlotted.current.clear();
+    const mine = doc.pages.filter((pg): pg is DataStatsPage => pg.kind === "datastats" && problemOf(pg) === activeProblem && Boolean(pg.names || pg.functions || pg.values || pg.movable));
+    if (!engineReady || !mine.length) return;
+    let gone = false;
+    const t = setTimeout(async () => {
+      const e = engine.current;
+      if (!e) return;
+      const held = new Set(mine.flatMap((pg) => plotted(pg).map((v) => v.name)));
+      const unnamed = mine.find((pg) => namePlotted(pg, () => false) !== pg);
+      if (unnamed) {
+        // One page at a time: the next takes its names once this one has its own.
+        const fns = takenFns;
+        const have = definedNames(e.saved);
+        updatePage(unnamed.id, (q) => (q.kind === "datastats" ? namePlotted(q, (n) => have.has(n) || held.has(n) || (n.startsWith("f") && fns.has(Number(n.slice(1))))) : q));
+        return;
+      }
+      let stored = false;
+      for (const pg of mine)
+        for (const v of plotted(pg)) {
+          const key = `${activeProblem}:${v.name}`;
+          const def = () => definitionsFor(e.saved, v.name).join("\n");
+          const was = sentPlotted.current.get(key);
+          const now = def();
+          if (was && was.def !== now && v.kind !== "movable" && was.text === v.text) {
+            // Stored by hand since: what it now says is plotted (deleted, the plot stays as it is).
+            const own = definedFunctions(e.saved).get(v.name);
+            const value = v.fn ? (own?.params.join() === "x" ? (own.source ?? own.body) : undefined) : now && Number((await e.giac(`evalf(${giacName(v.name)},15)`)).trim());
+            if (gone) return;
+            const text = typeof value === "number" ? (Number.isFinite(value) ? String(value) : undefined) : value || undefined;
+            sentPlotted.current.set(key, { text: text ?? v.text, def: now });
+            if (text !== undefined && text !== v.text) updatePage(pg.id, (q) => (q.kind === "datastats" ? { ...replot(q, v.name, text), xml: undefined } : q));
+            continue;
+          }
+          let entry: string;
+          if (v.fn) {
+            if (was ? was.text === v.text : now) {
+              if (!was) sentPlotted.current.set(key, { text: v.text, def: now });
+              continue;
+            }
+            entry = `Define ${v.name}(x)=${v.text}`;
+          } else {
+            const at = v.kind === "movable" ? Number(v.text) : Number((await e.giac(`evalf(${translate(parse(v.text), current.current.settings).giac},15)`).catch(() => "")).trim() || NaN);
+            if (gone) return;
+            const value = `${giacName(v.name)}:=${decimalText(at)}`;
+            // The value it has already: as it came in with the document, or was last sent.
+            const same = Number(now.split(":=")[1]?.trim() || NaN);
+            // Deleted by hand: it stays so while what's plotted is the same.
+            if (!now && was?.text === v.text) continue;
+            if (!Number.isFinite(at) || Math.abs(same - at) <= 1e-12 * Math.abs(at)) {
+              sentPlotted.current.set(key, { text: v.text, def: now });
+              continue;
+            }
+            void e.giac(value);
+            e.remember(value);
+            stored = true;
+            sentPlotted.current.set(key, { text: v.text, def: def() });
+            continue;
+          }
+          const r = await evaluate(entry, e.giac, { settings: current.current.settings }).catch(() => null);
+          if (gone) return;
+          if (r?.ok) for (const d of definitionsOf(r)) e.remember(d);
+          stored = true;
+          sentPlotted.current.set(key, { text: v.text, def: def() });
+        }
+      if (stored) setDefined(definedNames(e.saved));
+      // At once, but for a line being dragged.
+    }, press.current.held ? 250 : 0);
+    return () => {
+      gone = true;
+      clearTimeout(t);
+    };
+  }, [doc.pages, defined, activeProblem, engineReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * The problem's variables a Geometry page's Calculate results and
@@ -873,6 +1129,7 @@ export function CasApp() {
     for (const pg of doc.pages) {
       if (problemOf(pg) !== activeProblem) continue;
       const objects = pg.kind === "geometry" ? pg.objects : pg.kind === "graphs" ? (pg.geo?.objects ?? []) : [];
+      if (pg.kind === "graphs" || pg.kind === "geometry") for (const n of conditionNames(pg)) names.add(n);
       for (const o of objects) {
         for (const src of [o.cond?.show, o.cond?.line, o.cond?.fill, o.kind === "calc" ? o.expr : undefined]) if (src) for (const n of freeNames(src)) names.add(n);
         if (o.kind === "calc") for (const v of Object.values(o.vars)) if (v.startsWith("=")) names.add(v.slice(1));
@@ -882,7 +1139,8 @@ export function CasApp() {
     return [...names].sort().join(",");
   }, [doc.pages, activeProblem]);
   useEffect(() => {
-    if (status !== "ready" || !geoNeeds) return;
+    // Not status: reading them makes the engine busy then ready again, which would read them again, for ever.
+    if (!engineReady || !geoNeeds) return;
     let gone = false;
     void (async () => {
       const e = engine.current;
@@ -902,7 +1160,7 @@ export function CasApp() {
     return () => {
       gone = true;
     };
-  }, [geoNeeds, defined, status]);
+  }, [geoNeeds, defined, engineReady]);
 
   /**
    * An imported document's variables (a:=3, Define f1(x)=…) go into the
@@ -912,7 +1170,10 @@ export function CasApp() {
     const e = engine.current;
     const stmts = latestDoc.current.pendingSym?.[String(problem)];
     if (!e || !stmts?.length) return;
+    // A Graphs page's own sequences are in already, by their terms (definePages): the file's u1 is only how it's worked out.
+    const sequences = new Set(latestDoc.current.pages.flatMap((pg) => (pg.kind === "graphs" && problemOf(pg) === problem ? (pg.sequences ?? []).map((s) => `u${s.n}`) : [])));
     for (const stmt of stmts) {
+      if (sequences.has(/^Define (u\d+)\(/.exec(stmt)?.[1] ?? "")) continue;
       try {
         const r = await evaluate(stmt, e.giac, { settings: current.current.settings });
         if (r.ok) for (const d of definitionsOf(r)) e.remember(d);
@@ -928,21 +1189,79 @@ export function CasApp() {
     });
   }, []);
 
+  /** The Finance Solver, filled from the problem's tvm. variables (finance/finance-solver.tsx). */
+  const openFinance = async () => {
+    const e = engine.current;
+    if (!e) return;
+    const done = begin();
+    try {
+      const have = definedNames(e.saved);
+      const values = new Map<string, string>();
+      for (const name of TVM_VARS) {
+        if (!have.has(name)) continue;
+        const text = (await e.giac(giacName(name))).trim();
+        values.set(name, /^-?\d+$/.test(text) ? text : (await e.giac(`evalf(${giacName(name)},15)`)).trim());
+      }
+      const { state, bad } = financeFrom(values);
+      setFinance(state);
+      if (bad) setError(`Error: ${bad} holds something the Finance Solver can't use, so its fields are back to where they start`);
+    } finally {
+      done();
+    }
+  };
+  /** What the Finance Solver worked out, kept in its tvm. variables, all sent at once so whatever is entered next has them. */
+  const storeFinance = (define: string[]) => {
+    const e = engine.current;
+    if (!e) return;
+    for (const d of define) {
+      void e.giac(d);
+      e.remember(d);
+    }
+    setDefined(definedNames(e.saved));
+    // The variables are the document's, though no page has changed.
+    if (!current.current.isScratch) {
+      setDirty(true);
+      current.current.dirty = true;
+    }
+    void writeNow();
+  };
+
   /**
    * Undo and redo, per page: the entry line, and history lines removed with
    * del. An evaluated line (or a function entered on a Graphs page) is a
    * wall: what it defined is already in the engine, so undo stops there.
+   * A spreadsheet's and a plot's changes undo too, the engine following
+   * (settleUndo).
    */
   const undo = useRef(new Map<number, UndoStacks>());
   /** The change being made comes from typing a character: a run of them undoes as one step. */
   const typing = useRef(false);
-  const recordUndo = useCallback((p: Page, n: Page) => recordStep(undo.current, p, n, typing.current), []);
+  /** The press of the pointer being held (0 for none): what one drag changes is one step. */
+  const press = useRef({ n: 0, held: 0 });
+  useEffect(() => {
+    const down = () => (press.current.held = ++press.current.n);
+    const up = () => (press.current.held = 0);
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, []);
+  const recordUndo = useCallback(
+    (p: Page, n: Page) => recordStep(undo.current, p, n, typing.current, { press: press.current.held, definitions: (name) => definitionsFor(engine.current?.saved ?? [], name) }),
+    [],
+  );
 
-  /** Update the active page if it's of the given kind. */
+  /** Update the active page, or the one with an id, if it's of the given kind. */
   const update = useCallback(
-    <K extends Page["kind"]>(kind: K, fn: (p: Extract<Page, { kind: K }>) => Page) => {
+    <K extends Page["kind"]>(kind: K, fn: (p: Extract<Page, { kind: K }>) => Page, id?: number) => {
+      if (!pressed()) settle();
       setDoc((d) => {
-        const p = d.pages[d.active];
+        const at = id === undefined ? d.active : d.pages.findIndex((q) => q.id === id);
+        const p = d.pages[at];
         if (!p || p.kind !== kind) return d;
         const pages = d.pages.slice();
         let next = fn(p as Extract<Page, { kind: K }>);
@@ -950,23 +1269,77 @@ export function CasApp() {
         // (not when only its tool, selection or entry line changes).
         if ((next.kind === "graphs" || next.kind === "datastats" || next.kind === "notes" || next.kind === "geometry") && next.xml && editsContent(p, next)) next = { ...next, xml: undefined };
         recordUndo(p, next);
-        pages[d.active] = next;
+        pages[at] = next;
         return { ...d, pages };
       });
     },
-    [recordUndo],
+    [recordUndo, settle],
   );
 
+  /** Keeps something the student did for when the entry being worked out is done; false when it can be done now. */
+  const hold = useCallback((run: () => void): boolean => {
+    if (passing.current || (!busy.current && !waiting.current.size && !settling.current)) return false;
+    waiting.current.push(run);
+    return true;
+  }, []);
+  /** An entry begins: keys wait until the function given back is called, at its end. */
+  const begin = useCallback(() => {
+    busy.current++;
+    const t = setTimeout(() => {
+      setLong(true);
+      say("Working. Esc stops it.");
+    }, 800);
+    return () => {
+      clearTimeout(t);
+      if (!--busy.current) setLong(false);
+      settle();
+    };
+  }, [say, settle]);
+  /** Another page of the document on screen, after what was typed before it. */
+  const showPage = useCallback(
+    (active: number) => {
+      const show = () => setDoc((d) => ({ ...d, active }));
+      if (!hold(show)) show();
+    },
+    [hold],
+  );
+  /** Esc, On or another document: the entries being worked out stop, and the keys behind them go. */
+  const halt = useCallback(() => {
+    waiting.current.clear();
+    engine.current?.stop();
+  }, []);
+  useLayoutEffect(() => {
+    settling.current = false;
+  }, [turn]);
+  // One waiting key at a time, each once the page shows what the one before it did.
+  useEffect(() => {
+    if (busy.current || definingDoc || !waiting.current.size) return;
+    const t = setTimeout(() => {
+      // Something came back since: they go on once the page shows it.
+      if (settling.current || busy.current) return;
+      // An error is shown instead of an answer: keys typed for what came after would only close it, or join the line it left.
+      if (latest.current.error) return waiting.current.clear();
+      passing.current = true;
+      try {
+        waiting.current.take()?.();
+      } finally {
+        passing.current = false;
+        settle();
+      }
+    });
+    return () => clearTimeout(t);
+  }, [turn, definingDoc, settle]);
+
   /** Ctrl+Z (back) and Ctrl+Shift+Z or Ctrl+Y (forward) on the active page. */
-  const lastStep = useRef<{ from: CasDocument; to: CasDocument } | null>(null);
+  const settleUndo = useRef<(s: Settle) => void>(() => undefined);
   const stepUndo = useCallback((back: boolean) => {
     cue("navigate", { direction: back ? "back" : "forward", emphasis: "subtle" });
+    let step: { from: CasDocument; to: CasDocument } | null = null;
     setDoc((d) => {
       // React runs this twice in development; the second run must not take a second step.
-      if (lastStep.current?.from === d) return lastStep.current.to;
-      const to = undoStep(d, back, undo.current);
-      lastStep.current = { from: d, to };
-      return to;
+      if (step?.from === d) return step.to;
+      step = { from: d, to: undoStep(d, back, undo.current, (s) => void setTimeout(() => settleUndo.current(s))) };
+      return step.to;
     });
   }, []);
   const setCalc = useCallback((fn: (p: CalculatorPage) => CalculatorPage) => update("calculator", fn), [update]);
@@ -977,13 +1350,19 @@ export function CasApp() {
   const setGeo = useCallback((fn: (p: GeometryPage) => GeometryPage) => update("geometry", fn), [update]);
   // What the pointer is over on a Geometry page, and on a Data & Statistics page: the ctrl menu is for it, as on the handheld.
   const geoPointer = useRef<GeoUnder | undefined>(undefined);
+  // Where the ctrl menu's Label puts a new label: by the pointer, as it was when the menu opened.
+  const geoLabelPlace = useRef<Hang | undefined>(undefined);
   const dataPointer = useRef<DataUnder | undefined>(undefined);
   /** A Graphs page's construction (Geometry ▸ tools on the graph), changed as a Geometry page would be. */
   const setGraphGeo = useCallback(
     (fn: (p: GeometryPage) => GeometryPage) =>
       update("graphs", (g) => {
-        const r = fn(geoOfGraph(g));
-        return { ...g, geo: { objects: r.objects, tool: r.tool ?? null, sel: r.sel ?? null, mode: r.mode ?? null, traced: r.traced, traceErased: r.traceErased, pinned: r.pinned } };
+        const geo = geoOfGraph(g);
+        const r = fn(geo);
+        // Words made in Plane Geometry are the plane's; + and − zoom the plane there.
+        const objects = writtenOn(geo.objects, r.objects, showsPlane(g));
+        const plane = showsPlane(g) && r.view && r.view !== geo.view ? { plane: { ...g.plane, ...r.view } } : {};
+        return { ...g, ...plane, geo: { objects, tool: r.tool ?? null, sel: r.sel ?? null, mode: r.mode ?? null, traced: r.traced, traceErased: r.traceErased, pinned: r.pinned } };
       }),
     [update],
   );
@@ -1001,34 +1380,37 @@ export function CasApp() {
   const dataInfo = useRef<DataInfo>(NO_INFO);
   /** A Lists formula waiting on Conflict Detected: the key that was entering it, and the letters asked about. */
   const listsConflict = useRef<{ key: Key; formula: string; names: string[] } | null>(null);
-  /** Cells taken by Cut or Copy on a Lists page, rows of cells as typed, for Paste. */
-  const listsClip = useRef<string[][] | null>(null);
+  /** Cells taken by Cut or Copy on a Lists page, rows of cells as typed, for Paste, and the text they put on the system clipboard. */
+  const listsClip = useRef<{ cells: string[][]; text: string } | null>(null);
   /** The Notes editor's commands, for the keypad, its menu and the assistant. */
   const notesApi = useRef<NotesApi | null>(null);
   /** A Notes maths box worked out with the problem's variables; what it defines is defined for the problem. */
   const notesEvaluate = useCallback(async (text: string, approx: boolean) => {
     const e = engine.current;
     if (!e) return { ok: false, text: "Error: The engine isn't loaded" };
+    const done = begin();
     try {
-      const r = await evaluate(text, e.giac, { settings: current.current.settings, approx });
+      const r = await e.entry((giac) => evaluate(text, giac, { settings: current.current.settings, approx }));
       if (!r.ok) return { ok: false, text: r.error };
       for (const d of definitionsOf(r)) e.remember(d);
       setDefined(definedNames(e.saved));
       return { ok: true, text: r.outputText, warn: r.warning?.text.join(" ") };
     } catch (err) {
-      return { ok: false, text: `Error: ${(err as Error).message}` };
+      return { ok: false, text: errorText(err) };
+    } finally {
+      done();
     }
-  }, []);
+  }, [begin]);
   /** The problem's lists, for Data & Statistics' variable menus: named columns, and list variables in the engine. */
   const listNames = useCallback((): string[] => {
     const d = latestDoc.current;
     const problem = problemOf(d.pages[d.active]);
     const out = new Set<string>();
     for (const p of d.pages) if (p.kind === "lists" && problemOf(p) === problem) for (const c of p.cols) if (c.name) out.add(c.name);
-    const lists = (engine.current?.saved ?? []).filter((s) => /^[A-Za-z]\w*\s*:=\s*\[(?!\[)/.test(s.trim()));
-    for (const n of definedNames(lists)) out.add(n);
+    // With what a list worked out from others holds (seq(…), ys:=xs*2), which its definition doesn't show.
+    for (const n of listVars(engineDefs()).keys()) out.add(n);
     return [...out].sort();
-  }, []);
+  }, [engineDefs]);
   /** Whether a list of the problem holds text (a categorical list), from its Lists & Spreadsheet column or its definition. */
   const listHoldsText = useCallback((name: string): boolean => {
     const d = latestDoc.current;
@@ -1036,13 +1418,13 @@ export function CasApp() {
     for (const p of d.pages)
       if (p.kind === "lists" && problemOf(p) === problem)
         for (const c of p.cols) if (c.name === name) return [...c.cells, ...(c.values ?? [])].some((v) => /"/.test(v ?? ""));
-    const def = (engine.current?.saved ?? []).filter((s) => new RegExp(`^${name}\\s*:=\\s*\\[`).test(s.trim())).at(-1);
-    return Boolean(def && /"/.test(def));
-  }, []);
+    return /"/.test(listVars(engineDefs()).get(name) ?? "");
+  }, [engineDefs]);
   /** Update a page by id, whichever page is active (a Shell printing while another page is shown). */
   const updatePage = useCallback((id: number, fn: (p: Page) => Page) => {
+    if (!pressed()) settle();
     setDoc((d) => ({ ...d, pages: d.pages.map((p) => (p.id === id ? fn(p) : p)) }));
-  }, []);
+  }, [settle]);
   const shellPrint = useCallback(
     (id: number, ...lines: ShellLine[]) =>
       updatePage(id, (p) => (p.kind === "pyshell" ? { ...p, lines: [...p.lines, ...lines].slice(-500) } : p)),
@@ -1167,7 +1549,7 @@ export function CasApp() {
       }
       const e = engine.current;
       if (!e) return false;
-      const r = await evaluate(p.source, e.giac, { settings: current.current.settings });
+      const r = await evaluate(p.source, e.giac, { settings: current.current.settings, typed: true });
       if (!r.ok) {
         setProgram((q) => ({ ...q, status: r.error.replace(/^Error: /, "") }));
         setError(r.error);
@@ -1212,6 +1594,7 @@ export function CasApp() {
         const def = definedSources(e.saved).get(arg);
         if (def) return setEntry(def.source);
         const fn = definedFunctions(e.saved).get(arg);
+        if (fn?.source !== undefined) return setEntry(`Define ${arg}(${fn.params.join(",")})=${fn.source}`);
         const shown = fn ? `${arg}(${fn.params.join(",")})` : arg;
         const r = await evaluate(shown, e.giac, { settings: current.current.settings });
         if (!r.ok) return setError(r.error);
@@ -1248,15 +1631,55 @@ export function CasApp() {
     [setEntry, openProgram],
   );
 
+  /**
+   * A regression copied to f1 (CopyVar stat.RegEqn,f1, which defines f1) is
+   * plotted on every Graphs page of the problem, as the handheld's shared
+   * functions are. `quiet`: from a spreadsheet, whose f1 is in a page's list
+   * but not drawn until it's ticked there (checked on a real CX II CAS); one
+   * already there is changed as it is.
+   */
+  const plotRegression = useCallback(
+    async (e: CasEngine, { n, text }: { n: number; text: string }, quiet = false) => {
+      let row: Row;
+      try {
+        row = astToRow(parse(text));
+      } catch {
+        row = chars(text);
+      }
+      const { pages, active } = latestDoc.current;
+      const here = (pg: Page): pg is GraphsPage => pg.kind === "graphs" && problemOf(pg) === problemOf(pages[active]);
+      if (!pages.some(here)) return;
+      for (const pg of pages)
+        if (here(pg)) {
+          const own = await curveDefinition(`${fnName(pg.id, n)}(x):=${fnBody(text, settings)}`, text, e.giac, settings);
+          await e.giac(own);
+          e.remember(own);
+        }
+      setDoc((d) => ({
+        ...d,
+        pages: d.pages.map((pg) =>
+          here(pg)
+            ? {
+                ...pg,
+                functions: [...pg.functions.filter((f) => f.n !== n), { ...(quiet && (pg.functions.find((f) => f.n === n) ?? { hidden: true })), n, text, row }].sort((a, b) => a.n - b.n),
+                ...(quiet ? {} : { selected: undefined }),
+              }
+            : pg,
+        ),
+      }));
+    },
+    [settings],
+  );
+
   const runEvaluate = useCallback(
     async (p: CalculatorPage, approx: boolean) => {
       const e = engine.current;
       if (!e || busy.current) return;
-      busy.current = true;
+      const done = begin();
       const text = rowToLinear(p.edit.row);
       try {
         const ans = lastAns.current ?? shownAnswer(p);
-        const res = await evaluate(text, e.giac, { settings, ans, approx, io: programIO });
+        const res = await e.entry((giac, stopped) => evaluate(text, giac, { settings, ans, approx, io: { ...programIO, stopped }, typed: true }));
         if (!res.ok) {
           setError(res.error);
           return;
@@ -1265,8 +1688,7 @@ export function CasApp() {
           setSettings(res.settings);
           void e.applySettings(res.settings);
         }
-        // A recursive function's helper (in definitions) comes before the function itself.
-        const defs = [...(res.definitions ?? []), ...(res.definition ? [res.definition] : [])];
+        const defs = definitionsOf(res);
         if (defs.length) {
           for (const d of defs) e.remember(d);
           setDefined(definedNames(e.saved));
@@ -1285,46 +1707,19 @@ export function CasApp() {
           ...(res.warning && { warning: res.warning.text }),
           ...(res.display && { display: res.display }),
         };
-        setCalc((cur) => ({ ...cur, edit: emptyEdit(), history: [...cur.history, entry] }));
+        update("calculator", (cur) => ({ ...cur, edit: emptyEdit(), history: [...cur.history, entry] }), p.id);
         say(historySaid(entry));
         ext.emit("evaluated", { input: text, output: res.outputText });
-        if (res.regEqn) {
-          // A regression copied to f1 (CopyVar stat.RegEqn,f1, which defines
-          // f1) is plotted on every Graphs page, as the handheld's shared
-          // functions are.
-          const { n, text } = res.regEqn;
-          let row: Row;
-          try {
-            row = astToRow(parse(text));
-          } catch {
-            row = chars(text);
-          }
-          for (const pg of doc.pages)
-            if (pg.kind === "graphs") {
-              const own = `${fnName(pg.id, n)}(x):=${fnBody(text, settings)}`;
-              await e.giac(own);
-              e.remember(own);
-            }
-          setDoc((d) => ({
-            ...d,
-            pages: d.pages.map((pg) =>
-              pg.kind === "graphs"
-                ? {
-                    ...pg,
-                    functions: [...pg.functions.filter((f) => f.n !== n), { n, text, row }].sort((a, b) => a.n - b.n),
-                    marks: marksAfterEdit(pg, n, text),
-                    selected: undefined,
-                  }
-                : pg,
-            ),
-          }));
-        }
+        if (res.regEqn) await plotRegression(e, res.regEqn);
+      } catch (err) {
+        // Stopped, or out of time (CasEngine.entry).
+        setError(errorText(err));
       } finally {
-        busy.current = false;
+        done();
         setBasicDraw((d) => (d && !d.done ? { ...d, done: true } : d));
       }
     },
-    [settings, setCalc, say, doc.pages, ext],
+    [settings, update, say, plotRegression, ext, begin],
   );
 
   /** The trace point or bound moved: x on a function, the position along a relation or parametric curve. */
@@ -1471,10 +1866,15 @@ export function CasApp() {
 
   /** The latest Analyze Graph result, for the assistant's analyze_graph (null: nothing found). */
   const analyzed = useRef<Mark | null>(null);
-  const runGraphEffect = useCallback(
-    async (p: GraphsPage, effect: GraphEffect) => {
-      const e = engine.current;
-      if (!e || !effect) return;
+  const graphEffect = useCallback(
+    async (e: CasEngine, giac: Giac, p: GraphsPage, effect: NonNullable<GraphEffect>) => {
+      // The page's own copies of its curves are in its Graphing Angle; a range typed with them is in the document's, as the one offered is.
+      const asCurve = curveSettings(settings);
+      /** Says a graph is plotted, or why there's nothing to see of it; texts: what was typed for it. */
+      const sayPlotted = (graph: string, ...texts: string[]) => {
+        const functions = definedFunctions(e.saved);
+        say(texts.some((t) => undrawnTruth(t, functions)) ? `${graph} isn't drawn: true and false have no value` : `Plotted ${graph}`);
+      };
       if ("define" in effect) {
         const { n, text } = effect.define;
         // The label shows the definition laid out afresh, as the handheld does (a*x^2 → a·x²).
@@ -1484,33 +1884,31 @@ export function CasApp() {
         } catch {
           // Evaluating it reports the error.
         }
-        const res = await evaluate(`Define f${n}(x)=${text}`, e.giac, { settings });
+        const res = await evaluate(`Define f${n}(x)=${text}`, giac, { settings });
         if (!res.ok) {
           setError(res.error);
           setGraphs((g) => ({ ...g, editing: n }));
           return;
         }
-        if (res.definition) {
-          e.remember(res.definition);
-          setDefined(definedNames(e.saved));
-        }
+        for (const d of definitionsOf(res)) e.remember(d);
+        setDefined(definedNames(e.saved));
         // This page's own copy, so other pages' f1 never changes its curve.
-        const own = `${fnName(p.id, n)}(x):=${fnBody(text, settings)}`;
-        await e.giac(own);
+        const own = await curveDefinition(`${fnName(p.id, n)}(x):=${fnBody(text, settings)}`, text, giac, settings);
+        await giac(own);
         e.remember(own);
-        say(`Plotted f${n}(x)=${text}`);
+        sayPlotted(`f${n}(x)=${text}`, text);
         offerSliders([text], ["x"], p);
         setGraphs((g) => {
           const rest = g.functions.filter((f) => f.n !== n);
-          const marks = marksAfterEdit(g, n, text);
+          // Entered again, it keeps its look and its conditions, as on the handheld, and shows if it was hidden.
+          const { hidden: _hidden, ...was } = g.functions.find((f) => f.n === n) ?? {};
           // A label hidden on its own comes back with its graph entered again.
-          return showLabel({ ...g, functions: [...rest, { n, text, row }].sort((a, b) => a.n - b.n), marks, ...(marks !== g.marks ? { selected: undefined } : {}) }, { kind: "fn", n });
+          return showLabel({ ...g, functions: [...rest, { ...was, n, text, row }].sort((a, b) => a.n - b.n) }, { kind: "fn", n });
         });
       } else if ("relation" in effect) {
         // rel1: x²+y²=4 becomes rel1_(x,y) = left − right, which the graph
         // evaluates over a grid: its zero line is the curve, its sign the shading.
         const { n, text } = effect.relation;
-        const row = p.edit.row;
         const reopen = () => setGraphs((g) => ({ ...g, editing: n, entryKind: "rel" }));
         let ast: Ast;
         try {
@@ -1527,15 +1925,18 @@ export function CasApp() {
           return;
         }
         const op = ast.op as RelationOp;
+        // The label shows it laid out afresh, as a function's does (x^2/16 as a fraction).
+        const row = astToRow(ast);
         let def: string;
         try {
-          def = `${relName(p.id, n)}(x,y):=(${translate(ast.a, settings).giac})-(${translate(ast.b, settings).giac})`;
+          def = `${relName(p.id, n)}(x,y):=(${translate(ast.a, asCurve).giac})-(${translate(ast.b, asCurve).giac})`;
         } catch {
           setError("Error: Invalid relation");
           reopen();
           return;
         }
-        const raw = await e.giac(def);
+        def = await curveDefinition(def, bin("-", ast.a, ast.b), giac, settings);
+        const raw = await giac(def);
         if (/error/i.test(raw)) {
           setError("Error: Invalid relation");
           reopen();
@@ -1543,11 +1944,12 @@ export function CasApp() {
         }
         e.remember(def);
         setDefined(definedNames(e.saved));
-        say(`Plotted rel${n}: ${text}`);
+        sayPlotted(`rel${n}: ${text}`, text);
         offerSliders([text], ["x", "y"], p);
         setGraphs((g) => {
           const rest = (g.relations ?? []).filter((r) => r.n !== n);
-          return { ...g, relations: [...rest, { n, text, row, op }].sort((a, b) => a.n - b.n) };
+          const { hidden: _hidden, ...was } = (g.relations ?? []).find((r) => r.n === n) ?? {};
+          return { ...g, relations: [...rest, { ...was, n, text, row, op }].sort((a, b) => a.n - b.n) };
         });
       } else if ("parametric" in effect) {
         // x1(t), y1(t) become xp1_(t), yp1_(t); the t range is worked out to numbers.
@@ -1575,13 +1977,14 @@ export function CasApp() {
         let range: number[];
         try {
           const [xText, yText] = xy ?? [texts[0]!, texts[1]!];
+          const v = polar ? "theta" : "t";
           defs = [
-            `${parNames(p.id, n, polar)[0]}(t):=${translate(parse(xText), settings).giac}`,
-            `${parNames(p.id, n, polar)[1]}(t):=${translate(parse(yText), settings).giac}`,
+            await curveDefinition(`${parNames(p.id, n, polar)[0]}(${v}):=${translate(parse(xText), asCurve).giac}`, xText, giac, settings),
+            await curveDefinition(`${parNames(p.id, n, polar)[1]}(${v}):=${translate(parse(yText), asCurve).giac}`, yText, giac, settings),
           ];
           range = [];
           for (const t of texts.slice(polar ? 1 : 2))
-            range.push(Number((await e.giac(`evalf(${translate(parse(t), settings).giac})`)).trim()));
+            range.push(Number((await giac(`evalf(${translate(parse(t), settings).giac})`)).trim()));
         } catch {
           fail("Error: Syntax");
           return;
@@ -1592,18 +1995,22 @@ export function CasApp() {
           return;
         }
         for (const d of defs) {
-          if (/error/i.test(await e.giac(d))) {
+          if (/error/i.test(await giac(d))) {
             fail("Error: Invalid expression");
             return;
           }
           e.remember(d);
         }
-        say(polar ? `Plotted r${n}(θ)=${texts[0]}` : `Plotted x${n}(t)=${texts[0]}, y${n}(t)=${texts[1]}`);
+        if (polar) sayPlotted(`r${n}(θ)=${texts[0]}`, texts[0]!);
+        else sayPlotted(`x${n}(t)=${texts[0]}, y${n}(t)=${texts[1]}`, texts[0]!, texts[1]!);
         offerSliders(polar ? texts.slice(0, 1) : texts.slice(0, 2), polar ? ["θ"] : ["t"], p);
         setGraphs((g) => {
           // Polar curves are numbered apart from parametric ones: r1 replaces r1, not x1.
           const rest = (g.parametrics ?? []).filter((c) => !isPar(c, n, polar));
+          // Entered again, it keeps its look and its conditions, and shows if it was hidden.
+          const { hidden: _hidden, polar: _polar, ...was } = (g.parametrics ?? []).find((c) => isPar(c, n, polar)) ?? {};
           const curve = {
+            ...was,
             n,
             x: texts[0]!,
             y: polar ? "" : texts[1]!,
@@ -1620,16 +2027,18 @@ export function CasApp() {
         // z1(x, y): a function of x and y for the 3D view.
         const { n, text } = effect.surface;
         let def: string;
+        const no = refused3d(text, definedFunctions(e.saved));
         try {
-          def = `${surfaceName(p.id, n)}(x,y):=${translate(parse(text), settings).giac}`;
+          if (no && !undrawn3d(no)) throw new Error("not in 3D");
+          def = `${surfaceName(p.id, n)}(x,y):=${translate(parse(text), asCurve).giac}`;
         } catch {
           setError("Error: Syntax");
-          setGraphs((g) => openSurface(g, n));
+          setGraphs((g) => ({ ...openSurface(g, n), edit: setRow(rowOf(text)) }));
           return;
         }
-        if (/error/i.test(await e.giac(def))) return setError("Error: Invalid expression");
+        if (/error/i.test(await giac(def))) return setError("Error: Invalid expression");
         e.remember(def);
-        say(`Plotted z${n}(x,y)=${text}`);
+        say(no ? `z${n}(x,y)=${text} isn't drawn: a 3D graph can't use ${no}` : `Plotted z${n}(x,y)=${text}`);
         const row = (() => {
           try {
             return astToRow(parse(text));
@@ -1652,19 +2061,22 @@ export function CasApp() {
         };
         let defs: string[];
         const nums: number[] = [];
+        const own = definedFunctions(e.saved);
+        const no = texts.map((t) => refused3d(t, own)).filter((w) => w !== null);
         try {
-          defs = psurfaceNames(p.id, n).map((name, i) => `${name}(t,u):=${translate(parse(texts[i]!), settings).giac}`);
-          for (const r of range) nums.push(Number((await e.giac(`evalf(${translate(parse(r), settings).giac})`)).trim()));
+          if (!no.every(undrawn3d)) throw new Error("not in 3D");
+          defs = psurfaceNames(p.id, n).map((name, i) => `${name}(t,u):=${translate(parse(texts[i]!), asCurve).giac}`);
+          for (const r of range) nums.push(Number((await giac(`evalf(${translate(parse(r), settings).giac})`)).trim()));
         } catch {
           return fail("Error: Syntax");
         }
         const [tmin, tmax, umin, umax] = nums as [number, number, number, number];
         if (!nums.every(Number.isFinite) || tmax <= tmin || umax <= umin) return fail("Error: Invalid t or u range");
         for (const d of defs) {
-          if (/error/i.test(await e.giac(d))) return fail("Error: Invalid expression");
+          if (/error/i.test(await giac(d))) return fail("Error: Invalid expression");
           e.remember(d);
         }
-        say(`Plotted xp${n}(t,u)=${texts[0]}, yp${n}(t,u)=${texts[1]}, zp${n}(t,u)=${texts[2]}`);
+        say(no.length ? `xp${n}, yp${n} and zp${n} aren't drawn: a 3D graph can't use ${no[0]}` : `Plotted xp${n}(t,u)=${texts[0]}, yp${n}(t,u)=${texts[1]}, zp${n}(t,u)=${texts[2]}`);
         const surface = { ...(p.psurfaces ?? []).find((s) => s.n === n), n, texts, rows: texts.map(rowOf), range: nums };
         setGraphs((g) => ({ ...g, psurfaces: [...(g.psurfaces ?? []).filter((s) => s.n !== n), surface].sort((a, b) => a.n - b.n), view3d: { ...g.view3d, pick: `xp${n}` } }));
       } else if ("scatter" in effect) {
@@ -1687,12 +2099,12 @@ export function CasApp() {
           setError(msg);
           setGraphs((g) => ({ ...g, editing: n, entryKind: "seq", parDraft: { field: 0, rows: texts.map(rowOf) }, edit: { row: rowOf(texts[0]!), cursor: { path: [], index: rowOf(texts[0]!).length } } }));
         };
-        const value = async (t: string) => Number((await e.giac(`evalf(${translate(parse(t), settings).giac})`)).trim());
+        const value = async (t: string) => Number((await giac(`evalf(${translate(parse(t), settings).giac})`)).trim());
         let def: { def: string; depth: number };
         const init: number[] = [];
         const range: number[] = [];
         try {
-          def = seqDefinition(p.id, n, texts[0]!, settings);
+          def = await sequenceDefinition(p.id, n, texts[0]!, giac, settings);
           for (const t of (texts[1] ?? "").split(",").filter((x) => x.trim())) init.push(await value(t));
           for (const t of texts.slice(2, 5)) range.push(await value(t?.trim() ? t : "1"));
         } catch (err) {
@@ -1700,16 +2112,32 @@ export function CasApp() {
           return;
         }
         const [nmin, nmax, nstep] = range as [number, number, number];
-        if (![nmin, nmax, nstep].every(Number.isInteger) || nmax < nmin || nstep < 1) return fail("Error: Invalid n range");
+        // n starts at 0 or later on the handheld, whatever the sequence (checked on a real CX II CAS). One saved with an
+        // earlier start still draws, and is asked for a new one when it's next entered.
+        if (![nmin, nmax, nstep].every(Number.isInteger) || nmin < 0 || nmax < nmin || nstep < 1) return fail("Error: Invalid n range");
         if (init.length < def.depth) return fail(`Error: Needs ${def.depth} initial term${def.depth === 1 ? "" : "s"}`);
         if (init.some((v) => !Number.isFinite(v))) return fail("Error: Initial terms must be numbers");
-        if (/error/i.test(await e.giac(def.def))) return fail("Error: Invalid expression");
+        if (/error/i.test(await giac(def.def))) return fail("Error: Invalid expression");
+        const typed = { n, rhs: texts[0]!, initValues: init, nmin };
+        if (init.length && (await seqFaulty(giac, p.id, [...(p.sequences ?? []).filter((s) => s.n !== n), typed], typed))) {
+          // The sequence it would have replaced is as it was.
+          const kept = (p.sequences ?? []).find((s) => s.n === n);
+          if (kept) await giac((await sequenceDefinition(p.id, n, kept.rhs, giac, settings)).def);
+          return fail("Error: Uses a term from before a sequence starts");
+        }
         e.remember(def.def);
-        say(`Plotted u${n}(n)=${texts[0]}`);
+        // u1(5) in the Calculator, and in every app of the problem.
+        for (const d of await sequenceCalls(p.id, [...(p.sequences ?? []).filter((s) => s.n !== n), typed], giac, settings)) {
+          await giac(d);
+          e.remember(d);
+        }
+        setDefined(definedNames(e.saved));
+        sayPlotted(`u${n}(n)=${texts[0]}`, texts[0]!);
         setGraphs((g) => {
           const rest = (g.sequences ?? []).filter((s) => s.n !== n);
-          const s = { n, rhs: texts[0]!, row: rowOf(texts[0]!), init: texts[1] ?? "", initValues: init, depth: def.depth, nmin, nmax, nstep };
-          return { ...g, sequences: [...rest, s].sort((a, b) => a.n - b.n) };
+          const { hidden: _hidden, ...look } = (g.sequences ?? []).find((s) => s.n === n) ?? { colour: numberColour(n) };
+          const s = { ...look, n, rhs: texts[0]!, row: rowOf(texts[0]!), init: texts[1] ?? "", initValues: init, depth: def.depth, nmin, nmax, nstep };
+          return showLabel({ ...g, sequences: [...rest, s].sort((a, b) => a.n - b.n) }, { kind: "seq", n });
         });
       } else if ("de" in effect) {
         // d1: y1′ = f(x, y1), with (x0, y10) optional: the field always, the solution through it when given.
@@ -1735,9 +2163,9 @@ export function CasApp() {
         let def: string;
         const start: (number | undefined)[] = [];
         try {
-          def = deDefinition(p.id, n, y, texts[0]!, settings);
+          def = await curveDefinition(deDefinition(p.id, n, y, texts[0]!, asCurve), deBody(y, texts[0]!), giac, settings);
           for (const t of texts.slice(1, 3))
-            start.push(t?.trim() ? Number((await e.giac(`evalf(${translate(parse(t), settings).giac})`)).trim()) : undefined);
+            start.push(t?.trim() ? Number((await giac(`evalf(${translate(parse(t), settings).giac})`)).trim()) : undefined);
         } catch {
           fail("Error: Syntax");
           return;
@@ -1747,23 +2175,41 @@ export function CasApp() {
           fail("Error: Invalid initial condition");
           return;
         }
-        if (/error/i.test(await e.giac(def))) {
+        if (/error/i.test(await giac(def))) {
           fail("Error: Invalid expression");
           return;
         }
         e.remember(def);
-        say(`Plotted y${y}'=${texts[0]}`);
+        sayPlotted(`y${y}'=${texts[0]}`, texts[0]!);
         offerSliders([texts[0]!], ["x", `y${y}`], p);
         setGraphs((g) => {
           const rest = (g.des ?? []).filter((d) => d.n !== n);
-          const de = { n, y, rhs: texts[0]!, row: rowOf(texts[0]!), ...(x0 !== undefined ? { x0, y0 } : {}) };
+          // Its colour, and what a .tns gave it that isn't shown, stay with it.
+          const { colour, starts, look } = (g.des ?? []).find((d) => d.n === n) ?? {};
+          const de = {
+            n,
+            y,
+            rhs: texts[0]!,
+            row: rowOf(texts[0]!),
+            ...(x0 !== undefined ? { x0, y0 } : {}),
+            ...(colour ? { colour } : {}),
+            ...(starts ? { starts } : {}),
+            ...(look ? { look } : {}),
+          };
           return { ...g, des: [...rest, de].sort((a, b) => a.n - b.n) };
         });
+      } else if ("slope" in effect) {
+        const { fn, x } = effect.slope;
+        const mark = await slopeMark(e.giacIn(graphAngleOf(p, settings.angle)), fn, fnName(p.id, fn), x);
+        analyzed.current = mark;
+        if (!mark) return setError(`Error: ${graphName(fn)}(x) has no slope at x = ${pageNumber(withDigits(p, settings), x)}`);
+        setGraphs((g) => (g.marks.some((m) => sameMark(m, mark)) ? g : { ...g, marks: [...g.marks, mark] }));
+        say(markSaid(mark));
       } else {
         const { type, fn, a, b } = effect.analyze;
-        const other = effect.analyze.other ?? p.functions.find((f) => !f.hidden && f.n !== fn)?.n;
+        const other = effect.analyze.other ?? graphsOf(p).find((n) => n !== fn);
         const mark = await analyze(
-          e.giac,
+          e.giacIn(graphAngleOf(p, settings.angle)),
           type,
           fn,
           fnName(p.id, fn),
@@ -1783,16 +2229,44 @@ export function CasApp() {
     },
     [settings, setGraphs, say, offerSliders],
   );
+  /**
+   * An entry on a Graphs page is worked out as a Calculator one is: keys wait for it, and Esc ends it, with its line
+   * (`was`: the page before Enter) back to edit. What's found on a graph is only added to it, so nothing waits for that.
+   */
+  const runGraphEffect = useCallback(
+    async (p: GraphsPage, effect: GraphEffect, was?: GraphsPage) => {
+      const e = engine.current;
+      if (!e || !effect) return;
+      if ("analyze" in effect || "slope" in effect || "plotParams" in effect) return graphEffect(e, e.giac, p, effect);
+      const done = begin();
+      try {
+        // Once it's ended, what's left of it never goes on, to say something else went wrong.
+        await e.entry((giac, stopped) =>
+          graphEffect(e, (cmd) => giac(cmd).catch((err) => (stopped() ? new Promise<never>(() => undefined) : Promise.reject(err))), p, effect),
+        );
+      } catch (err) {
+        setError(errorText(err));
+        if (was) update("graphs", (g) => ({ ...g, editing: was.editing, entryKind: was.entryKind, parDraft: was.parDraft, edit: was.edit }), p.id);
+      } finally {
+        done();
+      }
+    },
+    [graphEffect, begin, update],
+  );
 
+  /** The definition each named column or linked cell last gave the engine, by name. */
+  const sheetDefs = useRef(new Map<string, string>());
   /** Work a Lists page out again, and give the engine its named columns. */
-  const recalcLists = useCallback(
+  const recalcNow = useCallback(
     async (p: ListsPage) => {
       const e = engine.current;
       if (!e) return;
+      const saved = new Map<number, string>();
       const run: sheet.Evaluate = async (text) => {
         try {
           const r = await evaluate(text, e.giac, { settings });
           if (!r.ok) return { ok: false, text: r.error, definitions: [] };
+          if (r.regEqn) saved.set(r.regEqn.n, r.regEqn.text);
           return { ok: true, text: r.outputText, definitions: definitionsOf(r) };
         } catch {
           return { ok: false, text: "Error", definitions: [] };
@@ -1810,12 +2284,48 @@ export function CasApp() {
         };
         return store.rows.map(([, v]) => cell(v));
       };
+      const before = e.saved.findLast((d) => d.startsWith("stat_results_:="));
       const r = await sheet.recalc(p, run, statValues);
-      for (const d of r.definitions) e.remember(d);
+      // An edit that changes no procedure's results leaves stat. with what had it: a command, or a plot looked at since.
+      const stale = !r.stats.changed && before !== undefined;
+      if (stale && r.stats.definitions.length) await e.giac(before);
+      for (const d of r.stats.definitions) if (!stale || (/^stat\d+_results_:=/.test(d) && !e.saved.includes(d))) e.remember(d);
+      if (r.stats.changed) for (const [n, text] of saved) await plotRegression(e, { n, text }, true);
+      for (const d of r.definitions) {
+        e.remember(d);
+        for (const n of definedNames([d])) sheetDefs.current.set(n, d.trim());
+      }
       setDefined(definedNames(e.saved));
-      updatePage(p.id, (q) => (q.kind === "lists" ? { ...q, cols: r.page.cols } : q));
+      // Only the values, and only on the sheet they were worked out for: one changed meanwhile has its own run coming.
+      const { cols } = r.page;
+      updatePage(p.id, (q) =>
+        q.kind === "lists" && q.cols.length === cols.length && q.cols.every((c, i) => sameCells(c, cols[i]!)) ? { ...q, cols: q.cols.map((c, i) => ({ ...c, values: cols[i]!.values })) } : q,
+      );
     },
-    [settings, updatePage],
+    [settings, updatePage, plotRegression],
+  );
+  /** Work on the problem's lists, one job at a time: two at once would leave the engine with some of each. */
+  const listsWork = useRef<Promise<unknown>>(Promise.resolve());
+  const queueLists = useCallback((job: () => Promise<void>) => {
+    const done = listsWork.current.then(job);
+    listsWork.current = done.catch(() => undefined);
+    return done;
+  }, []);
+  /** Each page's newest version waiting to be worked out; an older one still queued is passed over. */
+  const listsWaiting = useRef(new Map<number, ListsPage>());
+  const recalcLists = useCallback(
+    (p: ListsPage) => {
+      listsWaiting.current.set(p.id, p);
+      return queueLists(async () => {
+        if (listsWaiting.current.get(p.id) !== p) return;
+        listsWaiting.current.delete(p.id);
+        // A page closed, or left for another problem, before its turn has nothing to give the engine now.
+        const { pages, active } = latestDoc.current;
+        const now = pages.find((q) => q.id === p.id);
+        if (now && problemOf(now) === problemOf(pages[active])) await recalcNow(p);
+      });
+    },
+    [queueLists, recalcNow],
   );
 
   /**
@@ -1826,10 +2336,9 @@ export function CasApp() {
    * formula can't be changed from outside: its value goes back, with the
    * handheld's message (checked on a real CX II CAS). One run at a time.
    */
-  const following = useRef<Promise<void>>(Promise.resolve());
   const followLists = useCallback(
     (manual = false) =>
-      (following.current = following.current.then(async () => {
+      queueLists(async () => {
         const e = engine.current;
         if (!e) return;
         const d = latestDoc.current;
@@ -1838,11 +2347,14 @@ export function CasApp() {
         if (!sheets.length) return;
         // A variable's value as a cell shows it; null once DelVar has taken it away, undefined when it can't be told.
         const saved = e.saved;
+        const known = definedNames(saved);
         const values = new Map<string, string | null | undefined>();
         for (const n of new Set(sheets.flatMap((q) => sheet.watchedNames(q, manual)))) {
+          // A statistics command's results have no definition each, and a group's names aren't spelt as here (stat-members.ts).
+          const has = known.has(n);
           const last = [...saved].reverse().find((s) => new RegExp(`^\\s*(${n}\\s*(\\([^)]*\\))?\\s*:=|purge\\((.*,)?\\s*${n}\\s*(,.*)?\\))`).test(s));
-          if (last === undefined) values.set(n, undefined);
-          else if (/^\s*purge\(/.test(last)) values.set(n, null);
+          if (!has && (n.includes(".") || /^\s*purge\(/.test(last ?? ""))) values.set(n, null);
+          else if (last === undefined && !has) values.set(n, undefined);
           else
             try {
               const r = await evaluate(n, e.giac, { settings: current.current.settings });
@@ -1854,53 +2366,170 @@ export function CasApp() {
         let refused = false;
         for (const q of sheets) {
           const now = latestDoc.current.pages.find((x) => x.id === q.id);
-          if (now?.kind !== "lists" || now.edit) continue;
+          // A page just changed defines its variables first; this runs again after that.
+          if (now?.kind !== "lists" || now.edit || listsWaiting.current.has(q.id)) continue;
           const r = sheet.followVariables(now, (n) => values.get(n), manual);
           if (r.refused.length) refused = true;
-          if (r.changed) updatePage(q.id, () => r.page);
-          if (r.changed || r.refused.length) await recalcLists(r.page);
+          if (r.changed) {
+            // What a variable did isn't a step of the page's undo, so it holds in what undoing would put back too.
+            carrySheet(undo.current, now, r.page);
+            updatePage(q.id, () => r.page);
+          }
+          if (r.changed || r.refused.length) await recalcNow(r.page);
         }
         if (refused) setError("Error: Cannot accept change: Invalid input.");
-      })),
-    [recalcLists, updatePage],
+      }),
+    [queueLists, recalcNow, updatePage],
   );
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void followLists(), [defined]);
 
   /**
-   * A point dragged in Data & Statistics: the values it now has, written back
-   * where they came from, as the handheld does. A spreadsheet column's cell
-   * takes the value (not a cell or column worked out by a formula, which
-   * stays as it is); any other list has the item set in the engine.
+   * The stat. variables of the regressions on Data & Statistics pages
+   * (data/stat-vars.ts): a plot's command runs each time the plot comes on
+   * screen, and again while it's there when its data change or something else
+   * (a Calculator beside it, a sheet) takes stat. from it, as on the handheld
+   * (checked on a real CX II CAS). A document that opens with no statistics yet
+   * has its plots' from the start, as the last would have left them. `ran` is
+   * what each plot on screen was last worked out from, null until the engine
+   * has the problem's variables; `mine` is the results a plot left.
    */
-  const dataDragged = useCallback(
-    async (changes: { name: string; index: number; value: number }[]) => {
+  const ran = useRef<Map<number, string> | null>(null);
+  const mine = useRef<string | undefined>(undefined);
+  const plots = useMemo(() => JSON.stringify(plotStats(doc)), [doc]);
+  useEffect(() => {
+    if (!engineReady) return void (ran.current = null);
+    const { shown, all } = JSON.parse(plots) as { shown: PlotStats[]; all: PlotStats[] };
+    const opening = !ran.current;
+    const last = (ran.current ??= new Map<number, string>());
+    for (const id of [...last.keys()]) if (!shown.some((p) => p.id === id)) last.delete(id);
+    const e = engine.current;
+    if (!e || !(shown.length || (opening && all.length))) return;
+    const run = async ({ command }: PlotStats): Promise<boolean> => {
+      const r = await evaluate(command, e.giac, { settings: current.current.settings }).catch(() => null);
+      if (!r?.ok) return false;
+      // The same results as the engine holds already aren't a change.
+      const defs = definitionsOf(r).filter((d) => d !== e.saved.at(-1));
+      for (const d of defs) e.remember(d);
+      mine.current = held();
+      if (defs.length) setDefined(definedNames(e.saved));
+      return true;
+    };
+    const held = () => e.saved.findLast((d) => d.startsWith("stat_results_:="));
+    // Keys wait for it, so an entry typed on the page after the plot has its stat.r; after any sheet still being worked out.
+    const done = begin();
+    void queueLists(async () => {
+      // Another problem's variables have come in since.
+      if (ran.current !== last) return;
+      if (opening && !shown.length && !held()) for (const p of [...all].reverse()) if (await run(p)) return;
+      const taken = held() !== mine.current;
+      for (const p of shown) {
+        const data = await e.giac(`[${p.lists.map((n) => `evalf(${RENAME_IN[n] ?? n})`).join(",")}]`).catch(() => "");
+        const was = `${p.command}:${data}`;
+        if (last.get(p.id) === was && !taken) continue;
+        last.set(p.id, was);
+        await run(p);
+      }
+    }).finally(done);
+  }, [plots, defined, engineReady, begin, queueLists]);
+
+  /**
+   * Items of the problem's lists set to values, written back where the lists
+   * come from, as the handheld does. A spreadsheet column's cell takes the
+   * value (not a cell or column worked out by a formula, which stays as it
+   * is); any other list has the item set in the engine. `expect`: only a cell
+   * still holding that is set (an undo, after the sheet was changed). `done`
+   * is told what was changed, before and after, ahead of the lists being
+   * worked out.
+   */
+  const setListItems = useCallback(
+    async (changes: ListItem[], done: (from: ListItem[], to: ListItem[]) => void, expect?: ListItem[]) => {
       const e = engine.current;
       if (!e) return;
-      const problem = problemOf(page);
+      const [from, to]: [ListItem[], ListItem[]] = [[], []];
+      const d = latestDoc.current;
+      const problem = problemOf(d.pages[d.active]);
       const sheets = new Map<number, ListsPage>();
-      for (const ch of changes) {
+      for (const [i, ch] of changes.entries()) {
         const name = ch.name.toLowerCase();
         const held =
           [...sheets.values()].find((q) => q.cols.some((c) => c.name === name)) ??
-          doc.pages.find((q): q is ListsPage => q.kind === "lists" && problemOf(q) === problem && q.cols.some((c) => c.name === name));
+          d.pages.find((q): q is ListsPage => q.kind === "lists" && problemOf(q) === problem && q.cols.some((c) => c.name === name));
         if (held) {
           const col = held.cols.findIndex((c) => c.name === name);
           const c = held.cols[col]!;
-          if (!c.formula && !(c.cells[ch.index] ?? "").startsWith("=")) sheets.set(held.id, sheet.setCellText(held, ch.index + 2, col, String(ch.value)));
+          const was = c.cells[ch.index] ?? "";
+          if (c.formula || was.startsWith("=") || (expect && was !== String(expect[i]!.value))) continue;
+          from.push({ ...ch, value: was });
+          to.push(ch);
+          sheets.set(held.id, sheet.setCellText(held, ch.index + 2, col, String(ch.value)));
           continue;
         }
-        const r = await evaluate(`${ch.name}[${ch.index + 1}]:=${ch.value}`, e.giac, { settings });
-        if (r.ok && r.definition) e.remember(r.definition);
+        const item = `${ch.name}[${ch.index + 1}]`;
+        const was = await evaluate(item, e.giac, { settings });
+        const r = await evaluate(`${item}:=${ch.value}`, e.giac, { settings });
+        if (!r.ok) continue;
+        if (r.definition) e.remember(r.definition);
+        if (was.ok) {
+          from.push({ ...ch, value: was.outputText });
+          to.push(ch);
+        }
       }
+      done(from, to);
       for (const next of sheets.values()) {
+        const was = d.pages.find((q) => q.id === next.id);
+        if (was?.kind === "lists") carrySheet(undo.current, was, next);
         updatePage(next.id, () => next);
         await recalcLists(next);
       }
       setDefined(definedNames(e.saved));
     },
-    [page, doc.pages, settings, updatePage, recalcLists],
+    [settings, updatePage, recalcLists],
   );
+  /** A point dragged in Data & Statistics changes the data: one step of that page's undo, as on the handheld (checked on a real CX II CAS). */
+  const dataDragged = useCallback(
+    (changes: ListItem[]) => {
+      const id = page?.id;
+      return setListItems(changes, (from, to) => id !== undefined && to.length && recordDrag(undo.current, id, from, to));
+    },
+    [page?.id, setListItems],
+  );
+
+  /**
+   * After an undo or redo on a Lists & Spreadsheet page, the engine brought
+   * back in step with the sheet: a name the undone step brought in goes back
+   * to what it meant before, or stops being a variable (unless something
+   * other than the sheet has set it since), then the sheet is worked out
+   * again, so its columns are the problem's lists once more. A drag's step
+   * sets the list items back.
+   */
+  settleUndo.current = (s) => {
+    if ("items" in s) return void setListItems(s.items, () => undefined, s.expect);
+    const gone = Object.entries(s.gone);
+    if (gone.length)
+      void queueLists(async () => {
+        const e = engine.current;
+        if (!e) return;
+        const { pages } = latestDoc.current;
+        const problem = problemOf(s.sheet);
+        for (const [name, was] of gone) {
+          if (definitionsFor(e.saved, name).at(-1) !== sheetDefs.current.get(name)) continue;
+          const other = pages.find((q): q is ListsPage => q.kind === "lists" && q.id !== s.sheet.id && problemOf(q) === problem && sheet.linkedNames(q).includes(name));
+          if (other) await recalcNow(other);
+          else if (was.length)
+            for (const d of was) {
+              await e.giac(d);
+              e.remember(d);
+            }
+          else {
+            const r = await evaluate(`DelVar ${name}`, e.giac, { settings });
+            if (r.ok) for (const d of definitionsOf(r)) e.remember(d);
+          }
+        }
+        setDefined(definedNames(e.saved));
+      });
+    void recalcLists(s.sheet);
+  };
 
   /** The handheld's Data Loss question before something overwrites a column. */
   const askDataLoss = (ok: () => void, cancel: () => void = () => undefined) =>
@@ -1966,6 +2595,35 @@ export function CasApp() {
     [],
   );
 
+  /** store_value, recall_value and the rest, for the running program: in its own problem's variables only. */
+  const pythonVariable = useCallback(async (ask: VarRequest): Promise<string> => {
+    const e = engine.current;
+    const { pages, active } = latestDoc.current;
+    const shell = pages.find((p) => p.id === pyShell.current);
+    if (!e || !shell || problemOf(shell) !== problemOf(pages[active])) return JSON.stringify({ error: "Error reading variable", kind: "TypeError" });
+    // Every digit a float has here, whatever the document shows.
+    const settings: Settings = { ...current.current.settings, digits: 12, fix: undefined, exp: "normal", base: "dec" };
+    const done = begin();
+    try {
+      return await answerPython(ask, {
+        evaluate: (line, approx) => e.entry((giac) => evaluate(line, giac, { settings, approx })),
+        store: async (line) => {
+          const r = await e.entry((giac) => evaluate(line, giac, { settings: { ...settings, mode: "auto" }, typed: true }));
+          if (r.ok) {
+            for (const d of definitionsOf(r)) e.remember(d);
+            setDefined(definedNames(e.saved));
+          }
+          return r;
+        },
+        kind: async (name) => (definedNames(e.saved).has(name.toLowerCase()) ? (await kindsOf([name.toLowerCase()], (cmd) => e.giac(cmd))).get(name.toLowerCase()) : undefined),
+      });
+    } catch {
+      return JSON.stringify({ error: "Error reading variable", kind: "TypeError" });
+    } finally {
+      done();
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The Python worker's output lands in the Shell it was started from.
   useEffect(
     () =>
@@ -1977,12 +2635,13 @@ export function CasApp() {
         else if (ev.type === "textAt") setPy((s) => ({ ...s, canvas: [...(s.canvas ?? []), { op: "textAt", row: ev.row, text: ev.text, align: ev.align }] }));
         else if (ev.type === "clearText") setPy((s) => ({ ...s, canvas: s.canvas ? [{ op: "clear", args: [] }] : s.canvas }));
         else if (ev.type === "input") setPy((s) => ({ ...s, prompt: ev.prompt }));
+        else if (ev.type === "variable") void pythonVariable(ev.ask).then((answer) => python().answer(answer));
         else if (ev.type === "done") {
           setPy((s) => ({ ...s, prompt: null }));
           if (ev.error && id !== null) shellPrint(id, { kind: "err", text: ev.error });
         }
       }),
-    [shellPrint],
+    [shellPrint, pythonVariable],
   );
 
   /** The keypad typing into the Python editor: the textarea is edited in place, then its text saved. */
@@ -2033,19 +2692,23 @@ export function CasApp() {
         if (key.k !== "text" && key.k !== "char") return;
         if (wizard) setWizard((w) => (w ? (wizardKeyPress(w, key).state ?? w) : w));
         else
-          setFinance((f) => {
-            const next = f ? (financeKeyPress(f, key).state ?? f) : f;
-            if (next) lastFinance.current = next;
-            return next;
-          });
+          setFinance((f) => (f ? (financeKeyPress(f, key).state ?? f) : f));
         return;
       }
+      if (hold(() => latest.current.pageKey(key))) return;
       if (page?.kind === "calculator") {
         // The selected history item says how far it can scroll (history.tsx).
         const max = Number(document.querySelector("[data-cas-max-scroll]")?.getAttribute("data-cas-max-scroll") ?? 0);
         const { page: next, effect } = calcKey(page, key, max);
         setCalc(() => next);
         if (effect) void runEvaluate(next, effect.evaluate === "approx");
+      } else if (page?.kind === "graphs" && page.imageSel) {
+        // Select ▸ Image has the picture behind the page: the arrows and + and − are its own.
+        const next = imageKey(page, key);
+        if (next) setGraphs(() => next);
+      } else if (page?.kind === "geometry" && page.imageSel) {
+        const next = imageKey(page, key);
+        if (next) setGeo(() => next);
       } else if (page?.kind === "graphs" && key.k === "esc" && page.pick !== undefined && !page.tool && page.editing === null) {
         setGraphs((g) => ({ ...g, pick: undefined }));
       } else if (page?.kind === "graphs" && (page.geo?.tool || page.geo?.sel || page.geo?.mode) && geometryKey(geoOfGraph(page), key)) {
@@ -2061,7 +2724,7 @@ export function CasApp() {
       } else if (page?.kind === "graphs") {
         const { page: next, effect } = graphKey(page, key, takenFns);
         setGraphs(() => next);
-        if (effect) void runGraphEffect(next, effect);
+        if (effect) void runGraphEffect(next, effect, page);
       } else if (page?.kind === "lists" && key.k === "table" && !page.edit) {
         // Ctrl+T: Table ▸ Switch to Table, and back, as on the handheld.
         runAction({ kind: "app", id: "listsTable" });
@@ -2142,6 +2805,7 @@ export function CasApp() {
 
   /** Clear all: one empty Calculator page and no variables. The settings stay. */
   const clearAll = useCallback(() => {
+    halt();
     shownProblem.current = 1;
     opening.current = null;
     setDoc((d) => (current.current.openPath ? { ...newDocument(), title: d.title } : withScratchPages(newDocument())));
@@ -2173,6 +2837,8 @@ export function CasApp() {
         const page = newPage(kind, problemOf(d.pages[d.active]));
         // Its entry line starts on the problem's next free function number.
         if (page.kind === "graphs") page.editing = nextFree(page, takenFns);
+        // An opened .tns's Graphs & Geometry Settings are every page's, as on the handheld.
+        if (d.tnsDocument && (page.kind === "graphs" || page.kind === "geometry")) page.gsettings = { ...page.gsettings, ...pageGgSettings(d.tnsDocument) };
         if (target) return fillRegion(d, target.group, target.slot, page);
         // After the whole of a page laid out with several apps, not between them.
         const u = units(d)[unitOf(d, d.active)];
@@ -2185,9 +2851,11 @@ export function CasApp() {
   );
 
   /** Put a saved document on screen: its pages, settings and the engine's definitions. */
-  const openSaved = useCallback(async (saved: Saved, path: string | null, scratch = false, wasDirty = false) => {
+  const openSaved = useCallback(async (kept: Saved, path: string | null, scratch = false, wasDirty = false) => {
     const e = engine.current;
     if (!e) return;
+    halt();
+    const saved = { ...kept, doc: withPlanes(kept.doc) };
     skipSave.current = true;
     // Another document: no thread's until one claims it (the assistant's tools, or a thread being reopened).
     own(null);
@@ -2278,6 +2946,8 @@ export function CasApp() {
         await openSaved(saved, path);
         await refreshFiles();
         if (imported.skipped) toast(`${imported.skipped} program${imported.skipped === 1 ? "" : "s"} or function${imported.skipped === 1 ? "" : "s"} in this document can't run here yet.`);
+        if (imported.unshown)
+          toast(`${imported.unshown} part${imported.unshown === 1 ? "" : "s"} of the differential equations here can't be shown yet: further initial conditions, a direction field, axes other than x and y, or an equation that uses another's y. A .tns downloaded from here still has ${imported.unshown === 1 ? "it" : "them"}.`);
         if (imported.lostObjects)
           toast(`${imported.lostObjects} Graphs & Geometry object${imported.lostObjects === 1 ? " was" : "s were"} built in a way Axiom can't follow yet, so ${imported.lostObjects === 1 ? "it's" : "they're"} left out. Downloading the .tns keeps ${imported.lostObjects === 1 ? "it" : "them"} until the page is edited.`);
       } catch (err) {
@@ -2328,18 +2998,21 @@ export function CasApp() {
     if (!rec?.handle || rec.disk === "no") return;
     const name = files.nameOf(path);
     let bytes: Uint8Array;
+    // What went in changed, or without Analyze Graph's marks: said once it's saved.
+    let warn: string | null = null;
     if (/\.py$/i.test(name)) {
       const pys = saved.doc.pages.filter((p) => p.kind === "python");
       const py = pys.find((p) => p.file === name) ?? pys[0];
       if (!py) return;
       bytes = new TextEncoder().encode(py.source);
     } else {
-      const r = exportTns(saved.doc, saved.settings, saved.definitions);
+      const r = await exportDocument(saved.doc, saved.settings, saved.definitions);
       if (r.dropped || leftOut(r)) {
         toast(`Saved in My Documents. ${name} on the computer wasn't changed: ${droppedMessage(r, { rest: false })}`);
         return;
       }
       bytes = r.bytes;
+      warn = droppedMessage(r);
       if (rec.disk !== "yes") {
         const choice = await new Promise<"yes" | "no" | null>((resolve) =>
           setConfirm({
@@ -2350,6 +3023,7 @@ export function CasApp() {
               "Axiom's .tns writing is new: keep a copy if the file matters, in case TI's software can't open the result.",
             ],
             ok: () => resolve(null),
+            cancel: () => resolve(null),
             buttons: [
               { label: "Yes", run: () => resolve("yes") },
               { label: "No", run: () => resolve("no") },
@@ -2366,8 +3040,9 @@ export function CasApp() {
         toast(`Saved in My Documents. ${name} on the computer wasn't changed: the browser wasn't allowed to write to it.`);
         return;
       }
-      await files.savedToDisk(path, bytes);
+      await files.savedToDisk(path, bytes, rec.modified);
       toast.success(`Saved ${name} on the computer`);
+      if (warn) toast(warn);
     } catch (err) {
       toast.error(`Saved in My Documents, but couldn't write ${name} on the computer: ${(err as Error).message || "the browser refused"}`);
     }
@@ -2388,7 +3063,7 @@ export function CasApp() {
       toast(`Saved in My Documents. Connect the handheld and save again to update ${name} on it.`);
       return;
     }
-    const r = exportTns(saved.doc, saved.settings, saved.definitions);
+    const r = await exportDocument(saved.doc, saved.settings, saved.definitions);
     if (r.dropped || leftOut(r)) {
       toast(`Saved in My Documents. ${name} on the handheld wasn't changed: ${droppedMessage(r, { rest: false })}`);
       return;
@@ -2399,6 +3074,7 @@ export function CasApp() {
           title: "Save to Handheld",
           lines: [`Also save the changes to ${name} on the handheld?`, "", "Axiom's .tns writing is new: keep a copy if the document matters, in case the handheld can't open the result."],
           ok: () => resolve(null),
+          cancel: () => resolve(null),
           buttons: [
             { label: "Yes", run: () => resolve("yes") },
             { label: "No", run: () => resolve("no") },
@@ -2411,10 +3087,32 @@ export function CasApp() {
     }
     const id = toast.loading(`Saving ${name} on the handheld…`);
     try {
+      if (await changedThere(h, rec)) {
+        // Marked before it's asked, so Sync knows whatever closes the question.
+        await files.patch(path, { calcPending: true });
+        toast(`Changed on the handheld too: ${name}`, { id });
+        const replace = await new Promise<boolean>((resolve) =>
+          setConfirm({
+            title: "Save to Handheld",
+            lines: [`${name} has changed on the handheld since this copy was made. Replace it and lose those changes?`, "", "Your own changes are saved in My Documents either way."],
+            ok: () => resolve(false),
+            cancel: () => resolve(false),
+            buttons: [
+              { label: "Don't Replace", run: () => resolve(false) },
+              { label: "Replace", run: () => resolve(true) },
+            ],
+          }),
+        );
+        if (!replace) {
+          toast(`Saved in My Documents. ${name} on the handheld wasn't changed.`, { id });
+          return;
+        }
+      }
       await h.write(rec.calc, r.bytes, (done, total) => toast.loading(`Saving ${name} on the handheld… ${Math.round((done / total) * 100)}%`, { id }));
-      await files.savedToDisk(path, r.bytes);
-      await files.patch(path, { calcPending: false });
+      await files.savedToHandheld(h, rec, r.bytes);
       toast.success(`Saved ${name} on the handheld`, { id });
+      const warn = droppedMessage(r);
+      if (warn) toast(warn);
     } catch (err) {
       await files.patch(path, { calcPending: true });
       toast.error(`Saved in My Documents, but not on the handheld: ${(err as Error).message}`, { id });
@@ -2423,13 +3121,21 @@ export function CasApp() {
 
   /** Save: to the document's file, or Save As for one that hasn't been saved (or the Scratchpad). */
   const saveDocument = useCallback(
-    /** Resolves false when the save failed; true once saved, or once Save As has been asked for (it runs `then` itself). */
-    async (then?: () => void): Promise<boolean> => {
+    /** Resolves true once it's saved; false when that failed, or its Save As was cancelled. */
+    async (): Promise<boolean> => {
       const c = current.current;
       if (c.isScratch || !c.openPath) {
-        afterSave.current = then ?? null;
-        setWizard(openWizard({ kind: "wizard", title: "Save As", arrows: false, fields: [{ label: "File Name:", value: c.isScratch || c.doc.title === "Untitled" ? "" : c.doc.title }], build: "saveas:{0}" }));
-        return true;
+        return new Promise((resolve) => {
+          saveAsked.current?.(false);
+          saveAsked.current = resolve;
+          // OK has taken it by now, to answer once the document is in storage; anything else that closed the dialog is a cancel.
+          const closed = () => {
+            if (saveAsked.current !== resolve) return;
+            saveAsked.current = null;
+            resolve(false);
+          };
+          setWizard(openWizard({ kind: "wizard", title: "Save As", arrows: false, fields: [{ label: "File Name:", value: c.isScratch || c.doc.title === "Untitled" ? "" : c.doc.title }], build: "saveas:{0}", closed }));
+        });
       }
       const saved = snapshot();
       try {
@@ -2446,7 +3152,6 @@ export function CasApp() {
       toast.success(`Saved ${files.nameOf(c.openPath)}`);
       await saveToComputer(c.openPath, saved);
       await saveToHandheld(c.openPath, saved);
-      then?.();
       return true;
     },
     [snapshot, writeNow, refreshFiles, saveToComputer, saveToHandheld],
@@ -2467,7 +3172,7 @@ export function CasApp() {
           lines: [`Do you want to save changes to "${c.doc.title}"?`],
           ok: () => undefined,
           buttons: [
-            { label: "Yes", run: () => void saveDocument(() => resolve(true)).then((ok) => ok || resolve(false)) },
+            { label: "Yes", run: () => void saveDocument().then(resolve) },
             { label: "No", run: () => resolve(true) },
             { label: "Cancel", run: () => resolve(false) },
           ],
@@ -2575,8 +3280,8 @@ export function CasApp() {
   }, [closeDocument, writeNow]);
 
   /** A saved document as .tns bytes; pages that can't be written are added to `dropped` when it's given. */
-  const tnsOf = useCallback((saved: Saved, dropped?: ExportLoss): Uint8Array => {
-    const r = exportTns(saved.doc, saved.settings, saved.definitions);
+  const tnsOf = useCallback(async (saved: Saved, dropped?: ExportLoss): Promise<Uint8Array> => {
+    const r = await exportDocument(saved.doc, saved.settings, saved.definitions);
     if (dropped) addLoss(dropped, r);
     return r.bytes;
   }, []);
@@ -2587,7 +3292,7 @@ export function CasApp() {
       if (!rec || rec.type !== "file") return;
       const name = files.nameOf(path);
       const lost: ExportLoss = { dropped: 0, droppedKinds: [] };
-      const bytes = rec.bytes && !rec.edited ? rec.bytes : rec.doc ? tnsOf(rec.doc, lost) : null;
+      const bytes = rec.bytes && !rec.edited ? rec.bytes : rec.doc ? await tnsOf(rec.doc, lost) : null;
       if (!bytes) return;
       download(new Blob([bytes as BlobPart]), /\.\w+$/.test(name) ? name : `${name}.tns`);
       const warn = droppedMessage(lost);
@@ -2660,7 +3365,7 @@ export function CasApp() {
       const ys = nums(await e.giac(`evalf(${translate(parse(sc.y), settings).giac})`));
       xs.forEach((x, i) => pts.push([x, ys[i]!]));
     }
-    setGraphs((q) => ({ ...q, window: zoomDataWindow(q.window, pts), marks: [] }));
+    setGraphs((q) => ({ ...q, window: zoomDataWindow(q.window, pts) }));
   };
 
   /**
@@ -2675,10 +3380,13 @@ export function CasApp() {
     const x = fitLastX(w);
     const plotted = samples.current;
     const past: Samples[] = [];
-    for (const s of plotted) past.push({ n: s.n, xs: [x], ys: [await valueAt(e.giac, fnName(g.id, s.n), x)] });
+    for (const s of plotted) past.push({ n: s.n, xs: [x], ys: [await valueAt(e.giacIn(graphAngleOf(g, settings.angle)), fnName(g.id, s.n), x)] });
     const points = fitPoints.current;
-    setGraphs((q) => (q.window !== w ? q : { ...q, window: fitWindow(q.window, [...plotted, ...past], points), marks: [] }));
+    setGraphs((q) => (q.window !== w ? q : { ...q, window: fitWindow(q.window, [...plotted, ...past], points) }));
   };
+
+  /** A Graphs page as its Set Conditions have it drawn now. */
+  const conditionedGraph = (g: GraphsPage) => conditioned(g, { ...geoEnv, ...Object.fromEntries((g.sliders ?? []).map((sl) => [sl.name, sl.value])) }, graphAngleOf(g, settings.angle));
 
   /** The page's graphs by name (f1, rel1, x1 or r1, u1, s1, d1), for the Actions dialogs. */
   const graphList = (g: GraphsPage) => [
@@ -2710,23 +3418,57 @@ export function CasApp() {
     recentUsed.current[p.kind] = [{ label, id }, ...list].slice(0, 9);
   };
 
-  /** Set Conditions on an object: the Conditional Attributes dialog, its colour numbers listed as the handheld's Colors… shows them. */
-  const geoConditions = (id: string) => {
-    const o = (page?.kind === "geometry" ? page.objects : page?.kind === "graphs" ? (page.geo?.objects ?? []) : []).find((x) => x.id === id);
-    if (!o) return;
-    const c = o.cond ?? {};
+  /** Set Conditions on an object: the Conditional Attributes dialog. */
+  const geoConditions = (...ids: string[]) => {
+    const o = (page?.kind === "geometry" ? page.objects : page?.kind === "graphs" ? (page.geo?.objects ?? []) : []).find((x) => x.id === ids.at(-1));
+    if (o) conditionsDialog(o.cond, `geocond:${ids.join(",")}`);
+  };
+  /** The same on a Graphs page's own: a graph, a label or a text, by its key (graphs/conditions.ts). Several get what's typed for the last of them, all at once (checked on a real CX II CAS). */
+  const graphConditions = (...keys: string[]) => {
+    if (page?.kind === "graphs" && keys.length) conditionsDialog(conditionsOf(page, keys.at(-1)!), `condition:${keys.join(",")}`);
+  };
+  const pickConditions = (key: string) => {
+    if (key.startsWith("geo:")) return geoConditions(key.slice(4));
+    if (!/^(z|xp)\d+$/.test(key) || page?.kind !== "graphs") return graphConditions(key);
+    const w = graph3dWizard(page, "conditions", COLOUR_PALETTE, key);
+    if (!("error" in w)) setWizard(openWizard(w));
+  };
+  /**
+   * Hide on these (their keys, a drawing's geo: and its id): one with a Show When is shown and hidden by that
+   * alone, so its conditions are offered instead, as on the handheld (checked on a real CX II CAS), and it's true.
+   */
+  const heldByConditions = (keys: string[]): boolean => {
+    const drawn = page?.kind === "geometry" ? page.objects : page?.kind === "graphs" ? (page.geo?.objects ?? []) : [];
+    const surfaces = page?.kind === "graphs" ? surfaceList(page) : [];
+    const when = (k: string) => surfaces.find((s) => s.name === k)?.look?.when?.text;
+    const key = keys.find((k) => when(k) ?? (k.startsWith("geo:") ? drawn.find((o) => o.id === k.slice(4))?.cond : page?.kind === "graphs" ? conditionsOf(page, k) : undefined)?.show?.trim());
+    if (key === undefined) return false;
+    setWizard(
+      openWizard({
+        kind: "wizard",
+        title: "Object Has Conditions",
+        note: "Its Show When decides when it's seen. Change its conditions now?",
+        fields: [],
+        buttons: ["Modify Conditions", "Cancel"],
+        resolve: (r) => void (r?.button === 0 && pickConditions(key)),
+        build: "",
+      }),
+    );
+    return true;
+  };
+  const conditionsDialog = (c: GeoCond = {}, build: string) => {
     setWizard(
       openWizard({
         kind: "wizard",
         title: "Conditional Attributes",
-        note: "Colors: 1 navy · 2 blue · 3 light blue · 4 green · 5 brown · 6 magenta · 7 red · 8 orange · 9 yellow · 10 white · 11–14 light to dark grey · 15 black",
+        aside: COLOURS_ASIDE,
         arrows: false,
         fields: [
-          { label: "Show When:", value: c.show ?? "" },
+          { label: "Show When:", value: c.show ?? "", hint: "<Enter condition>" },
           { label: "Line Color:", value: c.line ?? "", hint: "<Enter expression>" },
           { label: "Fill Color:", value: c.fill ?? "", hint: "<Enter expression>" },
         ],
-        build: `geocond:${id}\u0001{0}\u0001{1}\u0001{2}`,
+        build: `${build}\u0001{0}\u0001{1}\u0001{2}`,
       }),
     );
   };
@@ -2763,9 +3505,12 @@ export function CasApp() {
       );
       return;
     }
-    // Coordinates and Equations: a point's coordinates, a line's or circle's equation.
+    // Coordinates and Equations: a point's coordinates, a line's or circle's equation. On a Graphs page they're the graph's:
+    // the handheld's tool takes nothing drawn in Plane Geometry (checked on a real CX II CAS).
     const shapes = resolveGeo(p.objects);
+    const plane = planeFigures(p.objects);
     const labelled = ids.filter((id) => {
+      if (plane.has(id)) return false;
       const t = shapes.get(id)?.t;
       return t === "pt" || t === "line" || t === "circle";
     });
@@ -2779,27 +3524,32 @@ export function CasApp() {
     const g = page?.kind === "graphs" ? page : null;
     if (!g) return false;
     // With one of the page's geometry objects selected, these act on the construction rather than the graphs.
-    if (g.geo?.sel && (id === "hideShow" || id === "attributes" || id === "coordinates")) {
-      geoDialog(id === "hideShow" ? "hide" : id === "attributes" ? "attrs" : "label", geoOfGraph(g));
+    // In Plane Geometry there are only those.
+    if ((g.geo?.sel || showsPlane(g)) && (id === "hideShow" || id === "attributes" || id === "coordinates")) {
+      geoDialog(id === "hideShow" ? "hide" : id === "attributes" ? "attrs" : "label", geoShown(g));
       return true;
     }
     const fns = g.functions.map((f) => `f${f.n}`);
     const needFns = () => (fns.length ? false : (setError("Error: No functions on this page"), true));
     // The graph picked for the context menu comes first in the dialogs.
     const picked = g.pick !== undefined && fns.includes(`f${g.pick}`) ? g.functions.find((f) => f.n === g.pick)! : g.functions[0];
-    const w = g.window;
+    const w = shownWindow(g);
     const centre = (v: number) => String(Number(v.toPrecision(4)));
     // The pointer menus' items (menus/graphs-context.ts): they act on what the menu was opened for.
     if (id.startsWith("gt:")) {
       const objs = menuObjs(graphCtx.current);
       const what = id.slice(3);
       if (what === "pin") setGraphs((q) => togglePins(q, objs.length ? objs : q.pick !== undefined ? [{ kind: "fn", n: q.pick }] : []));
-      else if (what === "hide") setGraphs((q) => objs.reduce(hideObj, q));
+      else if (what === "hide") heldByConditions(objs.map(objKey)) || setGraphs((q) => objs.reduce(hideObj, q));
       else if (what === "delete") setGraphs((q) => deleteObjs(q, objs));
-      else if (what === "hideSelection") setGraphs((q) => ({ ...pickedObjs(q).reduce(hideObj, q), picked: undefined }));
+      else if (what === "hideSelection") heldByConditions(pickedObjs(g).map(objKey)) || setGraphs((q) => ({ ...pickedObjs(q).reduce(hideObj, q), picked: undefined }));
       else if (what === "axesPin") setGraphs((q) => ({ ...q, pinAxes: !q.pinAxes || undefined }));
       else if (what.startsWith("axesColour:")) setGraphs((q) => ({ ...q, axesColour: what.slice(11) || undefined }));
       else if (what.startsWith("colour:")) setGraphs((q) => colourObjs(q, objs, what.slice(7)));
+      else if (what === "conditions") {
+        const on = graphCtx.current;
+        graphConditions(...(on.kind === "axes" ? ["axes"] : on.kind === "value" || on.kind === "axisName" ? [on.part] : objs.map(objKey)));
+      }
       else {
         const o = objs[0];
         if (what === "edit" && o?.kind === "rel") setGraphs((q) => openRelation(q, o.n));
@@ -2826,7 +3576,7 @@ export function CasApp() {
         setGraphs((q) => ({ ...startZoomBox(q), zoomBox: { ...startZoomBox(q).zoomBox!, select: true } }));
         return true;
       case "selectImage":
-        setError("Error: This page has no image to select");
+        setGraphs((q) => (q.image ? { ...q, imageSel: true, tool: null, editing: null, zoomBox: undefined, mathDraw: undefined, selected: undefined } : q));
         return true;
       case "selectGrid":
         setWizard(openWizard({ kind: "wizard", title: "Grid", arrows: false, fields: [{ label: "Grid:", value: { none: "No Grid", dot: "Dot Grid", line: "Lined Grid" }[g.grid], options: ["No Grid", "Dot Grid", "Lined Grid"] }], build: "gridtype:{0}" }));
@@ -2849,22 +3599,41 @@ export function CasApp() {
               { label: "Graph:", value: `f${picked!.n}`, options: fns },
               { label: "Line Weight:", value: a?.weight ?? "Medium", options: ["Thin", "Medium", "Thick"] },
               { label: "Line Style:", value: a?.style ?? "Continuous", options: ["Continuous", "Dotted", "Dashed"] },
-              { label: "Colour:", value: a?.colour ?? "Auto", options: ["Auto", "Blue", "Red", "Green", "Orange", "Purple", "Teal", "Black"] },
+              { label: "Colour:", value: a?.colour ?? "Auto", options: COLOUR_OPTIONS },
             ],
             build: "attrs:{0}:{1}:{2}:{3}",
           }),
         );
         return true;
       }
-      case "setConditions":
-        if (needFns()) return true;
-        setWizard(openWizard({ kind: "wizard", title: "Set Conditions", arrows: false, fields: [{ label: "Graph:", value: `f${picked!.n}`, options: fns }, { label: "Show when:", value: picked!.condition?.text ?? "", hint: "a>0 (blank: always)" }], build: "condition:{0}:{1}" }));
+      case "graphCondPick":
+        if (picked) graphConditions(`f${picked.n}`);
         return true;
+      case "setConditions": {
+        // The handheld's tool takes a click on any object; here it's picked from a list where there's more than one.
+        if (g.geo?.sel) return geoConditions(g.geo.sel), true;
+        const plane = showsPlane(g);
+        const texts = (g.texts ?? []).flatMap((t, i) => (!plane || t.plane ? [{ name: `“${t.text}”`, key: `text:${i}` }] : []));
+        const all = [
+          ...(plane ? geoShown(g).objects.map((o) => ({ name: o.id, key: `geo:${o.id}` })) : graphList(g).flatMap((x) => (x.kind === "scatter" || x.kind === "de" ? [] : [{ name: x.name, key: x.name }]))),
+          ...(plane ? [] : (g.customPlots ?? []).map((c) => ({ name: `p${c.n}`, key: `p${c.n}` }))),
+          ...texts,
+        ];
+        // The axes too, but a page's only graph is asked about straight away: theirs are on the ctrl menu over them.
+        if (all.length !== 1 && !plane && g.axes && !g.hideAnalytic) all.push(...AXIS_PARTS.filter((x) => !g.hideEndValues || !x.end));
+        if (!all.length) return setError("Error: Nothing on this page to set conditions on"), true;
+        if (all.length === 1) return pickConditions(all[0]!.key), true;
+        const names = all.map((x) => x.name);
+        const first = picked && !plane ? `f${picked.n}` : names[0]!;
+        setWizard(openWizard({ kind: "wizard", title: "Set Conditions", arrows: false, fields: [{ label: "Object:", value: first, options: names, codes: all.map((x) => x.key) }], build: "condpick:{0}" }));
+        return true;
+      }
       case "graphHidePick":
+        if (picked && heldByConditions([`f${picked.n}`])) return true;
         setGraphs((q) => ({ ...q, functions: q.functions.map((f) => (f.n === q.pick ? { ...f, hidden: true } : f)), pick: undefined }));
         return true;
       case "graphDeletePick":
-        setGraphs((q) => ({ ...q, functions: q.functions.filter((f) => f.n !== q.pick), marks: q.marks.filter((m) => !("fn" in m) || m.fn !== q.pick), pick: undefined }));
+        setGraphs((q) => (q.pick === undefined ? q : deleteObjs(q, [{ kind: "fn", n: q.pick }])));
         return true;
       case "graphEditPick":
         if (g.pick !== undefined) setGraphs((q) => ({ ...openEntry(q, q.pick!), pick: undefined }));
@@ -2890,11 +3659,12 @@ export function CasApp() {
       }
       case "viewGraphing":
         // The analytic window is the Graphing view itself, so it's never hidden there.
-        setGraphs((q) => ({ ...q, view: undefined, axes: true, hideAnalytic: undefined }));
+        // The entry line opens with it (checked on a real CX II CAS).
+        setGraphs((q) => ({ ...openEntry(q, nextFree(q, takenFns)), view: undefined, axes: true, hideAnalytic: undefined }));
         return true;
       case "viewPlane":
         // Plane Geometry: no axes and no entry line; the analytic window is hidden unless Settings says to show it, as on the handheld (checked on a real CX II CAS).
-        setGraphs((q) => ({ ...q, view: "plane", axes: false, grid: "none", editing: null, hideAnalytic: q.gsettings?.analyticInPlane !== true }));
+        setGraphs((q) => ({ ...q, view: "plane", axes: false, grid: "none", editing: null, hideAnalytic: q.gsettings?.analyticInPlane !== true, plane: q.plane ?? PLANE_VIEW }));
         return true;
       case "view3d":
         if (PTT?.no3d) {
@@ -2978,6 +3748,7 @@ export function CasApp() {
       case "hideshow": {
         const [names = "", ...vals] = rest;
         const shown = new Map(names.split(",").map((n, i) => [n, vals[i]?.trim() !== "No"]));
+        if (page?.kind === "graphs" && heldByConditions(graphList(page).filter((x) => shown.get(x.name) === false && !x.hidden).map((x) => x.name))) return;
         const hide = (name: string, h: boolean | undefined) => (shown.has(name) ? !shown.get(name) || undefined : h);
         return setGraphs((g) => ({
           ...g,
@@ -2998,24 +3769,29 @@ export function CasApp() {
         }));
       }
       case "condition": {
-        const [fn = "", ...cond] = rest;
-        const n = Number(fn.trim().slice(1));
-        const text = cond.join(":").trim();
-        let condition: { text: string; giac: string } | undefined;
-        if (text) {
-          try {
-            condition = { text, giac: translate(parse(text), settings).giac };
-          } catch {
-            return setError("Error: Syntax");
-          }
+        const [keys = "", show, line, fill] = rest.join(":").split("\u0001").map((s) => s.trim());
+        try {
+          const [condition, lined, filled] = [show, line, fill].map((src) => (src ? { text: src, giac: translate(parse(src), settings).giac } : undefined));
+          const cond = show || line || fill ? { ...(show ? { show } : {}), ...(line ? { line } : {}), ...(fill ? { fill } : {}) } : undefined;
+          const of = keys.split(",");
+          // A function's are the engine's to work out, as it's plotted; the rest are the page's (graphs/conditions.ts).
+          return setGraphs((g) =>
+            of.reduce((q, key) => setConditions(q, key, cond), {
+              ...g,
+              functions: g.functions.map((f) => (of.includes(`f${f.n}`) ? { ...f, condition, line: lined, fill: filled, ...(condition ? { hidden: undefined } : {}) } : f)),
+            }),
+          );
+        } catch {
+          return setError("Error: Syntax");
         }
-        return setGraphs((g) => ({ ...g, functions: g.functions.map((f) => (f.n === n ? { ...f, condition } : f)) }));
       }
+      case "condpick":
+        return pickConditions(arg);
       case "gtext": {
         const [xs = "", ys = "", ...text] = rest;
         const [x, y] = [await num(xs), await num(ys)];
         if (![x, y].every(Number.isFinite)) return setError("Error: The place is two numbers, x and y");
-        return setGraphs((g) => ({ ...g, texts: [...(g.texts ?? []), { x, y, text: text.join(":") }] }));
+        return setGraphs((g) => ({ ...g, texts: [...(g.texts ?? []), { x, y, text: text.join(":"), ...(showsPlane(g) ? { plane: true as const } : {}) }] }));
       }
       case "coords": {
         const [fn = "", xs = ""] = rest.map((s) => s.trim());
@@ -3023,7 +3799,7 @@ export function CasApp() {
         const x = await num(xs);
         const p = page?.kind === "graphs" ? page : null;
         if (!e || !p || !Number.isFinite(x)) return setError("Error: x is a number");
-        const y = Number((await e.giac(`evalf(${fnName(p.id, n)}(${x}))`)).trim());
+        const y = await valueAt(e.giacIn(graphAngleOf(p, settings.angle)), fnName(p.id, n), x);
         if (!Number.isFinite(y)) return setError(`Error: f${n} is undefined at x = ${x}`);
         const mark: Mark = { kind: "point", fn: n, x, y, title: "point" };
         setGraphs((g) => ({ ...g, marks: [...g.marks, mark] }));
@@ -3033,9 +3809,9 @@ export function CasApp() {
         if (!e) return;
         const r = await evaluate(arg, e.giac, { settings });
         if (!r.ok) return setError(r.error);
-        const w = page?.kind === "graphs" ? page.window : STANDARD;
+        const w = page?.kind === "graphs" ? shownWindow(page) : STANDARD;
         // The result goes near the top left, under any already there.
-        setGraphs((g) => ({ ...g, texts: [...(g.texts ?? []), { x: w.xmin + (w.xmax - w.xmin) * 0.05, y: w.ymax - (w.ymax - w.ymin) * (0.2 + 0.07 * (g.texts?.length ?? 0)), text: `${arg} = ${r.outputText}` }] }));
+        setGraphs((g) => ({ ...g, texts: [...(g.texts ?? []), { x: w.xmin + (w.xmax - w.xmin) * 0.05, y: w.ymax - (w.ymax - w.ymin) * (0.2 + 0.07 * (g.texts?.length ?? 0)), text: `${arg} = ${r.outputText}`, ...(showsPlane(g) ? { plane: true as const } : {}) }] }));
         return say(`${arg} = ${r.outputText}`);
       }
       case "redefine": {
@@ -3059,28 +3835,26 @@ export function CasApp() {
     if (!e || !g) return;
     for (const r of g.relations ?? []) {
       if (r.hidden || r.op !== "=") continue;
-      const P = `expand(${relName(g.id, r.n)}(x_,y_))`;
-      // Ax²+Bxy+Cy²+Dx+Ey+F from the derivatives at the origin.
-      const at0 = (d: string) => `subst(${d},[x_,y_],[0,0])`;
-      const terms = [at0("diff(P_,x_,2)/2"), at0("diff(diff(P_,x_),y_)"), at0("diff(P_,y_,2)/2"), at0("diff(P_,x_)"), at0("diff(P_,y_)"), at0("P_")];
-      await e.giac(`P_:=${P}`);
-      // Second degree in x and y together, or it isn't a conic.
-      const degree = Number((await e.giac("degree(subst(P_,[x_,y_],[t_*x_,t_*y_]),t_)")).trim());
-      const raw = degree === 2 ? await e.giac(`evalf([${terms.join(",")}])`) : "";
-      await e.giac("purge(P_)");
-      const coeffs = raw.trim().replace(/^\[|\]$/g, "").split(",").map(Number);
-      if (coeffs.length !== 6 || coeffs.some((v) => !Number.isFinite(v))) continue;
-      const k = classifyConic(coeffs);
+      const k = await conicOf(e.giac, relName(g.id, r.n), settings.mode === "approx");
       if (!k) continue;
-      const res = conicFeature(k, f);
-      if (!res) return setError(`Error: This ${k.kind} has no ${f === "latus" ? "latus rectum" : f === "axes" ? "axes of symmetry" : f}`);
+      const res = conicFeature(k, f, conicDecimal(g, settings));
+      // The handheld says nothing at all here (checked on a real CX II CAS), which leaves a student wondering, and one
+      // with a screen reader not knowing: a word at the foot of the page, but no error to put away.
+      if (!res) return void toast(`No ${{ latus: "latus rectum", axes: "axes of symmetry" }[f as string] ?? f} to mark on ${k.kind === "ellipse" ? "an" : "a"} ${k.kind}`);
+      // A value goes where it's clicked, as on the handheld (placing); until then, and for a student with no pointer,
+      // it's in from the top left, under any already there.
+      const w = g.window;
+      const under = g.marks.filter((m) => m.kind === "value" && m.at).length;
       const marks: Mark[] = [
-        ...res.points.map((p) => ({ kind: "point" as const, fn: 0, rel: r.n, x: p.pt[0], y: p.pt[1], title: p.title })),
-        ...res.lines.map((l) => ({ kind: "line" as const, rel: r.n, ...l.line, title: l.title })),
-        ...res.values.map((v) => ({ kind: "value" as const, rel: r.n, ...v })),
+        ...res.points.map((q, i) => ({ kind: "point" as const, fn: 0, rel: r.n, ...q, i })),
+        ...res.lines.map((l, i) => ({ kind: "line" as const, rel: r.n, ...l, i })),
+        ...res.chords.map((c, i) => ({ kind: "chord" as const, rel: r.n, ...c, i })),
+        ...res.values.map((v) => ({ kind: "value" as const, rel: r.n, ...v, at: [w.xmin + (w.xmax - w.xmin) * 0.12, w.ymax - (w.ymax - w.ymin) * (0.1 + 0.12 * under)] as [number, number] })),
       ];
-      setGraphs((q) => ({ ...q, marks: [...q.marks, ...marks] }));
-      say(marks.map(markSaid).join(". "));
+      const fresh = marks.filter((m) => !g.marks.some((o) => sameMark(o, m)));
+      const placing = fresh.some((m) => m.kind === "value") || undefined;
+      setGraphs((q) => ({ ...q, marks: [...q.marks, ...marks.filter((m) => !q.marks.some((o) => sameMark(o, m)))], placing, ...(placing ? { tool: null, editing: null } : {}) }));
+      say(marks.map(markSaid).join(". ") + (placing ? ". Click where it goes, or move it with the arrows and press Enter." : ""));
       return;
     }
     setError("Error: No conic on this page: enter one as a relation, such as x^2+y^2=4");
@@ -3091,6 +3865,7 @@ export function CasApp() {
       if (id.startsWith("conic:")) return void analyzeConic(id.slice(6) as ConicFeature);
       // 3D Graphing's own (graphs/view3d.ts): g3d: changes the page, g3dw: opens one of its dialogs.
       if (id === "g3d:edit") return setGraphs((g) => editPicked3d(g));
+      if (id === "g3d:hide" && page?.kind === "graphs" && heldByConditions([picked3d(page) ?? ""])) return;
       if (id.startsWith("g3d:")) return setGraphs((g) => graph3dView(g, id.slice(4)));
       if (id.startsWith("g3dw:")) {
         const w = page?.kind === "graphs" ? graph3dWizard(page, id.slice(5), COLOUR_PALETTE) : null;
@@ -3107,13 +3882,12 @@ export function CasApp() {
         );
       }
       // The window last set in Window Settings or by Zoom – In, Out or Box, its scales Auto (checked on a real CX II CAS).
-      if (id === "zoomUser") return setGraphs((g) => ({ ...g, window: withAutoScales(g.userWindow ?? STANDARD), marks: [] }));
+      if (id === "zoomUser") return setGraphs((g) => ({ ...g, window: withAutoScales(g.userWindow ?? STANDARD) }));
       if (id === "zoomData") return void zoomToData();
       if (id === "zoomFit") return void zoomToFit();
       if (id.startsWith("zoom")) {
         // The page's Graphing Angle, or the document's when it's Auto.
-        const angle = (g: GraphsPage) => ({ Radian: "rad", Degree: "deg", Gradian: "grad" } as const)[g.gsettings?.graphAngle ?? ""] ?? settings.angle ?? "rad";
-        setGraphs((g) => ({ ...g, window: zoomed(id, g.window, samples.current, 1.5, fitPoints.current, angle(g)), marks: [] }));
+        setGraphs((g) => ({ ...g, window: zoomed(id, g.window, samples.current, 1.5, fitPoints.current, graphAngleOf(g, settings.angle)) }));
       } else if (id === "windowSettings" && page?.kind === "graphs") {
         const w = page.window;
         // As the handheld shows them: up to 13 decimal places (−6.6666666666667), or the text an end was set as (2*π).
@@ -3146,6 +3920,7 @@ export function CasApp() {
       else if (id === "viewDotGrid") setGraphs((g) => ({ ...g, grid: "dot" }));
       else if (id === "viewLinedGrid") setGraphs((g) => ({ ...g, grid: "line" }));
       else if (id === "viewNoGrid") setGraphs((g) => ({ ...g, grid: "none" }));
+      else if (id === "viewHideAxes" && heldByConditions(["axes"])) return;
       else if (id === "viewHideAxes") setGraphs((g) => ({ ...g, axes: !g.axes }));
       else if (id === "viewEntryLine")
         setGraphs((g) => (g.editing !== null ? { ...g, editing: null } : g.view === "3d" ? openSurface(g) : openEntry(g, nextFree(g, takenFns))));
@@ -3433,7 +4208,7 @@ export function CasApp() {
     const graphs = problemFunctions(latestDoc.current, problemOf(p));
     const calc = [...definedFunctions(engine.current?.saved ?? [])]
       .filter(([, f]) => f.params.length === 1)
-      .map(([label, f]): TableFn => ({ name: giacName(label), label, text: f.body }));
+      .map(([label, f]): TableFn => ({ name: giacName(label), label, text: f.source ?? f.body }));
     return fnt.sortFns([...graphs, ...calc]);
   };
   /** The cursor's cell as the table's line shows it, for Copy. */
@@ -3486,19 +4261,19 @@ export function CasApp() {
     const e = engine.current;
     if (!e) return;
     const n = /^f(\d+)$/.exec(label)?.[1];
-    const home = n ? latestDoc.current.pages.find((q) => q.kind === "graphs" && problemOf(q) === problemOf(p) && q.functions.some((f) => f.n === Number(n) && f.text.trim() !== "")) : undefined;
-    try {
-      const def = home ? `${fnName(home.id, Number(n))}(x):=${fnBody(text, settings)}` : `${giacName(label)}(x):=${fnBody(text, settings)}`;
-      const out = await e.giac(def);
-      if (/error/i.test(out)) throw new Error(out);
-      e.remember(def);
-      setDefined(definedNames(e.saved));
-    } catch {
-      return setError("Error: Syntax error");
+    const home = n ? latestDoc.current.pages.find((q): q is GraphsPage => q.kind === "graphs" && problemOf(q) === problemOf(p) && q.functions.some((f) => f.n === Number(n) && f.text.trim() !== "")) : undefined;
+    const r = await evaluate(`Define ${label}(x)=${text}`, e.giac, { settings });
+    if (!r.ok) return setError("Error: Syntax error");
+    for (const d of definitionsOf(r)) e.remember(d);
+    if (home) {
+      const own = await curveDefinition(`${fnName(home.id, Number(n))}(x):=${fnBody(text, settings)}`, text, e.giac, settings);
+      await e.giac(own);
+      e.remember(own);
     }
+    setDefined(definedNames(e.saved));
     if (home)
       updatePage(home.id, (q) =>
-        q.kind === "graphs" ? { ...q, functions: q.functions.map((f) => (f.n === Number(n) ? { ...f, text } : f)), marks: marksAfterEdit(q, Number(n), text), selected: undefined } : q,
+        q.kind === "graphs" ? { ...q, functions: q.functions.map((f) => (f.n === Number(n) ? { ...f, text, row: rowOf(text) } : f)), selected: undefined } : q,
       );
   };
 
@@ -3524,15 +4299,36 @@ export function CasApp() {
           right: Math.max(p.sel.col, p.block.col),
         },
         row: p.sel.row,
-        clip: listsClip.current !== null,
         colMode: p.colModes?.[p.sel.col],
         colFormula: Boolean(col?.formula),
-        // A cell's Link To: the problem's variables (names ending _ are the engine's own).
-        vars: [...defined].filter((v) => !/_$/.test(v)).sort(),
+        // An edit's Select Variable, and a cell's Link To: which has only the variables with one value to show, as on the handheld.
+        vars: userVars.filter((v) => !(p.edit ? ["MAT", "PRGM"] : ["MAT", "PRGM", "FUNC", "LIST"]).includes(varKinds.current.get(v)?.kind ?? "NUM")),
       };
     },
-    [doc, listNames, defined],
+    [doc, listNames, userVars],
   );
+
+  /**
+   * Paste from a menu on a spreadsheet's cells: whatever the system clipboard
+   * holds, a column copied from Excel as well as cells copied here. A browser
+   * that won't let it be read (permission refused, no clipboard in it) leaves
+   * the cells last copied here, or else says how to paste.
+   */
+  const pasteCells = useCallback(async () => {
+    const id = latestDoc.current.pages[latestDoc.current.active]?.id;
+    const raw = navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => null) : null;
+    const grid = sheet.cellsToPaste(raw, listsClip.current, pasted);
+    if (!grid) return setError(raw === null ? "Error: The browser didn't allow reading the clipboard. Use Ctrl+V." : "Error: There's nothing to paste. Copy something first.");
+    // The browser may have asked first: the page as it is now, if it's still the one to paste on.
+    const d = latestDoc.current;
+    const p = d.pages[d.active];
+    if (p?.id !== id || p?.kind !== "lists" || p.edit || p.table) return;
+    // One value from outside onto a column's name or formula is typed there, as Ctrl+V types it.
+    if (grid !== listsClip.current?.cells && grid.length === 1 && grid[0]!.length === 1 && p.sel.row < 2 && !p.pick) return setLists((q) => sheet.listsKey(q, { k: "paste", text: grid[0]![0]! }).page);
+    const next = sheet.pasteCells(p, grid);
+    setLists(() => next);
+    void recalcLists(next);
+  }, [setLists, recalcLists]);
 
   /**
    * ctrl menu ▸ Math Actions: the command takes the place of the expression it
@@ -3586,7 +4382,7 @@ export function CasApp() {
 
   const runAction = useCallback(
     (action: MenuAction | undefined) => {
-      if (!action) return;
+      if (!action || hold(() => latest.current.runAction(action))) return;
       // Recent ▸ in the context menus: the last items used from the page's menu.
       if (action.kind === "app" && (page?.kind === "geometry" || page?.kind === "graphs")) noteRecent(page, action.id);
       // On a Notes page, the Calculations menu types into the current maths box (or a new one).
@@ -3604,7 +4400,7 @@ export function CasApp() {
         const m = page?.kind === "geometry" ? page.mode : null;
         const need = m?.kind === "calculate" && m.expr !== undefined ? (m.names ?? []).find((n) => !(m.vars ?? {})[n]) : undefined;
         // Calculate's "or press VAR": the variable's value for the name it's asking about.
-        if (need) setGeo((p) => (p.mode?.kind === "calculate" ? { ...p, mode: { ...p.mode, vars: { ...p.mode.vars, [need]: `=${name}` } } } : p));
+        if (need) setGeo((p) => (p.mode?.kind === "calculate" ? { ...p, mode: { ...p.mode, vars: { ...p.mode.vars, [need]: `=${name.replace("(", "")}` } } } : p));
         else pageKey({ k: "text", text: name });
       }
       else if (action.id === "insertProblem") setDoc(insertProblem);
@@ -3627,6 +4423,8 @@ export function CasApp() {
       else if (action.id === "editUndo" || action.id === "editRedo") stepUndo(action.id === "editUndo");
       else if (action.id === "editCopy") editOps.current.copy();
       else if (action.id === "editCut") editOps.current.cut();
+      // Into a spreadsheet's cells it is their own Paste, several lines filling one cell each; into a cell being edited, text.
+      else if (action.id === "listsPaste" || (action.id === "editPaste" && page?.kind === "lists" && !page.edit && !page.table)) void pasteCells();
       else if (action.id === "editPaste")
         void navigator.clipboard
           ?.readText()
@@ -3634,8 +4432,8 @@ export function CasApp() {
           .catch(() => setError("Error: The browser didn't allow reading the clipboard. Use Ctrl+V."));
       else if (action.id === "editDelete") pageKey({ k: "delete" });
       else if (action.id === "insertImage") {
-        if (page?.kind === "datastats") imageInput.current?.click();
-        else setError("Error: An image goes on a Data & Statistics page");
+        if (page?.kind === "datastats" || page?.kind === "geometry" || (page?.kind === "graphs" && page.view !== "3d")) imageInput.current?.click();
+        else setError("Error: An image goes on a Graphs, Geometry or Data & Statistics page");
       }
       else if (action.id === "editCopyLatex" || action.id === "editCopyMathml") copyAs(action.id === "editCopyLatex" ? "latex" : "mathml");
       else if (action.id === "pageSorter") setSorter(doc.active);
@@ -3687,14 +4485,14 @@ export function CasApp() {
       } else if (action.id === "fileClose") void closeDocument();
       else if (action.id === "fileSave") void saveDocument();
       else if (action.id === "fileSaveAs") {
-        afterSave.current = null;
         setWizard(openWizard({ kind: "wizard", title: "Save As", arrows: false, fields: [{ label: "File Name:", value: isScratch || doc.title === "Untitled" ? "" : doc.title }], build: "saveas:{0}" }));
       }
       else if (action.id === "fileDownload") {
-        const r = exportTns(doc, settings, engineDefs());
-        download(new Blob([r.bytes as BlobPart]), `${doc.title}.tns`);
-        const warn = droppedMessage(r);
-        if (warn) toast(warn);
+        void exportDocument(doc, settings, engineDefs()).then((r) => {
+          download(new Blob([r.bytes as BlobPart]), `${doc.title}.tns`);
+          const warn = droppedMessage(r);
+          if (warn) toast(warn);
+        });
       } else if (action.id === "handheldSetup")
         setWizard(
           openWizard({
@@ -3753,7 +4551,7 @@ export function CasApp() {
           title: "Restore Factory Defaults",
           lines: ["Every document in My Documents, the Scratchpad and all settings will be deleted from this browser.", "", "This can't be undone."],
           ok: () => {
-            void files.clearAll().then(() => {
+            void Promise.all([files.clearAll(), forgetFolder().catch(() => undefined)]).then(() => {
               clearPrefs();
               window.location.reload();
             });
@@ -3795,7 +4593,7 @@ export function CasApp() {
               return;
             }
             // A copy is its own file: Save doesn't write it over the computer's file the original came from.
-            const { handle: _handle, disk: _disk, calc: _calc, calcPending: _pending, ...copy } = rec;
+            const { handle: _handle, disk: _disk, calc: _calc, calcPending: _pending, calcSeen: _seen, ...copy } = rec;
             await files.put({ ...copy, path: files.join(folder, name), modified: Date.now() });
             await refreshFiles();
             toast.success(`Pasted ${name}`);
@@ -3813,10 +4611,7 @@ export function CasApp() {
             })
             .catch((err: unknown) => toast.error(`Couldn't export: ${(err as Error).message}`));
         }
-        else if (action.id === "browseBackup")
-          void backupAll()
-            .then((zip) => download(new Blob([zip as BlobPart], { type: "application/zip" }), `Axiom backup ${new Date().toLocaleDateString("en-CA")}.zip`))
-            .catch((err: unknown) => toast.error(`Couldn't make the backup: ${(err as Error).message}`));
+        else if (action.id === "browseBackup") downloadBackup();
         else if (action.id === "browseSendHandheld") {
           if (!r || r.folder || r.path === UNSAVED) return;
           const h = connectedHandheld();
@@ -3829,22 +4624,23 @@ export function CasApp() {
             const rec = await files.getFile(r.path);
             if (!rec) return;
             const lost: ExportLoss = { dropped: 0, droppedKinds: [] };
-            const bytes = rec.bytes && !rec.edited ? rec.bytes : rec.doc ? tnsOf(rec.doc, lost) : null;
+            const bytes = rec.bytes && !rec.edited ? rec.bytes : rec.doc ? await tnsOf(rec.doc, lost) : null;
             if (!bytes) return;
             const name = /\.\w+$/.test(r.name) ? r.name : `${r.name}.${h.info.ext.file || "tns"}`;
-            const there = (await h.list("/")).some((e) => !e.dir && e.name.toLowerCase() === name.toLowerCase());
+            const ask = await replaceQuestion(h, `/${name}`, await files.all());
             const go = async () => {
               const id = toast.loading(`Sending ${name}…`);
               try {
                 await h.write(`/${name}`, bytes, (done, total) => toast.loading(`Sending ${name}… ${Math.round((done / total) * 100)}%`, { id }));
-                toast.success(`Sent ${name} to the handheld`, { id });
                 const warn = droppedMessage(lost);
+                if (!warn) await files.sentToHandheld(h, r.path, `/${name}`, bytes);
+                toast.success(`Sent ${name} to the handheld`, { id });
                 if (warn) toast(warn);
               } catch (err) {
                 toast.error((err as Error).message, { id });
               }
             };
-            if (there) setConfirm({ title: "Send to Handheld", lines: [`${name} is already on the handheld. Replace it?`], ok: () => undefined, buttons: [{ label: "Replace", run: () => void go() }, { label: "Cancel", run: () => undefined }] });
+            if (ask) setConfirm({ title: "Send to Handheld", lines: [ask], ok: () => undefined, buttons: [{ label: "Replace", run: () => void go() }, { label: "Cancel", run: () => undefined }] });
             else await go();
           })().catch((err: unknown) => toast.error((err as Error).message));
         } else if (action.id === "browseSortName") setBrowse((b) => ({ ...b, sort: "name" }));
@@ -3897,12 +4693,11 @@ export function CasApp() {
         } else if (action.id.startsWith("listsCellLink:")) {
           // A cell's Link To: the cell holds the variable, name:=its value now, and follows it from then on.
           const name = action.id.slice(14);
-          const e = engine.current;
-          if (e)
+          if (engine.current)
             void (async () => {
-              const r = await evaluate(name, e.giac, { settings });
-              if (!r.ok) return setError(r.error);
-              const linked = sheet.linkCell(page, name, r.outputText);
+              const r = await notesEvaluate(name, false);
+              if (!r.ok) return setError(r.text);
+              const linked = sheet.linkCell(page, name, r.text);
               if (linked.error) return setError(linked.error);
               setLists(() => linked.page);
               void recalcLists(linked.page);
@@ -3917,12 +4712,11 @@ export function CasApp() {
         else if (action.id.startsWith("listsLink:")) {
           // Link To: the column takes the list's name and its values.
           const name = action.id.slice(10);
-          const e = engine.current;
-          if (e)
+          if (engine.current)
             void (async () => {
-              const r = await evaluate(name, e.giac, { settings });
-              if (!r.ok) return setError(r.error);
-              const next = sheet.patchColumn(page, { name, cells: sheet.splitList(r.outputText), formula: undefined });
+              const r = await notesEvaluate(name, false);
+              if (!r.ok) return setError(r.text);
+              const next = sheet.patchColumn(page, { name, cells: sheet.splitList(r.text), formula: undefined });
               setLists(() => next);
               void recalcLists(next);
             })();
@@ -3932,18 +4726,14 @@ export function CasApp() {
         else if (action.id === "listsFill") setLists(sheet.startFill);
         else if (action.id === "listsCopy" || action.id === "listsCut") {
           const grid = sheet.copyCells(page);
-          listsClip.current = grid;
-          void navigator.clipboard?.writeText(grid.map((r) => r.join("\t")).join("\n")).catch(() => undefined);
+          const text = sheet.gridText(grid);
+          listsClip.current = { cells: grid, text };
+          void navigator.clipboard?.writeText(text).catch(() => undefined);
           if (action.id === "listsCut") {
             const next = sheet.clearCells(page);
             setLists(() => next);
             void recalcLists(next);
           }
-        } else if (action.id === "listsPaste") {
-          if (!listsClip.current) return;
-          const next = sheet.pasteCells(page, listsClip.current);
-          setLists(() => next);
-          void recalcLists(next);
         } else if (action.id.startsWith("listsColour:")) {
           const [, kind, colour = ""] = action.id.split(":");
           setLists((p) => sheet.setCellColour(p, kind === "text" ? "text" : "fill", colour));
@@ -3964,21 +4754,30 @@ export function CasApp() {
       } else if (action.id.startsWith("geo") && page?.kind === "graphs" && page.geo?.sel) {
         // The selected object's context menu on a Graphs page (onGraphsPage): the items it leaves on.
         const id = action.id;
-        if (id === "geoAttrs") geoDialog("attrs", geoOfGraph(page));
-        else if (id === "geoLabel") geoDialog("label", geoOfGraph(page));
+        if (id === "geoAttrs") geoDialog("attrs", geoShown(page));
+        else if (id === "geoLabel") geoDialog("label", geoShown(page));
         else if (id === "geoCondSel") geoConditions(page.geo.sel);
-        else if (SELECTION_ACTION.test(id)) setGraphGeo((p) => selectionAction(p, id));
+        else if (id === "geoHideSel" && heldByConditions([`geo:${page.geo.sel}`])) return;
+        else if (SELECTION_ACTION.test(id)) {
+          const place = geoLabelPlace.current;
+          setGraphGeo((p) => selectionAction(p, id, place));
+        }
       } else if (action.id.startsWith("geo") && page?.kind === "geometry") {
         const id = action.id;
         const shapes = () => resolveGeo(page.objects);
         if (id.startsWith("geoTool:")) setGeo((p) => ({ ...p, tool: { name: id.slice(8) as GeoTool, picked: [] }, mode: null, sel: null }));
         else if (id === "geoSelect") setGeo((p) => ({ ...p, tool: null, mode: null }));
+        else if (id === "geoImage") setGeo((p) => (p.image ? { ...p, imageSel: true, tool: null, mode: null, sel: null, multi: undefined } : p));
         else if (id.startsWith("geoMode:")) {
           const kind = id.slice(8) as "calculate" | "redefine" | "conditions" | "trace" | "mathdraw" | "region" | "zoombox";
           setGeo((p) => ({ ...p, tool: null, mode: p.mode?.kind === kind && kind === "mathdraw" ? null : { kind }, sel: null, multi: undefined }));
-        } else if (SELECTION_ACTION.test(id)) setGeo((p) => selectionAction(p, id));
+        } else if (id === "geoHideSel" && heldByConditions([...(page.multi ?? []), ...(page.sel ? [page.sel] : [])].map((x) => `geo:${x}`))) return;
+        else if (SELECTION_ACTION.test(id)) {
+          const place = geoLabelPlace.current;
+          setGeo((p) => selectionAction(p, id, place));
+        }
         else if (id === "geoCondSel") {
-          if (page.sel) geoConditions(page.sel);
+          geoConditions(...((page.multi?.length ?? 0) > 1 ? page.multi! : page.sel ? [page.sel] : []));
         } else if (id === "geoSlider") {
           newSlider(page.sliders);
         } else if (id === "geoSettings") setWizard(geoSettingsWizard(page.gsettings ?? {}, { value: GRID_NAMES[page.gsettings?.grid ?? "none"], enabled: true }, true, "geosettings:{0}:{1}:{2}:{3}:{4}:{5}:{6}:{7}:{8}:{9}"));
@@ -4001,11 +4800,20 @@ export function CasApp() {
           const expr = page.texts?.[i]?.text;
           if (expr !== undefined)
             setGeo((p) => ({ ...p, tool: null, mode: { kind: "calculate", text: i, expr, names: freeNames(expr).filter((n) => !(p.sliders ?? []).some((sl) => sl.name === n)), vars: {} } }));
-        } else if (id === "geoLabelDelete") setGeo((p) => ({ ...p, objects: p.objects.map((o) => (o.id === p.sel ? { ...o, label: undefined, labelAt: undefined } : o)) }));
+        } else if (id.startsWith("geoTextCond:")) {
+          const i = Number(id.slice(12));
+          conditionsDialog(page.texts?.[i]?.cond, `geocond:text:${i}`);
+        } else if (id === "geoLabelDelete") setGeo((p) => unlabelled(p, p.sel));
         else if (id === "geoAttach") setGeo((p) => ({ ...p, objects: p.objects.map((o) => (o.id === p.sel && o.kind === "measure" ? { ...o, at: undefined } : o)) }));
         else if (id === "geoDetach") {
           const at = page.sel ? shapes().get(page.sel) : undefined;
-          if (at?.t === "value") setGeo((p) => ({ ...p, objects: p.objects.map((o) => (o.id === p.sel && o.kind === "measure" ? { ...o, at: at.at } : o)) }));
+          if (at?.t === "value")
+            setGeo((p) => {
+              // Words that hang go by their box's corner; left somewhere, by the middle of them (geometry-app.tsx's labelAt).
+              const em = 0.032 * (p.view?.w ?? 32);
+              const to = at.hang ? { x: at.at.x + at.hang.x + at.text.length * 0.275 * em, y: at.at.y + at.hang.y - 2 * em } : at.at;
+              return { ...p, objects: p.objects.map((o) => (o.id === p.sel && o.kind === "measure" ? { ...o, at: to } : o)) };
+            });
         } else if (id === "geoWindow") {
           // The analytic window's range, as Window Settings shows it in Plane Geometry on the handheld (the plane stays put).
           const w = page.window ?? STANDARD;
@@ -4035,10 +4843,9 @@ export function CasApp() {
             if (z === "user") return { ...p, view: p.userView };
             if (z === "trig") return { ...p, view: { x: 0, y: 0, w: (17 * Math.PI) / 4 } };
             if (z === "decimal") return { ...p, view: { x: 0, y: 0, w: 31.8 } };
-            // Plane Geometry is always square, so Zoom – Square leaves the view as it is.
-            if (z === "square") return p;
+            if (z === "square") return squared(p);
             // Zoom – Fit and Zoom – Data: everything on the page in view.
-            const pts = [...resolveGeo(p.objects).values()].flatMap((sh) => (sh.t === "pt" ? [sh.p] : sh.t === "line" && sh.bound === "segment" ? [sh.p, sh.q] : sh.t === "circle" ? [{ x: sh.c.x - sh.r, y: sh.c.y - sh.r }, { x: sh.c.x + sh.r, y: sh.c.y + sh.r }] : sh.t === "poly" ? sh.pts : sh.t === "value" ? [sh.at] : []));
+            const pts = [...resolveGeo(p.objects).values()].flatMap((sh) => (sh.t === "pt" ? [sh.p] : sh.t === "line" && sh.bound === "segment" ? [sh.p, sh.q] : sh.t === "circle" ? [{ x: sh.c.x - sh.r, y: sh.c.y - (sh.ry ?? sh.r) }, { x: sh.c.x + sh.r, y: sh.c.y + (sh.ry ?? sh.r) }] : sh.t === "poly" ? sh.pts : sh.t === "value" ? [sh.at] : []));
             if (!pts.length) return { ...p, view: v };
             const [x0, x1] = [Math.min(...pts.map((q) => q.x)), Math.max(...pts.map((q) => q.x))];
             const [y0, y1] = [Math.min(...pts.map((q) => q.y)), Math.max(...pts.map((q) => q.y))];
@@ -4049,10 +4856,10 @@ export function CasApp() {
         else if (id === "geoGuides") setGeo((p) => ({ ...p, hideGuides: !p.hideGuides }));
         else if (id === "geoTraceErase") setGeo((p) => ({ ...p, traceErased: (p.traceErased ?? 0) + 1 }));
         else if (id === "geoViewGraphing" || id === "geoView3d") {
-          // Graphing and 3D Graphing: the page becomes a Graphs page in that view, its construction and texts kept.
-          const g = newPage("graphs", problemOf(page)) as GraphsPage;
-          const next: GraphsPage = { ...g, id: page.id, problem: page.problem, editing: null, geo: { objects: page.objects, tool: null, sel: null }, ...(page.pathSeconds ? { pathSeconds: page.pathSeconds } : {}), ...(page.texts ? { texts: page.texts } : {}), ...(id === "geoView3d" ? { view: "3d" as const } : {}) };
-          updatePage(page.id, () => next);
+          // Graphing and 3D Graphing: the page becomes a Graphs page in that view, its construction and texts kept, on its plane.
+          const g = withAnalyticWindow(page, newPage("graphs", problemOf(page)) as GraphsPage);
+          const next: GraphsPage = { ...(id === "geoView3d" ? { ...g, editing: null, view: "3d" } : { ...openEntry(g, nextFree(g, takenFns)), view: undefined }), hideAnalytic: undefined };
+          update("geometry", () => next);
         }
         else if (id === "geoClear")
           // Delete all asks first, as the handheld does (checked on a real CX II CAS), and takes the texts with the objects.
@@ -4069,17 +4876,19 @@ export function CasApp() {
         else if (id === "geoAnalytic") {
           // An older page with the analytic frame drawn on it: Hide takes it away.
           if (page.analytic) setGeo((p) => ({ ...p, analytic: undefined }));
+          // One from a file with figures in it comes back with them.
+          else if (windowUnits(page.objects).size) setGeo((p) => ({ ...p, analytic: true }));
           else {
             // Showing the analytic window makes the page Graphs in its Plane Geometry view, entry line open, so the
             // menu is Graphs' from then on, as the handheld's is (checked on a real CX II CAS); the construction stays.
             const next = withAnalyticWindow(page, newPage("graphs", problemOf(page)) as GraphsPage);
-            updatePage(page.id, () => next);
+            update("geometry", () => next);
           }
         }
         else if (id === "geoGrid") setGeo((p) => ({ ...p, grid: !p.grid }));
         else if (id === "geoZoomIn") setGeo((p) => zoomedGeo(p, 0.8));
         else if (id === "geoZoomOut") setGeo((p) => zoomedGeo(p, 1.25));
-        else if (id === "geoZoomReset") setGeo((p) => ({ ...p, view: undefined, window: undefined }));
+        else if (id === "geoZoomReset") setGeo((p) => ({ ...p, view: undefined, ...(p.unit ? {} : { window: undefined }) }));
         else if (id === "geoHideShow") geoDialog("hide", page);
         else if (id === "geoAttrs") geoDialog("attrs", page);
         else if (id === "geoText") geoDialog("text", page);
@@ -4248,7 +5057,8 @@ export function CasApp() {
           setData((p) => {
             const list = what === "functions" || what === "values" ? p[what] : undefined;
             const left = nth !== undefined && list ? list.filter((_, j) => j !== Number(nth)) : undefined;
-            const q = { ...p, [what]: left?.length ? left : undefined, lastAdded: undefined };
+            const names = left && (what === "functions" || what === "values") ? withoutName(p.names, what, Number(nth)) : p.names;
+            const q = { ...p, [what]: left?.length ? left : undefined, names, lastAdded: undefined };
             return q.regression || q.movable || q.functions?.length ? q : { ...q, residualSquares: undefined, residualPlot: undefined };
           });
         } else if (id === "dsRemoveAnalysis")
@@ -4430,7 +5240,7 @@ export function CasApp() {
         const e = engine.current;
         if (!e) return;
         const sources = [...definedSources(e.saved).keys()];
-        const names = action.id === "recallDef" ? [...new Set([...definedNames(e.saved), ...sources])].sort() : sources.sort();
+        const names = action.id === "recallDef" ? [...new Set([...definedNames(e.saved), ...sources])].sort(byName) : sources.sort();
         if (!names.length) return setError(action.id === "recallDef" ? "Error: Nothing is defined in this problem" : "Error: No programs or functions are defined in this problem");
         // Recall Definition is a pop-up list of the names, as on the handheld; enter on one puts its Define in the entry line.
         if (action.id === "recallDef") return showMenu(names.map((n) => menuApp(n, `recalldef:${n}`)));
@@ -4460,7 +5270,7 @@ export function CasApp() {
           }
         });
       } else if (action.id === "refreshLibs") void refreshLibraries();
-      else if (action.id === "financeSolver") setFinance({ ...lastFinance.current, focus: 0, fresh: true, list: null });
+      else if (action.id === "financeSolver") void openFinance();
       else if (action.id === "clearHistory") setCalc((p) => ({ ...p, history: [], sel: null }));
       else if (action.id === "calcShowWarning" && page?.kind === "calculator") setWarning(page.history[page.sel?.entry ?? -1]?.warning ?? null);
       else if (action.id === "calcDeleteEntry")
@@ -4472,14 +5282,13 @@ export function CasApp() {
         const e = engine.current;
         if (e)
           void evaluate("ClearAZ", e.giac, { settings }).then((r) => {
-            if (r.ok && r.definition) {
-              e.remember(r.definition);
-              setDefined(definedNames(e.saved));
-            }
+            if (!r.ok) return;
+            for (const d of definitionsOf(r)) e.remember(d);
+            setDefined(definedNames(e.saved));
           });
       } else graphAction(action.id);
     },
-    [prepWizard, addPage, graphAction, pageKey, setCalc, mathAction, mathGraph, settings, doc, setup, rows, browse, page, newDoc, writeNow, refreshFiles, showStatus, openFile, downloadFile, tnsOf, setLists, recalcLists, runPython, updatePage, startNew, closeDocument, saveDocument, isScratch, refreshLibraries, backupAll], // eslint-disable-line react-hooks/exhaustive-deps
+    [prepWizard, addPage, graphAction, pageKey, setCalc, mathAction, mathGraph, settings, doc, setup, rows, browse, page, newDoc, writeNow, refreshFiles, showStatus, openFile, downloadFile, tnsOf, setLists, recalcLists, runPython, updatePage, startNew, closeDocument, saveDocument, isScratch, refreshLibraries, downloadBackup], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   function askDelete(target: string | string[]) {
@@ -4546,13 +5355,17 @@ export function CasApp() {
         const toGiac = (text: string) => translate(parse(text), settings).giac;
         const r = page?.kind === "graphs" ? graph3dDone(page, built, COLOUR_PALETTE, windowInput, toGiac) : null;
         if (r && "error" in r) return setError(r.error);
+        if (built.startsWith("g3dhideshow:") && page?.kind === "graphs" && r) {
+          const now = surfaceList(r);
+          if (heldByConditions(surfaceList(page).filter((s, i) => !s.hidden && now[i]?.hidden).map((s) => s.name))) return;
+        }
         setGraphs((g) => {
           const next = graph3dDone(g, built, COLOUR_PALETTE, windowInput, toGiac);
           return "error" in next ? g : next;
         });
         return;
       }
-      if (/^(gridtype|hideshow|attrs|condition|gtext|coords|gcalc|redefine|pathsetup|gsettings):/.test(built)) {
+      if (/^(gridtype|hideshow|attrs|condition|condpick|gtext|coords|gcalc|redefine|pathsetup|gsettings):/.test(built)) {
         void graphsWizard(built);
         return;
       }
@@ -4567,7 +5380,7 @@ export function CasApp() {
         const [x, y] = built.slice(10).split(":").map((v) => Number(v.trim().slice(1)));
         setGraphs((g) => {
           const n = Math.max(0, ...(g.customPlots ?? []).map((c) => c.n)) + 1;
-          return { ...g, customPlots: [...(g.customPlots ?? []), { n, x: x!, y: y! }] };
+          return { ...g, customPlots: [...(g.customPlots ?? []), { n, x: x!, y: y!, colour: numberColour(n) }] };
         });
         return;
       }
@@ -4588,7 +5401,10 @@ export function CasApp() {
           }
         }
         const cond = show || line || fill ? { ...(show ? { show } : {}), ...(line ? { line } : {}), ...(fill ? { fill } : {}) } : undefined;
-        const withCond = (p: GeometryPage) => ({ ...p, objects: p.objects.map((o) => (o.id === id ? { ...o, cond } : o)) });
+        const withCond = (p: GeometryPage) => ({ ...p, objects: p.objects.map((o) => (id.split(",").includes(o.id) ? { ...o, cond, ...(show ? { hidden: undefined } : {}) } : o)) });
+        // A text on a Geometry page, by its place in the list.
+        const text = /^text:(\d+)$/.exec(id);
+        if (text) return setGeo((p) => ({ ...p, texts: p.texts?.map((t, i) => (i === Number(text[1]) ? { ...t, cond } : t)) }));
         if (page?.kind === "graphs") setGraphGeo(withCond);
         else setGeo(withCond);
         return;
@@ -4671,7 +5487,7 @@ export function CasApp() {
         const [xmin, xmax, , ymin, ymax] = built.slice(10).split(":").map((v) => Number(v.trim().replace(/−/g, "-")));
         if (![xmin, xmax, ymin, ymax].every(Number.isFinite) || !(xmax! > xmin!) || !(ymax! > ymin!)) return setError("Error: Invalid window settings");
         // The analytic window's range; the plane isn't moved, as on the handheld.
-        setGeo((p) => ({ ...p, window: { ...(p.window ?? STANDARD), xmin: xmin!, xmax: xmax!, ymin: ymin!, ymax: ymax! } }));
+        setGeo((p) => withWindow(p, { ...(p.window ?? STANDARD), xmin: xmin!, xmax: xmax!, ymin: ymin!, ymax: ymax! }));
         return;
       }
       if (built.startsWith("geostore:")) {
@@ -4696,7 +5512,7 @@ export function CasApp() {
             setTimeout(() => setError(`Error: ${r.error}`));
             return p;
           }
-          return { ...p, objects: r.objs! };
+          return { ...p, objects: letterNewPoints(p.objects, r.objs!, p.gsettings?.labelPoints === true) };
         });
         return;
       }
@@ -4706,6 +5522,8 @@ export function CasApp() {
         if (kind === "geohide") {
           const [names = "", ...vals] = rest;
           const shown = new Map(names.split(",").map((n, i) => [n, vals[i]?.trim() !== "No"]));
+          const objects = page?.kind === "graphs" ? (page.geo?.objects ?? []) : page?.kind === "geometry" ? page.objects : [];
+          if (heldByConditions(objects.filter((o) => shown.get(o.id) === false && !o.hidden).map((o) => `geo:${o.id}`))) return;
           set((p) => ({
             ...p,
             objects: p.objects.map((o) => (shown.has(o.id) ? { ...o, hidden: !shown.get(o.id) || undefined } : o)),
@@ -4732,14 +5550,22 @@ export function CasApp() {
           return setGeo((p) => ({ ...p, texts: [...(p.texts ?? []), { x, y, text: text.join(":") }] }));
         }
         const of = rest.join(":").trim();
-        set((p) => (p.objects.some((o) => o.id === of) ? { ...p, objects: [...p.objects, { id: nextGeoId(p.objects, "coords"), kind: "coords", of }] } : p));
+        set((p) => {
+          // They hang from it as the handheld's do when it's clicked for their place too.
+          const from = coordsFrom(p.objects, of, resolveGeo(p.objects));
+          return from ? { ...p, objects: [...p.objects, { id: nextGeoId(p.objects, "coords"), kind: "coords", of, hang: { t: from.t, dx: 0, dy: 0 } }] } : p;
+        });
         return;
       }
       if (built.startsWith("geocoords:")) {
         const [xs = "", ys = ""] = built.slice(10).split(":");
         const [x, y] = [Number(xs.trim().replace("−", "-")), Number(ys.trim().replace("−", "-"))];
         if (![x, y].every(Number.isFinite)) return setError("Error: Type two numbers");
-        (page?.kind === "graphs" ? setGraphGeo : setGeo)((p) => ({ ...p, objects: [...p.objects, { id: nextGeoLabel(p.objects), kind: "point", x, y }] }));
+        (page?.kind === "graphs" ? setGraphGeo : setGeo)((p) => {
+          const id = nextGeoLabel(p.objects);
+          const objects = [...p.objects, { id, kind: "point" as const, x, y, ...(page?.kind === "graphs" && showsPlane(page) ? { plane: true as const } : {}) }];
+          return { ...p, objects: letterNewPoints(p.objects, objects, p.gsettings?.labelPoints === true) };
+        });
         return;
       }
       if (built.startsWith("saveas:")) {
@@ -4748,14 +5574,16 @@ export function CasApp() {
         saveFolder.current = files.ROOT;
         const name = field("saveas:").replace(/\.tns$/i, "");
         if (badName(name)) return setError("Error: Invalid file name");
+        const asked = saveAsked.current;
+        saveAsked.current = null;
         void (async () => {
           const path = files.join(folder, await files.freeName(folder, `${name}.tns`));
           const s: Saved = { doc: { ...current.current.doc, title: stem(files.nameOf(path)) }, settings: current.current.settings, definitions: engineDefs() };
           try {
             await files.put({ path, type: "file", doc: s, size: files.sizeOf(s), modified: Date.now() });
           } catch (err) {
-            afterSave.current = null;
             toast.error(`Couldn't save: ${(err as Error).message || "the browser refused"}`);
+            asked?.(false);
             return;
           }
           skipSave.current = true;
@@ -4768,9 +5596,7 @@ export function CasApp() {
           remember(path);
           await refreshFiles();
           toast.success(`Saved as ${files.nameOf(path)}`);
-          const then = afterSave.current;
-          afterSave.current = null;
-          then?.();
+          asked?.(true);
         })();
         return;
       }
@@ -4948,9 +5774,14 @@ export function CasApp() {
         const parts = sheet.splitList(`{${args}}`);
         // OneVar n, List1, …: a value column for each list, as the handheld lays them out.
         const multi = name === "OneVar" && /^\d+$/.test(parts[0]?.trim() ?? "") && Number(parts[0]) > 1;
-        const formulas = multi ? parts.slice(1).map((l) => `=OneVar(${l.trim()},1)`) : [`=${name}(${args})`];
+        // Each result has a group of its own too, stat1., stat2. …, and a regression its function, worked out again with it.
+        const saveAs = side.map((c) => /^CopyVar\s+stat\.RegEqn\s*,\s*(\w+)$/i.exec(c)?.[1]).find(Boolean);
+        const d = latestDoc.current;
+        const group = sheet.nextStatGroup([...definedNames(engine.current?.saved ?? []), ...(engine.current?.saved ?? [])], d.pages.filter((q): q is ListsPage => q.kind === "lists" && problemOf(q) === problemOf(page)));
+        const runs = multi ? parts.slice(1).map((l) => `OneVar(${l.trim()},1)`) : [`${name}(${args})`];
+        const formulas = runs.map((r, i) => sheet.statFormula(r, group + i, saveAs));
         const go = async () => {
-          const first = formulas[0]!.slice(1);
+          const first = runs[0]!;
           const r = await notesEvaluate(sheet.columnRefs(first, latestLists().cols), false);
           if (!r.ok) return setError(r.text.startsWith("Error") ? r.text : `Error: ${r.text}`);
           for (const cmd of side) {
@@ -5102,6 +5933,8 @@ export function CasApp() {
         setGraphs((g) => ({
           ...g,
           deSettings: {
+            // What a .tns set that the dialog doesn't have. (A direction field is None here: choosing Slope takes its place.)
+            ...g.deSettings,
             method: method === "Runge-Kutta" ? "Runge-Kutta" : "Euler",
             iterations: Math.round(it!),
             field: field === "None" ? "None" : "Slope",
@@ -5180,8 +6013,15 @@ export function CasApp() {
     [pageKey],
   );
 
-  /** The problem's variables as the var key and the context menus list them (names ending _ are the engine's own). */
-  const userVars = useMemo(() => [...defined].filter((n) => !/_$/.test(n)).sort(), [defined]);
+  const readKinds = useCallback(async () => {
+    const e = engine.current;
+    if (!e) return;
+    const [kinds, locked] = [await kindsOf(userVars, e.giac), await lockedNames(e.giac)];
+    varKinds.current = new Map([...kinds].map(([n, kind]) => [n, { kind: kind as VarKind, locked: locked.has(n) }]));
+  }, [userVars]);
+  useEffect(() => {
+    if (engineReady) void readKinds().catch(() => undefined);
+  }, [readKinds, engineReady]);
 
   /** What the menu key opens on this page; the command palette lists it too. */
   const handheldMenu = useCallback((): Menu => {
@@ -5211,9 +6051,9 @@ export function CasApp() {
       return programMenu({ readOnly: Boolean(page.readOnly), back: prgBack.current !== null });
     }
     return page?.kind === "graphs"
-      ? graphsMenu({ axes: page.axes, entryLine: page.editing !== null, grid: page.grid, table: page.table, hideAnalytic: page.hideAnalytic, hideEndValues: page.hideEndValues, hideGuides: page.hideGuides, view: page.view, hideScale: page.hideScale, functions: page.functions.some((f) => f.text.trim() !== ""), traced: Boolean(page.geoTrace), tableFocus: page.tableFocus, tableState: page.tableState, view3d: page.view3d })
+      ? graphsMenu({ axes: page.axes && !conditionedGraph(page).axisLooks?.axes?.hide, entryLine: page.editing !== null, grid: page.grid, table: page.table, hideAnalytic: page.hideAnalytic, hideEndValues: page.hideEndValues, hideGuides: page.hideGuides, view: page.view, hideScale: page.hideScale, functions: page.functions.some((f) => f.text.trim() !== ""), traced: Boolean(page.geoTrace), tableFocus: page.tableFocus, tableState: page.tableState, view3d: page.view3d, image: Boolean(page.image) })
       : calculatorMenu;
-  }, [page, listsInfo]);
+  }, [page, listsInfo, geoEnv]); // eslint-disable-line react-hooks/exhaustive-deps
   // The packs' commands go in a submenu after the handheld's last item, so no handheld key moves (extend.ts).
   // extVersion: a pack added or took away a command.
   const pageMenu = useCallback((): Menu => {
@@ -5245,9 +6085,31 @@ export function CasApp() {
     for (const w of menuWatchers.current) w(menu ? { menu: menu.items, path: menu.state.path, picked: false } : null);
   }, [menu]);
 
+  /** A key in the open dialog: its next state, and what its OK builds. */
+  const wizardKey = useCallback(
+    (w: WizardState, key: Key) => {
+      const r = wizardKeyPress(w, key);
+      // A next step (Num of Lists → the lists) gets its defaults filled in as a dialog opened from the menu does.
+      setWizard(r.state && r.state.wizard !== w.wizard && r.state !== w.back ? prepWizard(r.state) : r.state);
+      if (r.error) setError(r.error);
+      // A pack's dialog (extend.ts) answers the pack with its first button, rather than building a command.
+      if (r.button !== undefined) w.wizard.resolve?.({ button: r.button, values: w.values });
+      else if (r.done !== undefined && w.wizard.resolve) w.wizard.resolve({ button: 0, values: w.values });
+      else if (r.done !== undefined) wizardDone(r.done);
+    },
+    [prepWizard, wizardDone],
+  );
+
+  /** Something open over the page has the keys. */
+  const asked = Boolean(confirm || error || warning || sliderPrompt || catalog || palette !== null || menu || wizard || finance || sorter !== null);
   const handleKey = useCallback(
     (key: Key) => {
       keyRef.current = handleKey;
+      // While an entry is worked out, only what's open over the page (a program's Request) takes keys; the rest wait.
+      if (!passing.current && !asked) {
+        if ((key.k === "esc" || key.k === "homeScreen") && (busy.current || waiting.current.size)) return halt();
+        if (hold(() => latest.current.handleKey(key))) return;
+      }
       // The touchpad's click is Enter everywhere but a dialog's fields and buttons (wizard.tsx).
       const click = key.k === "click";
       if (click) key = { k: "enter" };
@@ -5263,7 +6125,9 @@ export function CasApp() {
             key.k === "enter"
               ? confirm.buttons[0]
               : key.k === "esc"
-                ? confirm.buttons.at(-1)
+                ? confirm.cancel
+                  ? { run: confirm.cancel }
+                  : confirm.buttons.at(-1)
                 : key.k === "char"
                   ? confirm.buttons.find((b) => b.label[0]!.toLowerCase() === key.c.toLowerCase())
                   : undefined;
@@ -5323,20 +6187,13 @@ export function CasApp() {
         return;
       }
       if (wizard) {
-        const r = wizardKeyPress(wizard, click ? { k: "click" } : key);
-        // A next step (Num of Lists → the lists) gets its defaults filled in as a dialog opened from the menu does.
-        setWizard(r.state && r.state.wizard !== wizard.wizard && r.state !== wizard.back ? prepWizard(r.state) : r.state);
-        if (r.error) setError(r.error);
-        // A pack's dialog (extend.ts) answers the pack with its first button, rather than building a command.
-        if (r.button !== undefined) wizard.wizard.resolve?.({ button: r.button, values: wizard.values });
-        else if (r.done !== undefined && wizard.wizard.resolve) wizard.wizard.resolve({ button: 0, values: wizard.values });
-        else if (r.done !== undefined) wizardDone(r.done);
+        wizardKey(wizard, click ? { k: "click" } : key);
         return;
       }
       if (finance) {
         const r = financeKeyPress(finance, key);
-        if (r.state) lastFinance.current = r.state;
         setFinance(r.state);
+        if (r.define) storeFinance(r.define);
         if (r.error) setError(r.error);
         return;
       }
@@ -5438,9 +6295,10 @@ export function CasApp() {
           // selection, so the menu's items act on it, unless it's one of several selected.
           const under = geoPointer.current;
           const id = under && "obj" in under ? under.obj : under && "label" in under ? under.label : null;
+          geoLabelPlace.current = under && "obj" in under ? under.hang : undefined;
           const p = id && !(page.multi && page.multi.length > 1 && page.multi.includes(id)) ? { ...page, sel: id, multi: undefined } : page;
           if (p !== page) setGeo((g) => ({ ...g, sel: id, multi: undefined }));
-          showMenu(geometryContextMenu(p, recentUsed.current.geometry ?? [], [...defined].sort(), under));
+          showMenu(geometryContextMenu(p, recentUsed.current.geometry ?? [], userVars, under));
           return;
         }
         if (page?.kind === "notes") {
@@ -5473,10 +6331,16 @@ export function CasApp() {
           showMenu(graph3dContextMenu(page, recentUsed.current.graphs ?? [], COLOUR_PALETTE));
           return;
         }
-        if (page?.kind === "graphs" && page.view !== "3d" && page.geo?.sel) {
-          // A selected point, line or shape: its own menu, as on a Geometry page (with axes unless the view is Plane Geometry).
-          const kind = page.geo.objects.find((o) => o.id === page.geo!.sel)?.kind ?? "";
-          showMenu(graphsObjectContextMenu(onGraphsPage(geometryContextMenu({ ...geoOfGraph(page), axes: page.view !== "plane" }, recentUsed.current.graphs ?? [], [...defined].sort())), kind));
+        // What's drawn on the graph: the object under the pointer, which becomes the selection as on a Geometry page, or the selected one.
+        const onGraph = page?.kind === "graphs" && page.view !== "3d" && page.geo ? page.geo : undefined;
+        const underGeo = onGraph?.objects.length ? geoPointer.current : undefined;
+        const drawn = (underGeo && "obj" in underGeo ? underGeo.obj : underGeo && "label" in underGeo ? underGeo.label : null) ?? onGraph?.sel;
+        geoLabelPlace.current = underGeo && "obj" in underGeo ? underGeo.hang : undefined;
+        if (page?.kind === "graphs" && onGraph && drawn && onGraph.objects.some((o) => o.id === drawn)) {
+          // A point, line or shape: its own menu, as on a Geometry page (with axes unless the view is Plane Geometry).
+          const kind = onGraph.objects.find((o) => o.id === drawn)!.kind;
+          if (onGraph.sel !== drawn) setGraphGeo((g) => ({ ...g, sel: drawn }));
+          showMenu(graphsObjectContextMenu(onGraphsPage(geometryContextMenu({ ...geoOfGraph(page), sel: drawn, axes: page.view !== "plane" }, recentUsed.current.graphs ?? [], userVars)), kind));
           return;
         }
         if (page?.kind === "graphs" && page.view !== "3d" && !page.geo?.sel) {
@@ -5495,6 +6359,7 @@ export function CasApp() {
             pinAll: page.pinAll,
             traced: Boolean(page.geoTrace),
             selection: Boolean(page.picked?.length || page.selected),
+            image: Boolean(page.image),
             // A second-degree relation may be a conic; a line isn't, and its Analyze Conics is greyed.
             conic: Boolean(rel && /[xy]\s*\^\s*\(?\s*2|x\s*\*?\s*y\b/.test(rel.text)),
           };
@@ -5532,14 +6397,13 @@ export function CasApp() {
           edit = { cut: sel, copy: sel, paste: typing && clip, color: colorFrom(ctx) };
         } else if (page?.kind === "lists" && !page.table) {
           // Cut and Copy are the spreadsheet's own and always there, even on an empty cell, name or formula
-          // (unlike its ctrl menu); so is Paste once cells have been taken. Color only on the cells.
+          // (unlike its ctrl menu); so is Paste (listsContextMenu says why). Color only on the cells.
           const ctx = listsContextMenu(page, listsInfo(page));
           const cells = page.pick !== undefined || page.sel.row >= 2;
-          const paste = named(ctx, "Paste");
           edit = {
             cut: menuApp("Cut", "listsCut"),
             copy: menuApp("Copy", "listsCopy"),
-            paste: listsClip.current && paste ? paste : clipUsed.current,
+            paste: named(ctx, "Paste") ?? true,
             color: cells ? colorFrom(ctx) : undefined,
           };
         } else if (page?.kind === "notes") {
@@ -5567,8 +6431,11 @@ export function CasApp() {
       }
       if (key.k === "vars") {
         // var: the problem's variables, to type one where the cursor is (or give Calculate its value).
-        const names = userVars;
-        showMenu(names.length ? names.map((n) => menuApp(n, `varpick:${n}`)) : [{ label: "(no variables)", unavailable: "the problem has no variables yet" }]);
+        const end = begin();
+        void (engineReady ? readKinds() : Promise.resolve())
+          .catch(() => undefined)
+          .then(() => showMenu(variablesMenu(userVars, varKinds.current, page?.kind)))
+          .finally(end);
         return;
       }
       if (key.k === "insertPage") {
@@ -5594,7 +6461,7 @@ export function CasApp() {
     },
     [
       basicDraw,
-      prepWizard,
+      wizardKey,
       listsInfo,
       followLists,
       userVars,
@@ -5631,6 +6498,8 @@ export function CasApp() {
       pageMenu,
       runAction,
       wizardDone,
+      engineReady,
+      readKinds,
     ],
   );
 
@@ -5638,11 +6507,11 @@ export function CasApp() {
   // none is lost (each handleKey call would start from the same render).
   const handleKeys = useCallback(
     (keys: Key[]) => {
+      if (!asked && hold(() => latest.current.handleKeys(keys))) return;
       if (menu || catalog || palette !== null) keys.forEach(handleKey);
       else if (finance) {
         let f: FinanceState | null = finance;
         for (const k of keys) if (f) f = financeKeyPress(f, k).state;
-        if (f) lastFinance.current = f;
         setFinance(f);
       } else if (wizard) {
         let w: WizardState | null = wizard;
@@ -5705,13 +6574,20 @@ export function CasApp() {
     const packKey = combo ? ext.keyed(combo, view === "doc" ? page?.kind : null) : undefined;
     if (packKey && !error && !warning && !sliderPrompt && !wizard && !finance && !catalog && palette === null && !menu) {
       e.preventDefault();
-      packKey.run();
+      if (!hold(packKey.run)) packKey.run();
       return;
     }
     const key = keyFromEvent(e);
     if (!key) return;
     e.preventDefault();
+    // A key held down adds nothing to what's waiting: Enter would run the last entry again and again.
+    if (e.repeat && (busy.current || waiting.current.size)) return;
     tapped([key]);
+    typedKey(key);
+  };
+  /** A key from the keyboard, with what Ctrl+C, Ctrl+X and Ctrl+Z do here. */
+  function typedKey(key: Key) {
+    if (["copy", "cut", "undo", "redo"].includes(key.k) && hold(() => latest.current.typedKey(key))) return;
     // Ctrl+C and Ctrl+X on a spreadsheet's cells (a block, a picked row or column, or one cell) do what its Copy and Cut do.
     const onCells = page?.kind === "lists" && !page.edit && !page.table && !error && !warning && !wizard && !menu && palette === null;
     if ((key.k === "copy" || key.k === "cut") && onCells) {
@@ -5737,7 +6613,7 @@ export function CasApp() {
       return;
     }
     handleKey(key);
-  };
+  }
 
   /**
    * Ctrl+C on a selected history item copies its text, as on the handheld;
@@ -5832,9 +6708,12 @@ export function CasApp() {
         return <CalculatorApp page={p} onPick={none} onCaret={none} onWarning={none} onCursor={none} onSelect={none} />;
       case "graphs":
         return (
+          <>
           <GraphsApp
-            page={{ ...p, editing: null, tool: null }}
-            giac={engine.current?.giac ?? null}
+            page={{ ...graphShown(conditionedGraph(withDigits(p, settings))), editing: null, tool: null }}
+            frame={planeFrame(p)}
+            giac={engine.current?.giacIn(graphAngleOf(p, settings.angle)) ?? null}
+            tableGiac={engine.current?.giacIn(settings.angle) ?? null}
             ready={ready}
             onSamples={none}
             onWindow={none}
@@ -5852,6 +6731,18 @@ export function CasApp() {
             onCursor={none}
             onSelect={none}
           />
+          {p.view !== "3d" && !p.table && p.geo?.objects.length ? (
+            <GeometryApp
+              page={{ ...geoOfGraph(withDigits(p, settings)), tool: null, sel: null }}
+              angle={settings.angle}
+              env={{ ...geoEnv, ...Object.fromEntries((p.sliders ?? []).map((sl) => [sl.name, sl.value])) }}
+              overlay={{ ...graphSurfaces(p), idle: true, onZoom: none, onView: none }}
+              onChange={none}
+              onError={none}
+              onAsk={none}
+            />
+          ) : null}
+          </>
         );
       case "lists":
         return <ListsApp page={p} onSelect={none} />;
@@ -5860,7 +6751,7 @@ export function CasApp() {
       case "datastats":
         return <DataStatsApp page={p} giac={engine.current?.giac ?? null} ready={ready} defined={defined} toGiac={(text) => translate(parse(text), settings).giac} onAxis={none} onPage={none} onWindow={none} />;
       case "geometry":
-        return <GeometryApp page={p} onChange={none} onError={none} onAsk={none} />;
+        return <GeometryApp page={withDigits(p, settings)} onChange={none} onError={none} onAsk={none} />;
       case "python":
         return <PythonEditor page={p} onChange={none} editorRef={none} />;
       case "pyshell":
@@ -5874,12 +6765,19 @@ export function CasApp() {
 
   const onPaste = (e: ClipboardEvent) => {
     if ((e.target as HTMLElement).dataset.pyEditor !== undefined || (e.target as HTMLElement).dataset.prgEditor !== undefined || (e.target as HTMLElement).closest?.("[data-notes-editor]")) return;
-    const text = pasted(e.clipboardData.getData("text"));
+    const raw = e.clipboardData.getData("text");
+    const text = pasted(raw);
     if (!text) return;
     e.preventDefault();
-    if (wizard) handleKey({ k: "text", text });
-    else handleKey({ k: "paste", text });
+    // Lines or tabs are kept as cells for Lists & Spreadsheet; everywhere else they're one line of text.
+    const grid = sheet.clipboardGrid(raw)?.map((row) => row.map(pasted));
+    if (!wizard && hold(() => latest.current.paste(text, grid))) return;
+    paste(text, grid);
   };
+  function paste(text: string, grid: string[][] | undefined) {
+    if (wizard) handleKey({ k: "text", text });
+    else handleKey(grid ? { k: "paste", text, grid } : { k: "paste", text });
+  }
 
   const pickMenu = (path: number[]) => {
     if (!menu) return;
@@ -5953,11 +6851,19 @@ export function CasApp() {
       }
       const folder = view === "browse" ? targetFolder(rows, browse.sel) : files.ROOT;
       try {
-        const n = await addFiles(folder, list);
+        const { added: n, refused } = await addFiles(folder, list);
+        const [first, ...more] = refused;
+        const unread = first && `“${first}”${more.length ? ` and ${more.length} more` : ""} couldn't be read`;
+        if (unread && !n) {
+          toast.error(`Couldn't add ${more.length ? "those files" : "that file"}: ${unread}`);
+          return;
+        }
         await refreshFiles();
         setBrowse((b) => ({ ...b, open: [...new Set([...b.open, folder])] }));
         setView("browse");
-        toast.success(`Added ${n} file${n === 1 ? "" : "s"} to ${files.nameOf(folder)}`);
+        const done = `Added ${n} file${n === 1 ? "" : "s"} to ${files.nameOf(folder)}`;
+        if (unread) toast(`${done}. ${unread}.`);
+        else toast.success(done);
       } catch (err) {
         toast.error(`Couldn't add those files: ${(err as Error).message}`);
       }
@@ -6076,9 +6982,18 @@ export function CasApp() {
     };
   }, []);
 
+  /** A click with a bound (or dy/dx's point) being set: put where it landed, then confirmed as Enter does. */
+  const confirmTool = (x: number) => {
+    if (hold(() => latest.current.confirmTool(x))) return;
+    if (page?.kind !== "graphs" || (page.tool?.kind !== "bounds" && page.tool?.kind !== "dydx")) return;
+    const { page: next, effect } = graphKey({ ...page, tool: { ...page.tool, x } }, { k: "enter" });
+    setGraphs(() => next);
+    if (effect) void runGraphEffect(next, effect);
+  };
+
   // The window-wide key listener below reads the newest state through a ref.
-  const latest = useRef({ doc, page, runAction, handleKey, addPage, setCalc, tapped });
-  latest.current = { doc, page, runAction, handleKey, addPage, setCalc, tapped };
+  const latest = useRef({ doc, page, runAction, handleKey, handleKeys, pageKey, typedKey, paste, addPage, setCalc, tapped, confirmTool, error });
+  latest.current = { doc, page, runAction, handleKey, handleKeys, pageKey, typedKey, paste, addPage, setCalc, tapped, confirmTool, error };
 
   // On a computer the calculator takes the keyboard as the page opens, so
   // typing works without a click first. Counted as pointer focus: no ring.
@@ -6236,15 +7151,20 @@ export function CasApp() {
     setFront(id);
   };
   const addonOpen = (id: string) => (slot ? id in surfaces : surfaces[id] === "panel");
-  // A phone's sheet starts under the strip (Split's add-ons under its tabs), measured as the page scrolls.
+  // A phone's sheet starts under the strip (Split's add-ons under its tabs), measured as the page scrolls. In a
+  // window too short for that it comes up over the screen's foot; on a phone on its side, where the strip is at
+  // the window's foot, it takes the keypad's side instead, the window's whole height, and the screen stays in view.
   const strip = useRef<HTMLDivElement>(null);
   const phoneTabs = useRef<HTMLDivElement>(null);
-  const [slotTop, setSlotTop] = useState(0);
+  const sideways = useMedia("(orientation: landscape) and (max-height: 499.98px) and (max-width: 1023.98px)");
+  const [slotPlace, setSlotPlace] = useState<{ top: number; left?: number; right?: number }>({ top: 0 });
   useLayoutEffect(() => {
     if (!narrow) return;
     const measure = () => {
-      const el = layout === "split" ? phoneTabs.current : strip.current;
-      if (el) setSlotTop(Math.round(el.getBoundingClientRect().bottom) + (layout === "split" ? 0 : 4));
+      const foot = (el: HTMLElement | null) => Math.round(el?.getBoundingClientRect().bottom ?? 0);
+      if (layout === "split") setSlotPlace({ top: foot(phoneTabs.current) });
+      else if (sideways && screenBox.current) setSlotPlace({ top: 8, left: 8, right: Math.round(document.documentElement.clientWidth - screenBox.current.getBoundingClientRect().left) + 8 });
+      else setSlotPlace({ top: Math.min(foot(strip.current) + 4, innerHeight - SHEET_MIN) });
     };
     measure();
     addEventListener("scroll", measure, { passive: true });
@@ -6253,7 +7173,7 @@ export function CasApp() {
       removeEventListener("scroll", measure);
       removeEventListener("resize", measure);
     };
-  }, [layout, narrow, slotShown]);
+  }, [layout, narrow, sideways, slotShown]);
   /** An add-on's panel, or its page when it has no panel. */
   const openAddon = (id: string) => {
     const a = addons.find((x) => x.id === id);
@@ -6264,6 +7184,13 @@ export function CasApp() {
   /** The connected handheld's documents (link/handheld-panel.tsx). */
   const [handheldOpen, setHandheldOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Settings opened at Backup, from a notice or the command palette. */
+  const [atBackup, setAtBackup] = useState(false);
+  const showBackup = useCallback(() => {
+    setAtBackup(true);
+    setSettingsOpen(true);
+  }, []);
+  useBackup({ onShow: showBackup, onDownload: downloadBackup });
   /** What's new: the release to open on, or null while it's closed (screen/changelog-panel.tsx). */
   const [changelog, setChangelog] = useState<{ at: string; single: boolean } | null>(null);
   const announced = useRef(false);
@@ -6460,15 +7387,18 @@ export function CasApp() {
           group: "Axiom",
           description: "Every document in My Documents, as a zip",
           keywords: ["backup", "zip", "everything"],
-          onSelect: () =>
-            void backupAll()
-              .then((zip) => {
-                download(new Blob([zip as BlobPart], { type: "application/zip" }), `Axiom backup ${new Date().toLocaleDateString("en-CA")}.zip`);
-                toast.success("Backup downloaded");
-              })
-              .catch((err: unknown) => toast.error(`Couldn't make the backup: ${(err as Error).message}`)),
+          onSelect: downloadBackup,
         },
       );
+    if (canBackUpToFolder())
+      items.push({
+        id: "axiom:backup-folder",
+        label: "Back up to a folder",
+        group: "Axiom",
+        description: "A copy of My Documents on this computer, kept up to date",
+        keywords: ["backup", "folder", "automatic"],
+        onSelect: showBackup,
+      });
     items.push(
       {
         id: "axiom:whatsnew",
@@ -6537,7 +7467,7 @@ export function CasApp() {
       );
     });
     return items;
-  }, [runAction, theme, setup, pickTheme, applySetup, install, addons, addonCommands, openAddon, say, snapshot, backupAll, doc]);
+  }, [runAction, theme, setup, pickTheme, applySetup, install, addons, addonCommands, openAddon, say, snapshot, downloadBackup, showBackup, doc]);
   /**
    * Every app's menu, built from a page of that kind (the current page's own
    * state where it is): Manage lists every command, whichever page is open.
@@ -6582,7 +7512,7 @@ export function CasApp() {
     const items: CommandItem[] = [];
     const go = (i: number) => {
       setSorter(null);
-      setDoc((d) => ({ ...d, active: i }));
+      showPage(i);
     };
     // Where to go: each page (one entry per layout, as the tabs have one), and each
     // problem once the document has more than one.
@@ -6676,15 +7606,20 @@ export function CasApp() {
   }, [commandsOpen, menu, wizard, finance, catalog, confirm, error, warning, sliderPrompt, palette, palettePrefs, buildCommands]);
 
   /** A document from the handheld: into My Documents/Handheld, linked so Save writes it back. */
-  const openFromHandheld = async (devPath: string, bytes: Uint8Array) => {
-    const path = files.join(files.join(files.ROOT, "Handheld"), devPath.replace(/^\/+/, ""));
+  const openFromHandheld = async (devPath: string, bytes: Uint8Array, date?: number) => {
+    let path = files.join(files.join(files.ROOT, "Handheld"), devPath.replace(/^\/+/, ""));
+    // A document of the student's own with that name stays; the handheld's goes beside it, or where its copy already is.
+    if ((await files.getFile(path))?.calc !== devPath) {
+      const copy = (await files.all()).find((r) => r.calc === devPath);
+      path = copy?.path ?? files.join(files.parentOf(path), await files.freeName(files.parentOf(path), files.nameOf(path)));
+    }
     if (!current.current.isScratch && current.current.openPath === path) {
       toast("That document is already open.");
       return;
     }
     const there = await files.getFile(path);
-    if (there?.calcPending) toast("Opened your copy: it has changes that aren't on the handheld yet. Save to send them.");
-    else await files.put({ path, type: "file", bytes, size: bytes.length, modified: Date.now(), calc: devPath, ...(there?.disk ? { disk: there.disk } : {}) });
+    if (there && (there.calcPending || there.edited)) toast(`Opened your copy: it has changes that aren't on the handheld${there.disk === "no" ? "" : " yet. Save to send them"}.`);
+    else await files.replaceBytes(path, bytes, devPath, date);
     await refreshFiles();
     await openFile(path);
   };
@@ -6693,10 +7628,10 @@ export function CasApp() {
     await addFiles(files.ROOT, [new File([bytes as BlobPart], name)]);
     await refreshFiles();
   };
-  const currentOutgoing = (): Outgoing | null => {
+  const currentOutgoing = async (): Promise<Outgoing | null> => {
     if (view !== "doc") return null;
-    const r = exportTns(doc, settings, engineDefs());
-    return { name: isScratch ? "Scratchpad" : doc.title, bytes: r.bytes, warn: droppedMessage(r) };
+    const r = await exportDocument(doc, settings, engineDefs());
+    return { name: isScratch ? "Scratchpad" : doc.title, bytes: r.bytes, warn: droppedMessage(r), ...(!isScratch && openPath && !dirty ? { path: openPath } : {}) };
   };
   const dialogNow = (): AgentDialog | null => {
     if (confirm) return { kind: "message", title: confirm.title, lines: confirm.lines, ...(confirm.buttons ? { buttons: confirm.buttons.map((b) => b.label) } : {}) };
@@ -6725,11 +7660,11 @@ export function CasApp() {
       dirty,
       settings,
       engine: status,
-      busy: busy.current,
+      busy: busy.current > 0 || waiting.current.size > 0,
       dialog: dialogNow(),
       menu: menu?.items ?? null,
       // The pages' own copies of their curves (g12f1_) are plumbing, not the student's variables.
-      variables: [...new Set((engine.current?.saved ?? []).filter((d) => !/^g\d+[frxyd]\d+_/.test(d)))],
+      variables: [...new Set((engine.current?.saved ?? []).filter((d) => !/^g\d+[frxyd]\d+_/.test(d)).map((d) => statNames(d)?.own.join(", ") ?? d))],
       files: fileList.map((f) => ({ path: f.path, type: f.type, size: f.size })),
       python: { status: py.status, prompt: py.prompt },
       geoValues: geoEnv,
@@ -6753,6 +7688,8 @@ export function CasApp() {
     save: async (name, folder) => {
       if (folder) saveFolder.current = files.join(files.ROOT, folder);
       if (name) return wizardDone(`saveas:${name}`);
+      // A document never saved asks for its name; that's the student's to answer, not something to wait for here.
+      if (!current.current.openPath || current.current.isScratch) return void saveDocument();
       if (!(await saveDocument())) throw new Error("The browser couldn't save the document (its storage may be full); ask the student to free some space or download it instead.");
     },
     discard: () => {
@@ -6811,8 +7748,17 @@ export function CasApp() {
       void recalcLists(next);
       return null;
     },
+    asOneStep: async (work) => {
+      const id = page?.id ?? -1;
+      const top = undo.current.get(id)?.past.at(-1);
+      try {
+        await work();
+      } finally {
+        joinSteps(undo.current, id, top);
+      }
+    },
     setPython: (source) => setPython((p) => ({ ...p, source })),
-    setGeometry: (fn) => setGeo(fn),
+    setGeometry: page?.kind === "graphs" ? setGraphGeo : setGeo,
     writeNotes: async (paragraphs, replace) => {
       if (page?.kind !== "notes") return "The active page isn't Notes.";
       const paras: NotesRun[][] = [];
@@ -6883,7 +7829,7 @@ export function CasApp() {
       const d = latestDoc.current;
       const p = d.pages[d.active];
       analyzed.current = null;
-      if (p?.kind === "graphs") await runGraphEffect(p, { analyze: spec });
+      if (p?.kind === "graphs") await runGraphEffect(p, spec.type === "dydx" ? { slope: { fn: spec.fn, x: spec.x } } : { analyze: spec });
       return analyzed.current;
     },
     select: (t) => {
@@ -6900,6 +7846,8 @@ export function CasApp() {
         if (!objs) return "Objects are selected on a Geometry page, or in a Graphs page's construction.";
         const missing = t.objects.find((id) => !objs.some((o) => o.id === id));
         if (missing) return `There's no object ${missing}. Objects: ${objs.map((o) => o.id).join(", ") || "none"}.`;
+        const hidden = p?.kind === "graphs" && showsPlane(p) ? t.objects.find((id) => offPlane(objs).has(id)) : undefined;
+        if (hidden) return `${hidden} is on the graph, which Plane Geometry hides. Go back with View ▸ Graphing to select it.`;
         const ids = t.objects;
         if (p?.kind === "graphs") {
           if (ids.length !== 1) return "A Graphs page selects one object at a time.";
@@ -7048,8 +7996,13 @@ export function CasApp() {
    * The angle the top bar shows: a Graphs page's Graphing Angle and a Geometry page's Geometry
    * Angle (Degree unless changed) when they aren't Auto, else the document's. Checked on a real
    * CX II CAS: a new Geometry page in a Radian document shows DEG, and RAD once its angle is Auto.
+   * With an opened file's analytic window showing it's the Graphing Angle, as on a Graphs page, whose
+   * Plane Geometry view has the Geometry Angle. A graph's split-screen table is in the document's, and
+   * so is the top bar while it has the keys.
    */
-  const ownAngle = page?.kind === "geometry" ? (page.gsettings?.geoAngle ?? "Degree") : page?.kind === "graphs" ? page.gsettings?.graphAngle : undefined;
+  const inPlane = page?.kind === "geometry" ? !(page.unit && page.analytic) : page?.kind === "graphs" && page.view === "plane" && page.hideAnalytic !== false;
+  const inTable = page?.kind === "graphs" && page.table && page.tableFocus;
+  const ownAngle = (page?.kind === "graphs" || page?.kind === "geometry") && !inTable ? (inPlane ? (page.gsettings?.geoAngle ?? "Degree") : page.gsettings?.graphAngle) : undefined;
   const shownAngle = ({ Radian: "RAD", Degree: "DEG", Gradian: "GRAD" } as const)[ownAngle ?? ""] ?? (settings.angle === "rad" ? "RAD" : settings.angle === "deg" ? "DEG" : "GRAD");
   const infoDirty = !isScratch && dirty;
   const infoSaved = !isScratch && Boolean(openPath);
@@ -7131,12 +8084,13 @@ export function CasApp() {
     },
     onPanel: (p) => {
       hap("light");
-      setMenu({ items: p.items, state: openMenu(p.cols) });
+      const open = () => setMenu({ items: p.items, state: openMenu(p.cols) });
+      if (asked || !hold(open)) open();
     },
     onOpen: (o) => {
       hap("light");
-      if (o.open === "templates") setPalette(0);
-      else setCatalog(openCatalog(o.tab));
+      const open = () => (o.open === "templates" ? setPalette(0) : setCatalog(openCatalog(o.tab)));
+      if (asked || !hold(open)) open();
     },
     layout: setup.keypad,
   };
@@ -7161,6 +8115,7 @@ export function CasApp() {
               connect: pickHandheld,
               disconnect: disconnectHandheld,
               openDoc: openFromHandheld,
+              openPaths: () => [current.current.isScratch ? null : current.current.openPath, pref<Cached | null>("current", null)?.path].filter((p) => p != null),
               copyDoc: copyFromHandheld,
               outgoing: currentOutgoing,
             },
@@ -7323,24 +8278,31 @@ export function CasApp() {
             {layout === "rail" && <ChromeButton name="Menu" icon={MenuIcon} onClick={() => setDrawer(true)} aria-expanded={drawer} />}
             {who(true)}
             {/* Moves aside with the calculator when a panel docks, on the same spring. */}
-            <motion.div layout="position" layoutDependency={layoutKey} transition={LAYOUT_SPRING} className="ml-auto flex items-center gap-1">
+            <motion.div layout="position" layoutDependency={layoutKey} transition={LAYOUT_SPRING} className="ml-auto flex min-w-0 items-center gap-1">
               {PTT && <PttPill test={PTT} />}
               {(layout === "studio" || layout === "split") && icons({ size: narrow ? 24 : 26 })}
               {layout === "graphite" && !narrow && share({ side: "bottom" })}
               {layout === "paper" && (
                 <>
                   {share({ side: "bottom", iconOnly: narrow })}
-                  {!narrow && profilesEl({ label: "full" })}
-                  {!narrow && <SettingsButton label onClick={() => setSettingsOpen(true)} />}
+                  {profilesEl({ label: narrow ? "icon" : "full" })}
+                  <SettingsButton label={!narrow} onClick={() => setSettingsOpen(true)} />
                   {more({ label: !narrow })}
                 </>
               )}
               {(layout === "studio" || layout === "split" || layout === "deck") && (
                 <>
                   <span aria-hidden className="mx-1 h-5 w-px bg-white/[0.1] max-lg:hidden" />
-                  <span className="max-lg:hidden">{profilesEl({})}</span>
+                  {profilesEl({})}
                   <SettingsButton onClick={() => setSettingsOpen(true)} />
                   {more({})}
+                </>
+              )}
+              {/* Below their bar's or dock's width, the header holds what those did; ⋯ is with Share, under the screen. */}
+              {narrow && (layout === "graphite" || layout === "dock") && (
+                <>
+                  {profilesEl({})}
+                  <SettingsButton onClick={() => setSettingsOpen(true)} />
                 </>
               )}
             </motion.div>
@@ -7373,7 +8335,7 @@ export function CasApp() {
         {/* Desk: every action in one labelled toolbar, before the work. */}
         {layout === "desk" && narrow && <div className="mb-2 overflow-x-auto">{deskToolbar}</div>}
         {/* Paper on a phone: the add-ons as folder tabs over the screen. */}
-        {layout === "paper" && narrow && !PTT && <PaperTabs addons={addons} isOpen={addonOpen} onToggle={toggleAddon} row />}
+        {layout === "paper" && narrow && !PTT && <PaperTabs addons={addons} isOpen={addonOpen} onToggle={toggleAddon} onBrowse={() => setAddonsOpen(true)} row />}
         </>
       {layout === "split" && narrow && (
         <div ref={phoneTabs} className="mb-2">
@@ -7460,8 +8422,9 @@ export function CasApp() {
           {/* The screen fills the width, but no taller than the window leaves room for.
               Over the keypad (phones), it stays pinned under the nav while the keys
               scroll beneath it, except on a phone on its side, where it would fill the window. */}
-          {/* The screen and its strip as one column (on a phone, just one after the other, so the screen still pins). */}
-          <div className={cn("max-lg:contents lg:flex lg:min-w-0 lg:flex-col lg:gap-2 sideways:flex sideways:shrink-0 sideways:flex-col", layout === "deck" ? "lg:w-full" : "lg:max-w-[calc(var(--cas-h)*4/3)] lg:flex-1")}>
+          {/* The screen and its strip as one column (on a phone, just one after the other, so the screen still pins;
+              on its side, as wide as the screen, or a long row of add-ons would squeeze the keypad). */}
+          <div className={cn("max-lg:contents lg:flex lg:min-w-0 lg:flex-col lg:gap-2 sideways:flex sideways:w-[calc(var(--cas-h)*4/3)] sideways:shrink-0 sideways:flex-col", layout === "deck" ? "lg:w-full" : "lg:max-w-[calc(var(--cas-h)*4/3)] lg:flex-1")}>
           <div
             ref={screenBox}
             data-cas-screen
@@ -7490,7 +8453,7 @@ export function CasApp() {
                 }
               }}
               angle={view === "doc" ? shownAngle : settings.angle === "rad" ? "RAD" : settings.angle === "deg" ? "DEG" : "GRAD"}
-              onSelectPage={(u) => setDoc((d) => ({ ...d, active: units(d)[u]?.pages[0] ?? d.active }))}
+              onSelectPage={(u) => showPage(units(doc)[u]?.pages[0] ?? doc.active)}
               // A page with its own angle setting keeps it: the click changes only the document's.
               onToggleAngle={view === "doc" && ownAngle && ownAngle !== "Auto" ? undefined : () => {
                 const next: Settings = { ...settings, angle: settings.angle === "rad" ? "deg" : settings.angle === "deg" ? "grad" : "rad" };
@@ -7504,7 +8467,9 @@ export function CasApp() {
                     <WizardDialog
                       state={wizard}
                       onFocus={(i) => setWizard((w) => (w ? { ...w, focus: i, fresh: true, list: null } : w))}
-                      onOk={() => handleKey({ k: "enter" })}
+                      // From the first field, so OK isn't taken for the button the keys are on.
+                      onOk={() => wizardKey({ ...wizard, focus: 0 }, { k: "enter" })}
+                      onAside={() => setWizard((w) => (w ? openAside({ ...w, focus: w.wizard.fields.length }) : w))}
                       onCancel={() => setWizard(null)}
                       onArrow={(i) =>
                         setWizard((w) => (w ? (wizardKeyPress({ ...w, focus: i, list: null }, { k: "right" }).state ?? w) : w))
@@ -7513,14 +8478,15 @@ export function CasApp() {
                       onHighlight={(i) => setWizard((w) => (w?.list ? { ...w, list: { ...w.list, sel: i } } : w))}
                       onCloseList={() => setWizard((w) => (w ? { ...w, list: null } : w))}
                       onButton={(i) => {
-                        wizard.wizard.resolve?.({ button: i, values: wizard.values });
                         setWizard(null);
+                        wizard.wizard.resolve?.({ button: i, values: wizard.values });
                       }}
                     />
                   )}
                   {finance && (
                     <FinanceSolver
                       state={finance}
+                      digits={settings.digits}
                       onFocus={(i) => setFinance((f) => (f ? { ...f, focus: i, fresh: true, list: null } : f))}
                       onOpenList={() => setFinance((f) => (f ? (financeKeyPress({ ...f, focus: 7, list: null }, { k: "right" }).state ?? f) : f))}
                       onPick={(i) => setFinance((f) => (f ? financePick(f, i) : f))}
@@ -7606,10 +8572,10 @@ export function CasApp() {
                 />
               )}
               {view === "doc" && sorter !== null && (
-                <PageSorter doc={doc} sel={sorter} names={PAGE_APPS} onPick={(i, open) => (open ? (setDoc((d) => ({ ...d, active: i })), setSorter(null)) : setSorter(i))} />
+                <PageSorter doc={doc} sel={sorter} names={PAGE_APPS} onPick={(i, open) => (open ? (showPage(i), setSorter(null)) : setSorter(i))} />
               )}
               {view === "doc" && sorter === null && (
-              <LayoutFrame doc={doc} renderOther={renderOther} splitting={splitting} onFocus={(id) => setDoc((d) => ({ ...d, active: Math.max(0, d.pages.findIndex((p) => p.id === id)) }))} onEmpty={askRegion}>
+              <LayoutFrame doc={doc} renderOther={renderOther} splitting={splitting} onFocus={(id) => showPage(Math.max(0, doc.pages.findIndex((p) => p.id === id)))} onEmpty={askRegion}>
               {view === "doc" && page?.kind === "lists" && !page.table && (
                 <ListsApp
                   page={page}
@@ -7621,7 +8587,7 @@ export function CasApp() {
                 <FunctionTable
                   state={page.table}
                   fns={tableFnsOf(page)}
-                  giac={engine.current?.giac ?? null}
+                  giac={engine.current?.giacIn(settings.angle) ?? null}
                   ready={engineReady}
                   onLine={onTableLine}
                   className="absolute inset-0"
@@ -7654,6 +8620,8 @@ export function CasApp() {
                   toGiac={(text) => translate(parse(text), settings).giac}
                   onAxis={(axis) => runAction({ kind: "app", id: `dsAxis:${axis}` })}
                   onPage={setData}
+                  // The page's own tidying after a change (a list dropped for another) is part of that change, not a step to undo.
+                  onTidy={(fn) => updatePage(page.id, (p) => (p.kind === "datastats" ? { ...fn(p), xml: undefined } : p))}
                   onData={(changes) => void dataDragged(changes)}
                   onWindow={(w) => (dataWindow.current = w)}
                   onInfo={(info) => (dataInfo.current = info)}
@@ -7666,16 +8634,29 @@ export function CasApp() {
               )}
               {view === "doc" && page?.kind === "geometry" && (
                 <GeometryApp
-                  page={page}
+                  page={withDigits(page, settings)}
                   highlights={pageHighlights}
                   onChange={setGeo}
                   onError={setError}
                   onAsk={askGeoAmount}
                   env={geoEnv}
+                  angle={settings.angle}
                   onConditions={geoConditions}
                   pointer={geoPointer}
                   onCtxMenu={() => handleKey({ k: "ctxmenu" })}
                   {...sliderProps(setGeoSlider, page.sliders)}
+                />
+              )}
+              {view === "doc" && (page?.kind === "graphs" || page?.kind === "geometry") && page.image && page.imageSel && (
+                <PictureFrame
+                  image={page.image}
+                  // Under a Graphs page's top rule.
+                  top={page.kind === "graphs" ? "top-[0.6cqw]" : "top-0"}
+                  onMove={(to) => {
+                    const moved = <P extends GraphsPage | GeometryPage>(p: P): P => (to ? { ...p, image: p.image && { ...p.image, ...to } } : { ...p, imageSel: undefined });
+                    setGraphs(moved);
+                    setGeo(moved);
+                  }}
                 />
               )}
               {view === "doc" && page?.kind === "unsupported" && <UnsupportedApp page={page} />}
@@ -7731,7 +8712,8 @@ export function CasApp() {
               {view === "doc" && page?.kind === "graphs" && page.view === "3d" && (
                 <Graph3D
                   page={page}
-                  giac={engine.current?.giac ?? null}
+                  giac={engine.current?.giacIn(graphAngleOf(page, settings.angle)) ?? null}
+                  functions={definedFunctions(engine.current?.saved ?? [])}
                   ready={engineReady}
                   onTurn={(across, up) => setGraphs((g) => turn3d(g, across, up))}
                   {...sliderProps(setSlider, page.sliders)}
@@ -7743,18 +8725,28 @@ export function CasApp() {
               )}
               {view === "doc" && page?.kind === "graphs" && page.view !== "3d" && (
                 <GraphsApp
-                  page={page}
+                  page={graphShown(conditionedGraph(withDigits(page, settings)))}
+                  frame={planeFrame(page)}
                   highlights={pageHighlights}
                   tableFns={page.table ? tableFnsOf(page) : undefined}
                   onTableLine={onTableLine}
-                  giac={engine.current?.giac ?? null}
+                  tableGiac={engine.current?.giacIn(settings.angle) ?? null}
+                  giac={engine.current?.giacIn(graphAngleOf(page, settings.angle)) ?? null}
                   ready={engineReady}
                   onSamples={(s) => (samples.current = s)}
                   onPoints={(p) => (fitPoints.current = p)}
-                  onWindow={(window) => setGraphs((g) => ({ ...g, window }))}
+                  onLists={() => (engine.current ? defineLists(engine.current, page, settings) : Promise.resolve(false))}
+                  onFamilies={(families) => updatePage(page.id, (g) => (g.kind === "graphs" ? { ...g, families } : g))}
+                  onFollow={(giac, cancelled) =>
+                    void followMarks(giac, page, settings.mode === "approx", conicDecimal(page, settings)).then((now) => {
+                      if (!cancelled() && now.size) updatePage(page.id, (g) => (g.kind === "graphs" ? { ...g, marks: g.marks.map((m) => now.get(m) ?? m) } : g));
+                    })
+                  }
+                  onWindow={(window) => setGraphs((g) => withShownWindow(g, window))}
                   onToolX={onToolX}
                   onTraceStops={onTraceStops}
-                  onPick={(o) => setGraphs((g) => clickObj(g, o))}
+                  // A click off what's drawn lets that go too.
+                  onPick={(o) => setGraphs((g) => ({ ...clickObj(g, o), ...(g.geo?.sel ? { geo: { ...g.geo, sel: null } } : {}) }))}
                   onHover={(t) => (graphHover.current = t)}
                   onContext={(t) => {
                     graphHover.current = t;
@@ -7762,7 +8754,7 @@ export function CasApp() {
                   }}
                   onTextMove={(i, x, y) => setGraphs((g) => ({ ...g, texts: (g.texts ?? []).map((t, k) => (k === i ? { ...t, x, y } : t)) }))}
                   onShape={(n, text) => void runGraphEffect(page, { define: { n, text } })}
-                  degrees={settings.angle === "deg"}
+                  degrees={graphAngleOf(page, settings.angle) !== "rad"}
                   onMathDraw={(pts) => {
                     const rel = recognise(pts, page.window.xmax - page.window.xmin);
                     if (!rel) return;
@@ -7779,13 +8771,8 @@ export function CasApp() {
                         : g,
                     )
                   }
-                  onConfirm={(x) => {
-                    // Set the bound where the click landed, then confirm it as Enter does.
-                    if (page.tool?.kind !== "bounds") return;
-                    const { page: next, effect } = graphKey({ ...page, tool: { ...page.tool, x } }, { k: "enter" });
-                    setGraphs(() => next);
-                    if (effect) void runGraphEffect(next, effect);
-                  }}
+                  onConfirm={confirmTool}
+                  onPlace={(x, y, done) => setGraphs((g) => ({ ...placeValue(g, x, y), ...(done ? { placing: undefined } : {}) }))}
                   onEditFn={(n) => setGraphs((g) => openEntry(g, n))}
                   onEditRel={(n) => setGraphs((g) => openRelation(g, n))}
                   onEditPar={(n, polar) => setGraphs((g) => (polar ? openPolar(g, settings.angle === "deg", n) : openParametric(g, settings.angle === "deg", n)))}
@@ -7812,20 +8799,26 @@ export function CasApp() {
                   onSelect={(a, b) => setGraphs((g) => ({ ...g, edit: selectBetween(g.edit, a, b) }))}
                 />
               )}
-              {view === "doc" && page?.kind === "graphs" && page.view !== "3d" && !page.table && (page.geo?.objects.length || page.geo?.tool) ? (
+              {view === "doc" && page?.kind === "graphs" && page.view !== "3d" && !page.table && (page.geo?.objects.length || page.geo?.tool || planeFrame(page)) ? (
                 <GeometryApp
                   key={`graphgeo${page.id}`}
-                  page={geoOfGraph(page)}
+                  page={geoOfGraph(withDigits(page, settings))}
+                  angle={settings.angle}
                   env={{ ...geoEnv, ...Object.fromEntries((page.sliders ?? []).map((sl) => [sl.name, sl.value])) }}
                   overlay={{
-                    view: { x: (page.window.xmin + page.window.xmax) / 2, y: (page.window.ymin + page.window.ymax) / 2, w: page.window.xmax - page.window.xmin },
+                    ...graphSurfaces(page),
+                    idle: !page.tool && !page.zoomBox && !page.mathDraw,
+                    onZoom: (about, out) => setGraphs((g) => withShownWindow(g, wheelZoom(shownWindow(g), about.x, about.y, out))),
                     onView: (v) =>
                       setGraphs((g) => {
+                        if (g.view === "plane") return { ...g, plane: { ...g.plane, ...v } };
                         const dy = v.y - (g.window.ymin + g.window.ymax) / 2;
                         return { ...g, window: { ...g.window, xmin: v.x - v.w / 2, xmax: v.x + v.w / 2, ymin: g.window.ymin + dy, ymax: g.window.ymax + dy } };
                       }),
                   }}
                   onChange={setGraphGeo}
+                  pointer={geoPointer}
+                  onCtxMenu={() => handleKey({ k: "ctxmenu" })}
                   onError={setError}
                   onAsk={askGeoAmount}
                 />
@@ -7835,6 +8828,11 @@ export function CasApp() {
               {status === "loading" && (
                 <Notice>
                   <TextShimmer className="text-casLabel">Loading</TextShimmer>
+                </Notice>
+              )}
+              {long && status !== "loading" && !asked && (
+                <Notice>
+                  <TextShimmer className="text-casLabel">Working. Esc stops it</TextShimmer>
                 </Notice>
               )}
               {status === "failed" && (
@@ -7944,7 +8942,8 @@ export function CasApp() {
       {/* Paper: the add-ons' index tabs on the device's right edge, and the page an add-on pulls out from behind it. */}
       {layout === "paper" && !narrow && (
         <>
-          <div ref={setSlotEl} className="pointer-events-none absolute top-5 bottom-5 left-full -z-10 -ml-4 w-[340px]" />
+          {/* Put away, the page waits behind the device rather than past the window's edge, where it would scroll sideways. */}
+          <motion.div ref={setSlotEl} initial={false} animate={{ x: slotShown ? 0 : -324 }} transition={LAYOUT_SPRING} className="pointer-events-none absolute top-5 bottom-5 left-full -z-10 -ml-4 w-[340px]" />
           {!PTT && (
             <motion.div animate={{ x: slotShown ? 324 : 0 }} transition={LAYOUT_SPRING} className="absolute top-12 left-full -z-20">
               <PaperTabs addons={addons} isOpen={addonOpen} onToggle={toggleAddon} onBrowse={() => setAddonsOpen(true)} />
@@ -8026,7 +9025,7 @@ export function CasApp() {
         )}
       </AnimatePresence>
       {/* A phone's add-ons: a sheet over the keypad (Studio, Deck), or Split's page under its tabs. */}
-      {narrow && <div ref={setSlotEl} className={cn("pointer-events-none fixed inset-x-0 bottom-0", layout === "split" ? "z-30" : "z-40")} style={{ top: slotTop }} />}
+      {narrow && <div ref={setSlotEl} className={cn("pointer-events-none fixed inset-x-0 bottom-0", layout === "split" ? "z-30" : "z-40")} style={slotPlace} />}
       <input
         ref={imageInput}
         type="file"
@@ -8036,10 +9035,19 @@ export function CasApp() {
           const f = e.target.files?.[0];
           e.target.value = "";
           if (!f) return;
-          shrinkImage(f)
+          const behind = page?.kind === "graphs" || page?.kind === "geometry";
+          (behind ? shrinkImage(f, PAGE_SIDE, true) : shrinkImage(f))
             .then(({ src, aspect }) => {
-              // The screen is 4:3; the page's height is about three quarters of its width.
-              setData((p) => ({ ...p, image: { src, ...placeImage(aspect, 0.7) }, imageSel: true }));
+              if (!page) return;
+              // As tall as it should be for this page, which a Page Layout makes narrower or lower.
+              const pageAspect = pageShape(geometryRegion(doc.groups, page.id));
+              if (behind) {
+                const { aspect: _, ...at } = placeImage(aspect, pageAspect);
+                const image = { src, ...at, h: (at.w * aspect) / pageAspect };
+                setGraphs((p) => ({ ...p, image, imageSel: true, tool: null, editing: null }));
+                setGeo((p) => ({ ...p, image, imageSel: true, tool: null, mode: null, sel: null }));
+              }
+              setData((p) => ({ ...p, image: { src, ...placeImage(aspect, pageAspect), page: true }, imageSel: true }));
               say("Image inserted and selected: the arrows move it, plus and minus size it, Esc lets it go.");
             })
             .catch((err: Error) => setError(`Error: Couldn't insert the image: ${err.message}`));
@@ -8099,7 +9107,20 @@ export function CasApp() {
         if (on) go?.();
       }}
     />
-    <SettingsPanel open={settingsOpen} onOpenChange={setSettingsOpen} setup={setup} onChange={applySetup} extraShortcuts={settingsOpen ? ext.shortcuts() : []} theme={theme} onPickTheme={pickTheme} />
+    <SettingsPanel
+      open={settingsOpen}
+      onOpenChange={(o) => {
+        setSettingsOpen(o);
+        if (!o) setAtBackup(false);
+      }}
+      onDownloadBackup={downloadBackup}
+      atBackup={atBackup}
+      setup={setup}
+      onChange={applySetup}
+      extraShortcuts={settingsOpen ? ext.shortcuts() : []}
+      theme={theme}
+      onPickTheme={pickTheme}
+    />
     <ChangelogPanel
       open={changelog !== null}
       onOpenChange={(o) => !o && setChangelog(null)}
@@ -8226,9 +9247,9 @@ function pageTakesEsc(page: Page | undefined, py: { status: PyStatus; canvas: Dr
     case "calculator":
       return page.sel !== null;
     case "graphs":
-      return Boolean(page.table && page.tableFocus) || page.tool !== null || page.editing !== null || page.pick !== undefined || Boolean(page.geo?.tool || page.geo?.sel || page.geo?.mode || page.zoomBox || page.mathDraw || page.pathPlot || page.selected || (page.view === "3d" && page.view3d?.mode));
+      return Boolean(page.table && page.tableFocus) || page.tool !== null || page.editing !== null || page.pick !== undefined || Boolean(page.geo?.tool || page.geo?.sel || page.geo?.mode || page.zoomBox || page.mathDraw || page.pathPlot || page.selected || page.imageSel || page.placing || (page.view === "3d" && page.view3d?.mode));
     case "geometry":
-      return Boolean(page.tool || page.sel || page.mode || page.multi?.length);
+      return Boolean(page.tool || page.sel || page.mode || page.multi?.length || page.imageSel);
     case "datastats":
       return dataTakesEsc(page);
     case "lists":
@@ -8240,10 +9261,12 @@ function pageTakesEsc(page: Page | undefined, py: { status: PyStatus; canvas: Dr
   }
 }
 
-/** A Graphs page's construction as the Geometry view and keys take it: no grid or axes of its own. */
+/** A Graphs page's construction as the Geometry view and keys take it: no grid or axes of its own. Its settings are the page's, and its view, in Plane Geometry, what's shown of the plane. */
 const geoOfGraph = (g: GraphsPage): GeometryPage => ({
   kind: "geometry",
   id: g.id,
+  gsettings: g.gsettings,
+  ...(g.view === "plane" ? { view: g.plane ?? PLANE_VIEW } : {}),
   objects: g.geo?.objects ?? [],
   tool: g.geo?.tool ?? null,
   sel: g.geo?.sel ?? null,
@@ -8252,6 +9275,33 @@ const geoOfGraph = (g: GraphsPage): GeometryPage => ({
   traceErased: g.geo?.traceErased,
   pinned: g.geo?.pinned,
 });
+
+/** The same, with only what the page's view shows: in Plane Geometry, its plane's. */
+const geoShown = (g: GraphsPage): GeometryPage => {
+  const p = geoOfGraph(g);
+  const off = showsPlane(g) ? offPlane(p.objects) : null;
+  return off ? { ...p, objects: p.objects.filter((o) => !off.has(o.id)) } : p;
+};
+
+/** The analytic window's frame, on a Graphs page in Plane Geometry that shows it. */
+const planeFrame = (g: GraphsPage): PlaneFrame | undefined => (g.view === "plane" && !showsPlane(g) ? (g.plane?.frame ?? PLANE_FRAME) : undefined);
+/** What of its two surfaces a Graphs page shows, for what's drawn on them (GeometryApp's overlay). */
+function graphSurfaces(g: GraphsPage) {
+  const { xmin, xmax, ymin, ymax } = g.window;
+  const plane = g.plane ?? PLANE_VIEW;
+  if (g.view !== "plane") return { view: { x: (xmin + xmax) / 2, y: (ymin + ymax) / 2, w: xmax - xmin, h: ymax - ymin }, plane: false, under: plane, pictured: Boolean(g.image) };
+  const frame = planeFrame(g);
+  return { view: { x: plane.x, y: plane.y, w: plane.w }, plane: true, pictured: Boolean(g.image), ...(frame ? { frame: { ...frame, window: g.window } } : {}) };
+}
+/** A Graphs page as its view draws the graph: the range it shows, ticked for the frame it's in, and in Plane Geometry alone without what Analyze Graph marked. */
+function graphShown(g: GraphsPage): GraphsPage {
+  const f = planeFrame(g);
+  if (f) return { ...g, window: framedWindow(g.window, { w: f.xmax - f.xmin, h: f.ymax - f.ymin }) };
+  return showsPlane(g) ? { ...g, window: shownWindow(g), marks: [] } : g;
+}
+/** A Graphs page with the range it shows (shownWindow) changed by a drag or a zoom. */
+const withShownWindow = (g: GraphsPage, window: GraphWindow): GraphsPage =>
+  showsPlane(g) ? { ...g, plane: { ...g.plane, x: (window.xmin + window.xmax) / 2, y: (window.ymin + window.ymax) / 2, w: window.xmax - window.xmin } } : { ...g, window: planeFrame(g) ? withAutoScales(window) : window };
 
 /** Whether a media query matches, kept up to date. */
 function useMedia(query: string): boolean {
@@ -8370,6 +9420,9 @@ const PYTHON_MENU: Menu = [
   menuSub("TI Draw", [py("from ti_draw import *", "from ti_draw import *\n"), menuRule(menuOff("Shape")), menuOff("Control")]),
 ];
 const SHELL_MENU: Menu = [menuApp("Clear History", "pyClear")];
+
+/** The least a phone's sheet of an add-on is given, in px: its header and something under it. */
+const SHEET_MIN = 240;
 
 /**
  * A layout's sizes (screen/layouts.tsx): the screen as tall as the window allows, and no wider than the

@@ -14,23 +14,29 @@
  */
 import { parse } from "../math/ast";
 import { astToRow, chars, rowToLinear, type Row } from "../math/tree";
-import { newId, newPage, type CasDocument, type GraphsPage, type HistoryEntry, type ListsColumn, type Page } from "../state/document";
+import { newId, newPage, type CasDocument, type DataStatsPage, type GeoSettings, type GraphsPage, type HistoryEntry, type ListsColumn, type Page, type PagePicture } from "../state/document";
 import { readNotesCard } from "../notes/tns";
 import { toBase64, type TnsContents } from "./decode";
-import { drawable } from "./picture";
+import { cardBox, drawable, pageShape, seenBox } from "./picture";
 import { pageFunctions, readGeoGrapher, readSliders, regionView, type RawObj } from "./geographer";
 import { geometryRegion } from "./geometry-write";
+import { familySizes } from "../graphs/family";
+import { onItsGraph } from "./marks";
 import { readDataGrapher, type RawDataGrapher } from "./datagrapher";
 import { readDefinition } from "../engine/program";
-import { symAccess } from "./sym";
+import { ownWorking, symAccess, symName, toSymChars } from "./sym";
 import { setRow } from "../math/editor";
 import { fromTiChars, fromTiText, tiConstants } from "./ti-text";
 import { axiomLine } from "./program-text";
 import { WARNINGS, type WarningCode } from "../engine/warnings";
 import { sourceOf } from "../program/model";
 import { LAYOUTS, type PageGroup } from "../state/layout";
+import { DEGREE } from "../geometry/numeric";
 import { DEFAULT_SETTINGS, type Settings } from "../engine/evaluate";
 import { typedNumberShown } from "../lists/sheet";
+import { seqDefinition } from "../graphs/sequence";
+import type { Look3D } from "../graphs/view3d";
+import { translate } from "../engine/translate";
 import { readTiColour } from "./lists-colour";
 import { settingsFields, settingsFrom } from "../state/doc-settings";
 
@@ -221,13 +227,6 @@ export const TI_WIDTH_CQW = 21 / 70;
  */
 const tiChars = fromTiChars;
 
-/**
- * TI's statistics column formula carries a copy of the results for that
- * column (=OneVar(a[],1): CopyVar Stat., Stat3.); here the results are read
- * back from the engine as the column is worked out, so the copy is left off.
- */
-export const statFormula = (f: string) => f.replace(/\s*:\s*CopyVar\s+Stat\.\s*,\s*Stat\d*\.\s*$/i, "");
-
 /** A Lists & Spreadsheet column as the file has it (the widget's tb:column), before it's read. */
 export type RawColumn = {
   type: string;
@@ -254,7 +253,7 @@ export function readColumns(raw: RawColumn[]): { cols: ListsColumn[]; widths?: R
     const capture = col.type === "capture column";
     const captured = capture ? col.formula?.trim().replace(/^=*\s*(?=\S)/, "=") || "" : "";
     // One = in front, as Axiom keeps a column formula (a file that had two still works out).
-    const formula = capture ? "" : statFormula(col.formula?.trim() ?? "").replace(/^=*\s*(?=\S)/, "=");
+    const formula = capture ? "" : (col.formula?.trim() ?? "").replace(/^=*\s*(?=\S)/, "=");
     const cells: string[] = [];
     const values: string[] = [];
     for (const cell of col.cells) {
@@ -426,8 +425,8 @@ export function pythonSource(file: string, files: Map<string, Uint8Array>): stri
   return src ? utf8.decode(src).replace(/\r\n?/g, "\n") : "";
 }
 
-/** One card's page: an app built here, or an "unsupported" page that keeps its XML. */
-function card(c: Element, problem: number, files: Map<string, Uint8Array>, sym: Map<string, SymEntry>, lost: { n: number }): Page {
+/** One card's page: an app built here, or an "unsupported" page that keeps its XML. degree and geo: a degree in the file's Graphing and Geometry Angles. */
+function card(c: Element, problem: number, files: Map<string, Uint8Array>, sym: Map<string, SymEntry>, lost: { n: number; unshown: number }, degree: number, geo: number): Page {
   const w = kids(c, "wdgt")[0];
   const type = w?.getAttribute("type") ?? "";
   if (!w) return { kind: "unsupported", id: newId(), problem, app: "Unknown" };
@@ -473,8 +472,12 @@ function card(c: Element, problem: number, files: Map<string, Uint8Array>, sym: 
     return { kind: "program", id: newId(), problem, name, source, ...(stored ? { stored } : {}) };
   }
   if (type === "TI.PythonShell") return { kind: "pyshell", id: newId(), problem, lines: [], input: "" };
-  if (type === "TI.DataGrapher") return { kind: "datastats", id: newId(), problem, ...readDataGrapher(dataGrapherFields(w)), xml: cardXml(c) };
-  if (type === "TI.GeoGrapher") return geoGrapher(c, w, problem, sym, lost, files);
+  if (type === "TI.DataGrapher") {
+    const picture = first(w, "Image");
+    const image = picture && imageOf(kids(picture, "wdgt")[0], files);
+    return { kind: "datastats", id: newId(), problem, ...readDataGrapher(dataGrapherFields(w)), ...(image ? { image: onPlot(image) } : {}), xml: cardXml(c) };
+  }
+  if (type === "TI.GeoGrapher") return geoGrapher(c, w, problem, sym, lost, files, degree, geo);
   // A Lua program can carry its title (a widget such as the Stopwatch does), which names it better than "Lua program".
   const title = type === "TI.ScriptApp" ? all(w, "mde").find((m) => m.getAttribute("name") === "TITLE")?.textContent?.trim() : undefined;
   const app = title ? `${title} (Lua)` : (APP_NAMES[type] ?? type.replace(/^TI\./, ""));
@@ -485,7 +488,7 @@ function card(c: Element, problem: number, files: Map<string, Uint8Array>, sym: 
 function dataGrapherFields(w: Element): RawDataGrapher {
   const plot = first(w, "DG_PLOT");
   const own = (name: string) => (plot ? kids(plot, name)[0]?.textContent ?? undefined : undefined);
-  const line = plot ? kids(plot, "PlotLine").find((l) => l.getAttribute("type") === "Movable") : undefined;
+  const line = plot ? kids(plot, "PlotLine").find((l) => /^(Movable|UnivarX)$/.test(l.getAttribute("type") ?? "")) : undefined;
   return {
     x: text(w, "XAttr"),
     y: text(w, "YAttr"),
@@ -495,26 +498,30 @@ function dataGrapherFields(w: Element): RawDataGrapher {
     whisker: own("WhiskerType"),
     binWidth: plot ? text(plot, "BinWidth") : undefined,
     binAlignment: plot ? text(plot, "BinAlignment") : undefined,
-    ...(line && own("ShowMoveableLine") === "1" ? { movable: { slope: text(line, "Slope"), intercept: text(line, "Intercept"), lock: text(line, "LockIntercept") } } : {}),
+    ...(line && Number(own("ShowMoveableLine")) > 0 ? { movable: { slope: text(line, "Slope"), intercept: text(line, "Intercept"), lock: text(line, "LockIntercept"), name: text(line, "SymName"), upright: line.getAttribute("type") === "UnivarX" } } : {}),
     elements: plot ? kids(plot, "PlotElement").map((e) => ({ type: text(e, "FunctionType").trim(), expression: text(e, "Expression") })) : [],
   };
 }
 
+/** The picture an Image widget holds, or null. */
+const imageOf = (w: Element | undefined, files: Map<string, Uint8Array>) => (w ? graphsImage(Object.fromEntries(Array.from(w.children).map((k) => [k.localName, k.textContent?.trim() ?? ""])), files) : null);
+/** A picture's box as a Data & Statistics page keeps it: its shape instead of its height. */
+const onPlot = ({ h, ...at }: PagePicture, region?: { w: number; h: number }): NonNullable<DataStatsPage["image"]> => ({ ...at, aspect: (h * pageShape(region)) / at.w, page: true });
+
 /**
- * A Graphs page's picture from its Image widget's fields: the file it names
+ * A page's picture from its Image widget's fields: the file it names
  * (a .BMP, as TI's software writes it) as a data URL the browser can draw, and its box from the
- * ratio fields, fractions of the page (checked on a real CX II CAS: 0.05,
- * 0, 0.89, 1 fills the page's height, a little in from either side). Null
- * when the file isn't in the document or the box is empty.
+ * ratio fields, fractions of the page (seenBox). Null when the file isn't in
+ * the document or the box is empty.
  */
-export function graphsImage(f: Record<string, string>, files: Map<string, Uint8Array>): GraphsPage["image"] | null {
+export function graphsImage(f: Record<string, string>, files: Map<string, Uint8Array>): PagePicture | null {
   const name = f.name ?? "";
   const bytes = files.get(name);
   const [x, y, w, h] = [f.ratiox, f.ratioy, f.ratiow, f.ratioh].map(Number) as [number, number, number, number];
   if (!bytes || !(w > 0) || !(h > 0)) return null;
   // TI's BMPs aren't ones a browser draws (picture.ts): made drawable here, the file itself kept for export.
   const pic = drawable(name, bytes);
-  return { src: `data:${pic.mime};base64,${toBase64(pic.bytes)}`, x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0, w, h };
+  return { src: `data:${pic.mime};base64,${toBase64(pic.bytes)}`, ...seenBox({ x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0, w, h }) };
 }
 
 /**
@@ -522,7 +529,7 @@ export function graphsImage(f: Record<string, string>, files: Map<string, Uint8A
  * has graphs or shows axes, else a Geometry page. Either keeps the card's XML,
  * written back on export until the page is edited.
  */
-function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, SymEntry>, lost: { n: number }, files: Map<string, Uint8Array>): Page {
+function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, SymEntry>, lost: { n: number; unshown: number }, files: Map<string, Uint8Array>, degree: number, geo: number): Page {
   const objs = first(w, "objs");
   // Each child's text by name; a child with children of its own (graphp_e's tmin, axisval's ty) also gives them as parent.child, after it.
   const raw: RawObj[] = objs
@@ -539,9 +546,22 @@ function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, Sy
   // The card's own settings beside its objects (the view's corner vpx/vpy, its scale, mode), as one more object.
   const fig = objs?.parentElement;
   if (fig) raw.push({ type: "fig", fields: Object.fromEntries(Array.from(fig.children).filter((k) => !k.children.length).map((k) => [k.localName, k.textContent?.trim() ?? ""])) });
-  const g = readGeoGrapher(raw);
+  // The problem's system of differential equations, which the card only names: de1, and each y1p, as one more object.
+  const de = sym.get("de1");
+  if (de?.x) raw.push({ type: "system", fields: { x: de.x, ...Object.fromEntries([...sym].filter(([name, e]) => name.endsWith("p") && e.t === "6").map(([name, e]) => [name, e.v])) } });
+  const g = readGeoGrapher(raw, undefined, degree, geo);
   lost.n += g.lost;
+  lost.unshown += g.unshown;
   const xml = cardXml(c);
+  // Sliders are widgets of their own inside the card, on a Graphs or a Geometry page.
+  const sliders = readSliders(
+    kids(w, "wdgt")
+      .filter((s) => s.getAttribute("type") === "Slider")
+      .map((s) => Object.fromEntries(Array.from(s.children).map((k) => [k.localName, k.textContent?.trim() ?? ""]))),
+  );
+  // A picture behind the page (Insert ▸ Image) is a widget of its own too; its file stays in the document for export.
+  const picture = kids(w, "wdgt").find((s) => s.getAttribute("type") === "Image");
+  const image = imageOf(picture, files);
   if (g.app === "geometry")
     return {
       kind: "geometry",
@@ -549,10 +569,16 @@ function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, Sy
       problem,
       objects: g.objects,
       // A plane Geometry page's axes are its analytic window.
-      ...(g.axes ? { analytic: true } : {}),
+      ...(g.pageAxes ? { axes: true } : g.axes ? { analytic: true } : {}),
       grid: g.grid,
+      // The window as the file has it, its grid inside it; hidden, it keeps what's in it for when it's shown.
+      ...(g.unit
+        ? { analytic: g.axes, unit: g.unit, window: g.window, grid: false, ...(g.grid ? { gsettings: { grid: g.gridLines ? ("line" as const) : ("dot" as const) } } : {}), ...(g.hideEndValues ? { hideEndValues: true } : {}) }
+        : {}),
       view: g.view,
       ...(g.texts.length ? { texts: g.texts } : {}),
+      ...(sliders.length ? { sliders } : {}),
+      ...(image ? { image } : {}),
       ...(xml ? { xml } : {}),
     };
   const page = newPage("graphs", problem);
@@ -562,9 +588,20 @@ function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, Sy
     const e = sym.get(name);
     return e && e.t === "6" && e.p === "x" && e.v.trim() ? e.v : undefined;
   };
-  for (const f of pageFunctions(g.functions, typed)) {
+  // Set Conditions' expressions, for the engine too.
+  const forEngine = (t: string | undefined) => {
+    if (!t) return undefined;
+    const text = fromTiMath(t);
+    try {
+      return { text, giac: translate(parse(text), DEFAULT_SETTINGS).giac };
+    } catch {
+      return undefined;
+    }
+  };
+  for (const { cond, ...f } of pageFunctions(g.functions, typed)) {
     const text = fromTiMath(f.text);
-    page.functions.push({ ...f, text, row: mathRow(text) });
+    const [condition, line, fill] = [cond?.show, cond?.line, cond?.fill].map(forEngine);
+    page.functions.push({ ...f, text, row: mathRow(text), ...(condition ? { condition } : {}), ...(line ? { line } : {}), ...(fill ? { fill } : {}) });
   }
   if (g.relations.length) page.relations = g.relations.map((r) => ({ ...r, text: fromTiMath(r.text), row: mathRow(fromTiMath(r.text)) }));
   // Parametric and polar curves keep their own numbers (x1 and r1 both), as the handheld numbers them;
@@ -579,16 +616,51 @@ function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, Sy
       return { ...c, n, x, y, xRow: mathRow(x), yRow: mathRow(y) };
     });
   if (g.scatters.length) page.scatters = g.scatters;
-  // Sliders are widgets of their own inside the Graphs card.
-  const sliders = readSliders(
-    kids(w, "wdgt")
-      .filter((s) => s.getAttribute("type") === "Slider")
-      .map((s) => Object.fromEntries(Array.from(s.children).map((k) => [k.localName, k.textContent?.trim() ?? ""]))),
-  );
+  // Surfaces as typed, from the problem's z1 and xp1, yp1, zp1, where it has them.
+  const typed3d = (name: string, prms: string, text: string) => {
+    const e = sym.get(name);
+    return fromTiMath(e?.t === "6" && e.p === prms && e.v.trim() ? e.v : text);
+  };
+  const look3d = <T extends { look?: Look3D }>(s: T): T => {
+    if (!s.look?.when && !s.look?.by) return s;
+    const { when: typedWhen, by: typedBy, ...look } = s.look;
+    const when = forEngine(typedWhen?.text);
+    const by = Object.fromEntries((["line", "fill", "bottom"] as const).flatMap((k) => [[k, forEngine(typedBy?.[k]?.text)] as const]).filter(([, e]) => e));
+    return { ...s, look: { ...look, ...(when ? { when } : {}), ...(Object.keys(by).length ? { by } : {}) } };
+  };
+  if (g.surfaces.length)
+    page.surfaces = g.surfaces.map((s) => {
+      const text = typed3d(`z${s.n}`, "x,y", s.text);
+      return look3d({ ...s, text, row: mathRow(text) });
+    });
+  if (g.psurfaces.length)
+    page.psurfaces = g.psurfaces.map((s) => {
+      const texts = s.texts.map((t, i) => typed3d(`${"xyz"[i]}p${s.n}`, "t,u", t));
+      return look3d({ ...s, texts, rows: texts.map(mathRow) });
+    });
+  if (g.view3d) page.view3d = g.view3d;
+  if (g.sequences.length)
+    page.sequences = g.sequences.map((s) => {
+      // As typed, from the problem's u1, where it has one (n^2/4 where the card writes ((n^(2))/(4))).
+      const e = sym.get(`u${s.n}`);
+      const rhs = fromTiMath(e?.t === "6" && e.p === "n" && e.v.trim() ? e.v : s.rhs);
+      let depth = s.initValues.length;
+      try {
+        depth = seqDefinition(page.id, s.n, rhs, DEFAULT_SETTINGS).depth;
+      } catch {
+        // A term Axiom can't work out: the page keeps it, undrawn.
+      }
+      return { ...s, rhs, row: mathRow(rhs), init: fromTiMath(s.init), depth };
+    });
+  if (g.customPlots.length) page.customPlots = g.customPlots;
+  if (g.hiddenLabels.length) page.hiddenLabels = g.hiddenLabels;
+  if (Object.keys(g.labelConds).length) page.labelConds = g.labelConds;
+  if (Object.keys(g.axisConds).length) page.axisConds = g.axisConds;
+  page.families = familySizes({ functions: page.functions, families: g.families }, []);
+  page.marks = g.marks.map((m) => (onItsGraph(m, page.functions, degree) ? m : { ...m, gone: true }));
+  if (g.des.length) page.des = g.des.map((d) => ({ ...d, rhs: fromTiMath(d.rhs), row: mathRow(fromTiMath(d.rhs)) }));
+  if (g.deSettings) page.deSettings = g.deSettings;
   if (sliders.length) page.sliders = sliders;
-  // A picture behind the graph (Insert ▸ Image) is a widget of its own too; its file stays in the document for export.
-  const picture = kids(w, "wdgt").find((s) => s.getAttribute("type") === "Image");
-  const image = picture && graphsImage(Object.fromEntries(Array.from(picture.children).map((k) => [k.localName, k.textContent?.trim() ?? ""])), files);
   if (image) page.image = image;
   page.editing = null;
   page.window = g.window;
@@ -597,25 +669,49 @@ function geoGrapher(c: Element, w: Element, problem: number, sym: Map<string, Sy
   if (g.hideEndValues) page.hideEndValues = true;
   if (g.objects.length) page.geo = { objects: g.objects };
   if (g.texts.length) page.texts = g.texts;
-  if (!g.axes && !g.functions.length && !page.functions.length) page.view = "plane";
+  if (g.plane) page.plane = g.plane;
+  // Plane Geometry, its analytic window showing or hidden, and the axes with it.
+  if (g.hideAnalytic !== undefined) Object.assign(page, { view: "plane", hideAnalytic: g.hideAnalytic, ...(g.hideAnalytic ? { axes: false } : {}) });
+  if (g.shown3d) page.view = "3d";
   if (xml) page.xml = xml;
   return page;
 }
 
-/** One of the problem's variables as TI keeps it (sym.ts has the types): t its type, f its flags, p a function's or program's parameters, v its value. */
-export type SymEntry = { t: string; f?: string; p?: string; v: string };
+/** One of the problem's variables as TI keeps it (sym.ts has the types): t its type, f its flags, p a function's or program's parameters, v its value, x how a sequence or a system of differential equations is worked out. */
+export type SymEntry = { t: string; f?: string; p?: string; v: string; x?: string };
+
+/** Whether a variable's flags mark it as the problem's system of differential equations (de1): the page that shows it reads it, and it's no variable to work with. */
+const isSystem = (f: string | null | undefined) => f === "1048576";
+
+/**
+ * The variables with each value that names another ahead of it: a value is
+ * final in the file, so w holding a=1 (or a+1) stays that, whatever a holds,
+ * where storing a first would work a's value into it.
+ */
+function namesFirst(sym: Map<string, SymEntry>): [string, SymEntry][] {
+  const all = [...sym];
+  const names = new Map(all.map(([name, e]) => [name, new Set(["1", "2", "4"].includes(e.t) ? (e.v.replace(/"[^"]*"/g, "").match(/\p{L}[\p{L}\p{N}_]*/gu) ?? []) : [])]));
+  const uses = (x: string, y: string) => x !== y && names.get(x)!.has(y);
+  const left = all.filter(([x]) => all.some(([y]) => uses(x, y)));
+  const out = all.filter((e) => !left.includes(e));
+  const first: [string, SymEntry][] = [];
+  // Among those, one that names another before it.
+  while (left.length) first.push(...left.splice(Math.max(0, left.findIndex(([y]) => !left.some(([x]) => uses(x, y)))), 1));
+  return [...first, ...out];
+}
 
 /**
  * The problem's variables as statements to evaluate. Numbers, expressions,
  * lists, matrices, strings, functions and programs (with their library
- * access) come across; stat.* results and anything else with line breaks
- * don't yet, and are counted so the user can be told.
+ * access) come across, a dotted group's members too (stat.m, stat1.x̄,
+ * tvm.n, a data set's run1.time); anything else with line breaks doesn't,
+ * and is counted so the user can be told.
  */
 export function statements(sym: Map<string, SymEntry>): { run: string[]; skipped: number } {
   const run: string[] = [];
   let skipped = 0;
-  for (const [name, e] of sym) {
-    if (name.includes(".")) continue;
+  for (const [name, e] of namesFirst(sym)) {
+    if (ownWorking(name, e.f) || isSystem(e.f)) continue;
     const lib = e.t === "6" || e.t === "7" ? symAccess(e.f) : "";
     const access = lib ? `${lib} ` : "";
     // Functions and programs written as blocks (Func … EndFunc, Prgm … EndPrgm) come across as their Define.
@@ -659,6 +755,41 @@ export function readSettings(documentXml: string | undefined): Settings {
 }
 
 /**
+ * Graphs & Geometry Settings in Document.xml, one set for every page of the document: each its
+ * value's place in the dialog's list, from 0 (Display Digits: Auto, Float, Float 1–12, Fix 0–12;
+ * the angles: Auto, Radian, Degree, Gradian). All checked on a real CX II CAS.
+ */
+export const GG_TAGS = { digits: "gg_ddig", graphAngle: "gg_graphang", geoAngle: "gg_geomang" } as const;
+export type GgSettings = Record<keyof typeof GG_TAGS, number>;
+/** A new document's: Float 4, Auto and Degree. */
+export const GG_NEW: GgSettings = { digits: 5, graphAngle: 0, geoAngle: 2 };
+const GG_ANGLES = ["Auto", "Radian", "Degree", "Gradian"];
+export const GG_NAMES = { digits: ["Auto", "Float", ...Array.from({ length: 12 }, (_, i) => `Float ${i + 1}`), ...Array.from({ length: 13 }, (_, i) => `Fix ${i}`)], graphAngle: GG_ANGLES, geoAngle: GG_ANGLES.slice(0, 3) } as const;
+
+/** The file's, a new document's where it says nothing. */
+export function ggSettings(documentXml: string | undefined): GgSettings {
+  const read = (k: keyof GgSettings) => {
+    const n = Number(new RegExp(`<${GG_TAGS[k]}>\\s*(\\d+)\\s*</${GG_TAGS[k]}>`).exec(documentXml ?? "")?.[1] ?? NaN);
+    return GG_NAMES[k][n] === undefined ? GG_NEW[k] : n;
+  };
+  return { digits: read("digits"), graphAngle: read("graphAngle"), geoAngle: read("geoAngle") };
+}
+
+/** The same as a page of the document has them, where they aren't what a page has anyway. */
+export function pageGgSettings(documentXml: string | undefined): GeoSettings {
+  const gg = ggSettings(documentXml);
+  return Object.fromEntries(
+    (Object.keys(GG_TAGS) as (keyof GgSettings)[]).flatMap((k) => (gg[k] === GG_NEW[k] ? [] : [[k, GG_NAMES[k][gg[k]]!]])),
+  );
+}
+
+/** What a degree is in a Graphing or Geometry Angle (its place in the list), Auto being the document's. */
+export function degreeIn(settings: Settings, angleAt: number): number {
+  const angle = (["", "rad", "deg", "grad"] as const)[angleAt] || settings.angle;
+  return DEGREE[angle];
+}
+
+/**
  * A card's Page Layout, from its attributes. TI's clay is the layout's number
  * less one, and its apps fill the regions in the card's order (clockwise from
  * the top left). The first divider's place is w1 (a vertical one) or h1 (a
@@ -675,10 +806,11 @@ export function layoutGroup(attr: (name: string) => string | null, slots: number
 
 /**
  * skipped: programs and functions that can't run here; lostObjects: Graphs &
- * Geometry objects that couldn't be brought across; settings: the document's
- * Document Settings, which the document opens with.
+ * Geometry objects that couldn't be brought across; unshown: parts of its
+ * differential equations that Axiom keeps but doesn't show; settings: the
+ * document's Document Settings, which the document opens with.
  */
-export type Imported = { doc: CasDocument; skipped: number; lostObjects: number; settings: Settings };
+export type Imported = { doc: CasDocument; skipped: number; lostObjects: number; unshown: number; settings: Settings };
 
 export function importTns(contents: TnsContents, title: string): Imported {
   const pages: Page[] = [];
@@ -687,7 +819,10 @@ export function importTns(contents: TnsContents, title: string): Imported {
   const problemNames: Record<string, string> = {};
   const tnsProblems: NonNullable<CasDocument["tnsProblems"]> = {};
   let skipped = 0;
-  const lost = { n: 0 };
+  const lost = { n: 0, unshown: 0 };
+  const settings = readSettings(contents.xml.get("Document.xml"));
+  const gg = ggSettings(contents.xml.get("Document.xml"));
+  const [degree, geo] = [degreeIn(settings, gg.graphAngle), degreeIn(settings, gg.geoAngle)];
   const problems = [...contents.xml.keys()]
     .map((k) => /^Problem(\d+)\.xml$/.exec(k))
     .filter((m): m is RegExpExecArray => m !== null)
@@ -699,8 +834,8 @@ export function importTns(contents: TnsContents, title: string): Imported {
     const symEl = first(xml, "sym");
     if (symEl)
       for (const e of kids(symEl, "e")) {
-        const name = text(e, "n");
-        if (name) sym.set(name, { t: e.getAttribute("t") ?? "", f: e.getAttribute("f") ?? undefined, p: first(e, "p")?.textContent ?? undefined, v: fromTiChars(text(e, "v")).replace(/\r/g, "\n") });
+        const name = symName(text(e, "n"));
+        if (name) sym.set(name, { t: e.getAttribute("t") ?? "", f: e.getAttribute("f") ?? undefined, p: first(e, "p")?.textContent ?? undefined, v: fromTiChars(text(e, "v")).replace(/\r/g, "\n"), x: first(e, "x")?.textContent ?? undefined });
       }
     const st = statements(sym);
     skipped += st.skipped;
@@ -709,11 +844,10 @@ export function importTns(contents: TnsContents, title: string): Imported {
     // Rename (in the page sorter) names a problem; unnamed is "".
     const name = root.getAttribute("pbname")?.trim();
     if (name) problemNames[String(n)] = name;
-    // What no page reads is kept to be written back: variables with a dotted name (stat.results,
-    // a data set's run1.temperature) and anything the problem holds besides its variables and
+    // What no page reads is kept to be written back: the handheld's own working (stat.stat, ownWorking), a system of differential equations (de1), and anything the problem holds besides its variables and
     // pages (a Vernier DataQuest page's <controller>: without it TI won't open the file).
     const xmlOf = (el: Element) => new XMLSerializer().serializeToString(el).replaceAll(' xmlns="urn:TI.Problem"', "");
-    const keptSym = symEl ? kids(symEl, "e").filter((e) => text(e, "n").includes(".")).map(xmlOf).join("") : "";
+    const keptSym = symEl ? kids(symEl, "e").filter((e) => ownWorking(text(e, "n"), e.getAttribute("f") ?? undefined) || isSystem(e.getAttribute("f"))).map(xmlOf).join("") : "";
     const extra = Array.from(root.children).filter((k) => k.localName !== "sym" && k.localName !== "card").map(xmlOf).join("");
     // Each other variable's flags and colour, where TI set them: a library's LibPriv strings and
     // matrices keep their access, a graphed function its colour (the statements carry neither).
@@ -721,13 +855,16 @@ export function importTns(contents: TnsContents, title: string): Imported {
     if (symEl)
       for (const e of kids(symEl, "e")) {
         const at: [number, number] = [Number(e.getAttribute("f")) || 0, Number(e.getAttribute("c")) || 0];
-        if (text(e, "n") && !text(e, "n").includes(".") && (at[0] || at[1])) attrs[text(e, "n")] = at;
+        const name = symName(text(e, "n"));
+        if (name && !ownWorking(name, e.getAttribute("f") ?? undefined) && !isSystem(e.getAttribute("f")) && (at[0] || at[1])) attrs[name] = at;
       }
     const hasAttrs = Object.keys(attrs).length > 0;
     // The arbitrary constants the variables hold in TI's own characters (a library's deSolve results), to write back the same.
     const consts = symEl ? tiConstants(kids(symEl, "e").map((e) => text(e, "v")).join("\n")) : [];
+    // What says stat.stat is still the results' own: stat.results as it came.
+    const results = Object.fromEntries([...sym].flatMap(([name, e]) => { const g = /^(.*\.)results$/.exec(name)?.[1]; return g && sym.has(`${g}stat`) ? [[g, toSymChars(e.v)]] : []; }));
     if (keptSym || extra || hasAttrs || consts.length)
-      tnsProblems[String(n)] = { ...(keptSym ? { sym: keptSym } : {}), ...(extra ? { extra } : {}), ...(hasAttrs ? { attrs } : {}), ...(consts.length ? { consts } : {}) };
+      tnsProblems[String(n)] = { ...(keptSym ? { sym: keptSym } : {}), ...(Object.keys(results).length ? { results } : {}), ...(extra ? { extra } : {}), ...(hasAttrs ? { attrs } : {}), ...(consts.length ? { consts } : {}) };
     // Each card's own text, for the pages that keep it (matched by position, so only when the counts agree).
     const cardEls = kids(root, "card");
     const cardTexts = rawCards(contents.xml.get(`Problem${n}.xml`)!);
@@ -736,7 +873,7 @@ export function importTns(contents: TnsContents, title: string): Imported {
       if (text(c, "isDummyCard") === "1") continue;
       const apps = kids(c, "wdgt");
       if (apps.length < 2) {
-        pages.push(card(c, n, contents.files, sym, lost));
+        pages.push(card(c, n, contents.files, sym, lost, degree, geo));
         continue;
       }
       // A page with several apps (Page Layout): each is a page of its own, grouped as the
@@ -746,13 +883,20 @@ export function importTns(contents: TnsContents, title: string): Imported {
         for (const k of Array.from(c.children)) if (k.localName !== "wdgt") single.appendChild(k.cloneNode(true));
         single.appendChild(w.cloneNode(true));
         for (const [a, v] of [["clay", "0"], ["h1", "10000"], ["h2", "10000"], ["w1", "10000"], ["w2", "10000"]]) single.setAttribute(a!, v!);
-        return card(single, n, contents.files, sym, lost);
+        return card(single, n, contents.files, sym, lost, degree, geo);
       });
       pages.push(...here);
       const group = layoutGroup((a) => c.getAttribute(a), here.map((p) => p.id));
       groups.push(group);
       // A Geometry page's view is its region's, not the whole screen's.
       for (const p of here) if (p.kind === "geometry" && p.view) p.view = regionView(p.view, geometryRegion([group], p.id));
+      // Nor is the edge round a picture, nor the shape of a Data & Statistics page's.
+      for (const p of here) if ((p.kind === "geometry" || p.kind === "graphs") && p.image) p.image = { src: p.image.src, ...seenBox(cardBox(p.image), geometryRegion([group], p.id)) };
+        else if (p.kind === "datastats" && p.image) {
+          const r = geometryRegion([group], p.id);
+          const { src, aspect, ...at } = p.image;
+          p.image = onPlot({ src, ...seenBox(cardBox({ ...at, h: (at.w * aspect) / pageShape() }), r) }, r);
+        }
     }
     // A named column whose list TI left out of <sym> (a long one): defined from the column's cells.
     const fromColumns = pages.flatMap((p) =>
@@ -761,9 +905,10 @@ export function importTns(contents: TnsContents, title: string): Imported {
     if (fromColumns.length) pendingSym[String(n)] = [...(pendingSym[String(n)] ?? []), ...fromColumns];
   }
   if (!pages.length) pages.push(newPage("calculator"));
-  const settings = readSettings(contents.xml.get("Document.xml"));
   // A typed number shows in the document's mode (1/2 as 0.5 in Approximate), as the handheld shows it.
   for (const p of pages) if (p.kind === "lists") p.cols = shownInMode(p.cols, settings, p.colModes);
+  const pageSettings = pageGgSettings(contents.xml.get("Document.xml"));
+  if (Object.keys(pageSettings).length) for (const p of pages) if (p.kind === "graphs" || p.kind === "geometry") p.gsettings = { ...p.gsettings, ...pageSettings };
   // The entries no page reads (pictures, compiled Python modules), kept for export.
   // A program's .py is the page's text, unless the editor's text was never stored (its .pyt): then the
   // stored .py differs from what the page shows, and stays to be written back as it came.
@@ -783,6 +928,7 @@ export function importTns(contents: TnsContents, title: string): Imported {
     },
     skipped,
     lostObjects: lost.n,
+    unshown: lost.unshown,
     settings,
   };
 }

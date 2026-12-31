@@ -5,17 +5,23 @@
  * Break go through shared memory, which needs the page cross-origin isolated
  * (vite.config.ts headers, or the service worker public/sw.js on static hosting).
  */
+import type { VarRequest } from "./variables";
+
 export type PyEvent =
   | { type: "out" | "err"; text: string }
   | { type: "draw"; op: string; args: unknown[] }
   | { type: "textAt"; row: number; text: string; align: string }
   | { type: "clearText" }
   | { type: "input"; prompt: string }
+  | { type: "variable"; ask: VarRequest }
   | { type: "done"; id: number; error?: string }
   | { type: "status"; status: PyStatus };
 
 export type PyStatus = "off" | "loading" | "ready" | "running" | "failed";
 export type PyFile = { name: string; source: string };
+
+/** Room for an answer: its state, its length and its text, a long list's too. */
+const ANSWER = 65538;
 
 const KEY_CODES: Record<string, number> = { enter: 1, esc: 2, up: 3, down: 4, left: 5, right: 6, backspace: 7, delete: 7, tab: 8 };
 
@@ -26,7 +32,7 @@ export class PythonRunner {
   status: PyStatus = "off";
   readonly isolated = typeof crossOriginIsolated !== "undefined" && crossOriginIsolated;
   private keys = this.isolated ? new Int32Array(new SharedArrayBuffer(4 * 66)) : null;
-  private input = this.isolated ? new Int32Array(new SharedArrayBuffer(4 * 1026)) : null;
+  private input = this.isolated ? new Int32Array(new SharedArrayBuffer(4 * ANSWER)) : null;
   private interrupt = this.isolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
   on(f: (e: PyEvent) => void) {
@@ -88,10 +94,10 @@ export class PythonRunner {
     Atomics.store(this.keys, 0, w + 1);
   }
 
-  /** Answer the input() the program is waiting on. */
+  /** Answer the input(), or the variable, the program is waiting on. */
   answer(text: string) {
     if (!this.input) return;
-    const codes = Array.from(text.slice(0, 1024), (c) => c.charCodeAt(0));
+    const codes = Array.from(text.slice(0, ANSWER - 2), (c) => c.charCodeAt(0));
     codes.forEach((c, i) => Atomics.store(this.input!, 2 + i, c));
     Atomics.store(this.input, 1, codes.length);
     Atomics.store(this.input, 0, 2);

@@ -31,11 +31,32 @@ function isCondition(x: Ast): boolean {
   return x.k === "not" && isCondition(x.a);
 }
 
-/** The opposite condition, as the handheld writes it: x≠2 for x=2, x=2 or x=3 for x≠2 and x≠3. */
+/** A chain's relations, each with the middle first: 0≤x≤4 is x≥0 and x≤4. */
+const links = (x: Ast): [Ast, Ast] | null =>
+  isRelation(x) && isRelation(x.a) && !isRelation(x.a.a) ? [{ ...x.a, op: MIRROR[x.a.op]!, a: x.a.b, b: x.a.a }, { ...x, a: x.a.b }] : null;
+
+/** Two ends of one thing as the handheld writes them, 0≤x≤4: from 4≥x≥0, 0≤x and x≤4, x>0 and x<4. */
+function interval(x: Ast): Ast {
+  const two = links(x) ?? (x.k === "bin" && x.op === "and" && isRelation(x.a) && isRelation(x.b) ? ([x.a, x.b] as const) : null);
+  if (!two) return x;
+  const from = (r: Ast, m: string): Ast | null => (!isRelation(r) || isRelation(r.a) ? null : print(r.a) === m ? r : print(r.b) === m ? { ...r, op: MIRROR[r.op]!, a: r.b, b: r.a } : null);
+  const [p] = two;
+  for (const m of isRelation(p) ? [p.a, p.b] : []) {
+    if (!Number.isNaN(numericValue(m))) continue;
+    const ends = two.map((r) => from(r, print(m)) as Extract<Ast, { k: "bin" }> | null);
+    const [lo, hi] = [ends.find((r) => r?.op === ">" || r?.op === "≥"), ends.find((r) => r?.op === "<" || r?.op === "≤")];
+    if (lo && hi) return { k: "bin", op: hi.op, a: { k: "bin", op: MIRROR[lo.op]!, a: lo.b, b: m }, b: hi.b };
+  }
+  return x;
+}
+
+/** The opposite condition, as the handheld writes it: x≠2 for x=2, x=2 or x=3 for x≠2 and x≠3, x<0 or x>4 for 0≤x≤4. */
 function opposite(x: Ast): Ast {
   if (isBool(x)) return sym(x.k === "sym" && x.name === "true" ? "false" : "true");
+  const two = links(x);
+  if (two) return { k: "bin", op: "or", a: opposite(two[0]), b: opposite(two[1]) };
   if (x.k === "bin" && x.op in FLIP) return { ...x, op: FLIP[x.op]! };
-  if (x.k === "bin" && (x.op === "and" || x.op === "or")) return { ...x, op: x.op === "and" ? "or" : "and", a: opposite(x.a), b: opposite(x.b) };
+  if (x.k === "bin" && (x.op === "and" || x.op === "or")) return interval({ ...x, op: x.op === "and" ? "or" : "and", a: opposite(x.a), b: opposite(x.b) });
   if (x.k === "not") return x.a;
   if (x.k === "list") return { ...x, items: x.items.map(opposite) };
   if (x.k === "mat") return { ...x, rows: x.rows.map((r) => r.map(opposite)) };
@@ -114,13 +135,14 @@ export async function relationEntry(a: Ast, run: Run): Promise<EvalResult | null
   const decidedTooEarly = (x: Ast): boolean =>
     (isRelation(x) && (x.op === "=" || x.op === "≠")) || (x.k === "bin" && (decidedTooEarly(x.a) || decidedTooEarly(x.b))) || (x.k === "not" && decidedTooEarly(x.a));
   if (lhs.k === "call" && lhs.f === "piecewise" && !decidedTooEarly(parts.c) && !parts.no) return null;
-  const c = await run(print(parts.c));
+  const typed = interval(parts.c);
+  const c = await run(print(typed));
   if (!c.ok) return c;
   if (isBool(c.output, "true")) return again(parts.yes);
   if (isBool(c.output, "false")) return parts.no ? again(parts.no) : answer(sym("undef"));
   if (!isCondition(c.output)) return null;
   if (parts.unknown) return again(parts.unknown);
-  const shown = oriented(parts.c, c.output);
+  const shown = interval(oriented(typed, c.output));
   const yes = await run(print(parts.yes));
   if (!yes.ok) return yes;
   if (!parts.no) return answer({ k: "call", f: "piecewise", args: [yes.output, shown] });

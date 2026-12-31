@@ -6,7 +6,11 @@
  */
 import { isCommand, parse, sym, type Ast } from "../math/ast";
 import { print } from "../math/print";
-import type { EvalResult, Giac, Settings } from "./evaluate";
+import { eachCall, namesIn, WAITS } from "./eval-parts";
+import { lineHolds } from "./eval-conditions";
+import { definedPair, parsedSource } from "./eval-source";
+import { setupCommands, type EvalResult, type Giac, type Settings } from "./evaluate";
+import { unrounded } from "./format";
 import {
   compileFunc,
   compileProgram,
@@ -33,6 +37,8 @@ export type ProgramIO = {
   request?(prompt: string, text: boolean): Promise<string | null>;
   message?(text: string): Promise<void>;
   draw?(step: DrawStep): void;
+  /** Whether the entry that ran it has been stopped. */
+  stopped?(): boolean;
 };
 
 /**
@@ -101,7 +107,7 @@ export async function drawStep(line: string, value: (arg: string) => Promise<str
   }
 }
 
-type Opts = { settings: Settings; ans?: Ast; io?: ProgramIO; inner?: boolean };
+type Opts = { settings: Settings; ans?: Ast; approx?: boolean; io?: ProgramIO; inner?: boolean };
 type Evaluate = (text: string, giac: Giac, opts: Opts) => Promise<EvalResult>;
 
 const fail = (e: unknown, input?: Ast): EvalResult => {
@@ -150,6 +156,57 @@ export async function programEntry(text: string, giac: Giac, opts: Opts, evaluat
   return execute(prog, splitArgs(call[2]!), input, giac, opts, evaluate);
 }
 
+/** How many programs and functions are running, one called by another, and the most there can be. */
+let running = 0;
+const MAX_LEVEL = 60;
+
+/** The function a name stands for as lines to run, if it needs to be run line by line: it has a Disp, a setMode, a condition to keep (x=1→a) or a format( or exp▶list( Giac has no word for, or calls one that has. */
+async function stepped(name: string, giac: Giac, seen: string[] = []): Promise<Definition | null> {
+  if (seen.includes(name)) return null;
+  const source = decodeSource(await giac(sourceVar(name)));
+  if (!source) return null;
+  const line = parsedSource(source);
+  const def: Definition | null = line ? { access: "", name, params: line.params, kind: "Func", lines: [`Return ${print(line.body)}`] } : (readDefinition(source) ?? readLibraryLine(source));
+  if (def?.kind !== "Func") return null;
+  const lines = def.lines.map((l) => l.replace(/"[^"]*"/g, '""'));
+  if (lines.some((l) => /(^|:)\s*Disp(At)?\b|\bsetMode\(/i.test(l))) return def;
+  if (!line && (def.lines.some((l) => lineHolds(l, def.params)) || lines.some((l) => /(?:\bformat|exp▶list)\(/i.test(l)))) return def;
+  for (const [, f] of lines.join("\n").matchAll(/([A-Za-z]\w*)\(/g)) if (!isCommand(f!) && (await stepped(f!.toLowerCase(), giac, [...seen, name]))) return def;
+  return null;
+}
+
+/**
+ * The entry with each call of a function that Disps (or sets a mode) worked
+ * out, and what they showed: f(3)+1 with Disp "in",x in f shows in 3 above its answer, as on
+ * the handheld. A call whose argument is a command's own variable, seq(f(k),
+ * k,1,3), and one in a when(, is left to the engine, which shows nothing. Null
+ * when there's none.
+ */
+export async function shownCalls(entry: Ast, giac: Giac, opts: Opts, evaluate: Evaluate): Promise<EvalResult | null> {
+  if (definedPair(entry)?.[0].k === "call") return null;
+  const display: string[][] = [];
+  let failed: EvalResult | null = null;
+  let ran = false;
+  const read = await eachCall(entry, async (c, bound) => {
+    if (failed || isCommand(c.f) || c.f === "index" || bound.has(WAITS) || namesIn(c).some((n) => bound.has(n))) return c;
+    const def = await stepped(c.f, giac);
+    if (!def) return c;
+    const r = await execute(def, c.args.map((x) => print(x)), entry, giac, opts, evaluate);
+    if (!r.ok) {
+      failed = r;
+      return c;
+    }
+    if (r.display) display.push(...r.display);
+    ran = true;
+    return unrounded(r.output);
+  });
+  if (failed || !ran) return failed;
+  const r = await evaluate(print(read), giac, opts);
+  if (!r.ok) return { ...r, input: entry };
+  const lines = [...display, ...(r.display ?? [])];
+  return { ...r, input: entry, ...(lines.length ? { display: lines } : {}) };
+}
+
 async function execute(
   prog: Pick<Definition, "params" | "lines" | "kind">,
   args: string[],
@@ -159,9 +216,12 @@ async function execute(
   evaluate: Evaluate,
 ): Promise<EvalResult> {
   let temps: string[] = [];
+  const func = prog.kind === "Func";
+  const level = running++;
+  let settings = opts.settings;
   try {
+    if (level > MAX_LEVEL) throw new ProgramError("Error: Too many nested calls");
     const compiled = compileProgram(prog.lines);
-    let settings = opts.settings;
     const r = await runProgram(compiled, prog.params, args, {
       run: async (line) => {
         if (isDrawCommand(line)) {
@@ -175,24 +235,29 @@ async function execute(
         }
         const res = await evaluate(line, giac, { settings, ans: opts.ans, io: opts.io });
         if (!res.ok) throw new ProgramError(res.error);
-        if (res.settings) settings = res.settings;
-        return { output: res.output, outputText: res.outputText, definitions: [...(res.definitions ?? []), ...(res.definition ? [res.definition] : [])] };
+        if (res.settings) {
+          settings = res.settings;
+          for (const c of setupCommands(settings)) await giac(c);
+        }
+        return { output: res.output, outputText: res.outputText, definitions: [...(res.definitions ?? []), ...(res.definition ? [res.definition] : [])], display: res.display };
       },
       request: opts.io?.request,
       message: opts.io?.message,
-    });
+      stopped: opts.io?.stopped,
+    }, { func, level });
     temps = r.temps;
     return {
       ok: true,
       input,
-      output: sym("Done"),
-      outputText: "Done",
-      definitions: r.definitions,
+      ...(func && r.value ? { output: r.value.output, outputText: r.value.outputText } : { output: sym("Done"), outputText: "Done", definitions: r.definitions }),
       ...(r.display.length ? { display: r.display } : {}),
     };
   } catch (e) {
     return fail(e, input);
   } finally {
+    running--;
+    // What setMode changed is the program's own.
+    if (settings !== opts.settings) for (const c of setupCommands(opts.settings)) await giac(c).catch(() => "");
     if (temps.length) await giac(`purge(${temps.join(",")})`).catch(() => "");
   }
 }
@@ -209,10 +274,12 @@ async function define(def: Definition, giac: Giac, settings: Settings, typed?: s
   const definitions: string[] = [];
   try {
     if (def.kind === "Func") {
-      const body = compileFunc(def.lines, (a) => translate(a, settings).giac);
+      const body = compileFunc(def.lines, (a) => translate(a, settings).giac, def.params);
       const code = `${giacName(def.name)}(${def.params.map(giacName).join(",")}):=${body}`;
       const out = await giac(code);
-      if (/error/i.test(out)) return { ok: false, input, error: "Error: Invalid in a Func...EndFunc block" };
+      // Giac shows the function back, with the messages det, mean or dotP answer with in its text: those aren't
+      // an error of its own. What it couldn't read comes back as text.
+      if (/^\s*"/.test(out) || /\berror\b(?!\()/i.test(out.replace(/"[^"]*"/g, ""))) return { ok: false, input, error: "Error: Invalid in a Func...EndFunc block" };
       definitions.push(code);
     } else {
       compileProgram(def.lines);
@@ -378,7 +445,7 @@ async function modeCommand(text: string, settings: Settings, giac: Giac, opts: O
 /** Locked names are kept in the engine as one string, so a restart keeps them locked. */
 const LOCKED = "locked_";
 
-async function lockedNames(giac: Giac): Promise<Set<string>> {
+export async function lockedNames(giac: Giac): Promise<Set<string>> {
   const raw = (await giac(LOCKED)).trim();
   const m = /^"(.*)"$/.exec(raw);
   return new Set(m ? m[1]!.split(",").filter(Boolean) : []);
@@ -422,6 +489,8 @@ async function lockCommand(text: string, giac: Giac, opts: Opts, evaluate: Evalu
   if (lock) {
     const names = splitArgs(lock[2]!).map((n) => n.toLowerCase());
     for (const n of names) if (!/^[a-z][\w.]*$/.test(n)) return { ok: false, input, error: "Error: Invalid variable name" };
+    // The handheld's own groups, which it goes on writing to.
+    if (names.some((n) => /^(stat|tvm|iostr)\./.test(n))) return { ok: false, input, error: "Error: A stat. or tvm. variable can't be locked" };
     const on = lock[1]!.toLowerCase() === "lock";
     for (const n of names) {
       if (!on) locked.delete(n);

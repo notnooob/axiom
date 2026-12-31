@@ -4,7 +4,7 @@ import { newPage, type ListsPage } from "../state/document";
 import { rowText } from "../math/editor";
 import { rowToLinear } from "../math/tree";
 import { listsContextMenu } from "./lists-menu";
-import { blockCells, cellLine, columnRefs, setCellColour, styleAt, columnsUsed, deleteCell, setStatColumns, shiftRefs, startFill, startMove, startResize, widthOf, copyCells, pasteCells, displayRow, editingFormula, formulaConflicts, insertCell, listsKey, resolveConflicts, recalc, splitList, withRefs, fillRange, heightOf, typedNumberShown, startRange, startRowResize, type Evaluate } from "./sheet";
+import { blockCells, cellLine, cellsToPaste, clipboardGrid, gridText, columnRefs, setCellColour, styleAt, columnsUsed, deleteCell, setStatColumns, nextStatGroup, statFormula, statFormulaParts, shiftRefs, startFill, startMove, startResize, widthOf, copyCells, pasteCells, displayRow, editingFormula, formulaConflicts, insertCell, listsKey, resolveConflicts, recalc, splitList, withRefs, fillRange, heightOf, typedNumberShown, startRange, startRowResize, type Evaluate } from "./sheet";
 
 const page = () => newPage("lists") as ListsPage;
 const type = (p: ListsPage, s: string) => [...s].reduce((q, c) => listsKey(q, { k: "char", c }).page, p);
@@ -194,6 +194,39 @@ describe("statistics results in columns", () => {
   });
 });
 
+// The formula's form and when a procedure runs again are as a real CX II CAS has them.
+describe("a procedure's own group of results", () => {
+  it("is written after the procedure, with its function's name kept from being a cell's", () => {
+    const f = statFormula("LinRegMx(xs,ys,1)", 2, "f1");
+    expect(f).toBe("=LinRegMx(xs,ys,1): CopyVar Stat.RegEqn,'f1: CopyVar Stat., Stat2.");
+    expect(statFormulaParts(f)).toEqual({ run: "=LinRegMx(xs,ys,1)", copies: ["CopyVar stat.RegEqn,f1", "CopyVar stat.,stat2."] });
+    expect(statFormulaParts("=OneVar(xs,1)")).toEqual({ run: "=OneVar(xs,1)", copies: [] });
+  });
+
+  it("takes the number after every group there is, defined or in a sheet", () => {
+    const sheet = { ...page(), cols: [{ cells: [], formula: statFormula("OneVar(xs,1)", 3) }] };
+    expect(nextStatGroup(["xs", "stat.r"], [])).toBe(1);
+    expect(nextStatGroup(["stat2.r", "stat1_results_:=\"a\""], [])).toBe(3);
+    expect(nextStatGroup(["stat2.r"], [sheet])).toBe(4);
+  });
+
+  it("is stored each time the procedure runs, and says whether its results changed", async () => {
+    const p = setStatColumns({ ...page(), cols: [{ cells: ["1", "2"] }] }, 1, ["n"], [statFormula("OneVar(a[],1)", 1, "f1")]);
+    const ran: string[] = [];
+    let n = "2.";
+    const run: Evaluate = async (text) => (ran.push(text), { ok: true, text: "Done", definitions: text.includes("OneVar") || text.startsWith("CopyVar") ? [`d:${text}`] : [] });
+    const first = await recalc(p, run, async () => [n]);
+    expect(first.stats).toEqual({ definitions: ["d:OneVar({1,2},1)", "d:CopyVar stat.RegEqn,f1", "d:CopyVar stat.,stat1."], changed: true });
+    expect((await recalc(first.page, run, async () => [n])).stats.changed).toBe(false);
+    n = "3.";
+    expect((await recalc(first.page, run, async () => [n])).stats.changed).toBe(true);
+    // One that can't be worked out leaves what it stored before.
+    const failed = await recalc(first.page, async () => ({ ok: false, text: "Error", definitions: [] }), async () => [n]);
+    expect(failed.stats).toEqual({ definitions: [], changed: false });
+    expect(ran.filter((t) => t.startsWith("CopyVar stat.,"))).not.toHaveLength(0);
+  });
+});
+
 describe("Move Column, Resize and Fill", () => {
   const key = (p: ListsPage, k: "left" | "right" | "up" | "down" | "enter" | "esc") => listsKey(p, { k }).page;
   it("moves a column into the gap the arrows choose", () => {
@@ -222,6 +255,39 @@ describe("Move Column, Resize and Fill", () => {
     const p = { ...page(), cols: [{ cells: ["7"] }], sel: { row: 2, col: 0 } };
     const pasted = pasteCells({ ...p, sel: { row: 3, col: 1 } }, copyCells(p));
     expect(pasted.cols[1]!.cells).toEqual(["", "7"]);
+  });
+
+  it("a menu's Paste takes the clipboard's cells, and falls back to the ones copied here", () => {
+    const cells = [["=a1*2", ""], ['"red"', "1/2"]];
+    const copied = { cells, text: gridText(cells) };
+    const read = (t: string) => `<${t}>`;
+    expect(cellsToPaste("1\r\n2\r\n", copied, read)).toEqual([["<1>"], ["<2>"]]);
+    expect(cellsToPaste("7\n", copied, read)).toEqual([["<7\n>"]]);
+    // Still what was copied here (Windows gives its line breaks back as \r\n), nothing there, or no reading it.
+    for (const raw of [copied.text.replace("\n", "\r\n"), "", " \n", null]) expect(cellsToPaste(raw, copied, read)).toBe(cells);
+    expect([cellsToPaste(null, null, read), cellsToPaste("", null, read)]).toEqual([null, null]);
+  });
+  it("cuts clipboard text into rows and cells, and leaves a single value alone", () => {
+    expect([
+      clipboardGrid("1\r\n2\r\n3\r\n"),
+      clipboardGrid("1\t4\n2\t5"),
+      clipboardGrid("1\n\n2\n\n3"),
+      clipboardGrid("1\n\n2\n3"),
+      clipboardGrid("x^2+1"),
+      clipboardGrid("7\n"),
+    ]).toEqual([[["1"], ["2"], ["3"]], [["1", "4"], ["2", "5"]], [["1"], ["2"], ["3"]], [["1"], [""], ["2"], ["3"]], null, null]);
+  });
+
+  it("pastes lines from outside down the column, one value a cell", () => {
+    const grid = clipboardGrid("1\n2\n3")!;
+    const { page: p, effect } = listsKey({ ...page(), sel: { row: 3, col: 1 } }, { k: "paste", text: "1 2 3", grid });
+    expect([p.cols[1]!.cells, p.edit, effect]).toEqual([["", "1", "2", "3"], null, { recalc: true }]);
+  });
+
+  it("keeps lines pasted into an open edit as one piece of text", () => {
+    const editing = listsKey({ ...page(), sel: { row: 2, col: 0 } }, { k: "char", c: "5" }).page;
+    const { page: p } = listsKey(editing, { k: "paste", text: "1 2", grid: [["1"], ["2"]] });
+    expect(rowText(p.edit!)).toBe("51 2");
   });
 });
 

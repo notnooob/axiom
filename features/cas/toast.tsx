@@ -15,6 +15,7 @@ type Upsert = (t: ToastInput & { id: string }) => void;
 
 const DURATION = 4200;
 let upsert: Upsert | null = null;
+let dismiss: ((id: string) => void) | null = null;
 // Toasts sent before the stack mounts (the service worker can be quick).
 const early: (ToastInput & { id: string })[] = [];
 // Only a change of status sounds again, not a loading toast's progress.
@@ -49,7 +50,8 @@ function show(status: ToastStatus, message: string, o: Options = {}): string {
     ...splitMessage(message),
     // A loading toast stays until it's updated; Infinity is sonner's "stay".
     duration: status === "loading" ? 0 : o.duration === Infinity ? 0 : (o.duration ?? DURATION),
-    action: o.action && { label: o.action.label, onClick: () => o.action!.onClick() },
+    // Its button pressed, a toast has done its job: it goes, rather than cover what the button opens.
+    action: o.action && { label: o.action.label, onClick: () => (dismiss?.(id), o.action!.onClick()) },
   };
   if (upsert) upsert(t);
   else early.push(t);
@@ -71,11 +73,12 @@ export function Toaster() {
         const next: AnimatedToast = { dismissible: true, ...t, createdAt: Date.now() };
         return cur.some((x) => x.id === t.id) ? cur.map((x) => (x.id === t.id ? next : x)) : [...cur, next].slice(-6);
       });
+    dismiss = dismissToast;
     early.splice(0).forEach(upsert);
     return () => {
-      upsert = null;
+      upsert = dismiss = null;
     };
-  }, [setToasts]);
+  }, [setToasts, dismissToast]);
   return (
     <AnimatedToastStack
       toasts={toasts}
@@ -84,7 +87,7 @@ export function Toaster() {
       onResume={resume}
       position="bottom-center"
       placement="fixed"
-      classNames={{ description: "line-clamp-none" }}
+      classNames={{ description: "line-clamp-none wrap-anywhere" }}
     />
   );
 }

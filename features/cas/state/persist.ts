@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import type { Settings } from "../engine/evaluate";
-import { bumpIds, type CasDocument } from "./document";
+import { bumpIds, withPlanes, type CasDocument } from "./document";
 import { PTT } from "./ptt";
 
 /**
@@ -49,7 +49,7 @@ export function load(): Saved | null {
     const saved = JSON.parse(raw) as Saved;
     if (!saved?.doc?.pages?.length) return null;
     bumpIds(saved.doc);
-    return saved;
+    return { ...saved, doc: withPlanes(saved.doc) };
   } catch {
     return null;
   }

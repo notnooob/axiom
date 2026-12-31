@@ -138,8 +138,6 @@ export type ListsMenuInfo = {
   block?: { top: number; bottom: number; left: number; right: number };
   /** The selected column, by index. */
   col?: number;
-  /** Something has been cut or copied: Paste is greyed until then, as on the handheld. */
-  clip?: boolean;
   /** The cell being edited holds a formula (it starts with =, or it's the formula row): Range Selection works. */
   formulaEdit?: boolean;
   /** The problem's variables, for a cell's Variables ▸ Link To:. */
@@ -324,8 +322,9 @@ export function listsMenu(x: string, y: string, table?: FnTableState, prefix = "
  * and Delete Column live here, as on the handheld.
  */
 export function listsContextMenu(p: ListsPage, info: ListsMenuInfo = {}): Menu {
-  // Paste is greyed until something's been cut or copied, as on the handheld (checked on a real CX II CAS).
-  const paste = info.clip ? app("Paste", "listsPaste") : na("Paste", "cut or copy something first");
+  // Never greyed, where the handheld greys it until something's been cut or copied (checked on a real CX II CAS):
+  // the system clipboard may hold a column from Excel, and a browser tells no page what's there before it's asked to paste.
+  const paste = app("Paste", "listsPaste");
   const clip = [app("Cut", "listsCut"), app("Copy", "listsCopy"), paste];
   const menu = listsMenu("", "", undefined, "=", "", info);
   const data = menu[2]!.items!;

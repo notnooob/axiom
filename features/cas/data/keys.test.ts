@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
-import type { DataStatsPage } from "../state/document";
+import { newPage, type DataStatsPage, type GraphsPage } from "../state/document";
+import { imageKey } from "./image";
 import { dataKey, dataTakesEsc, toggleSelection } from "./keys";
 
 const page = (more: Partial<DataStatsPage> = {}): DataStatsPage => ({ kind: "datastats", id: 1, plot: "dot", x: "a", ...more });
@@ -16,6 +17,13 @@ describe("data & statistics keys", () => {
     expect(p.image!.w).toBeCloseTo(0.55);
     expect(dataKey(p, { k: "esc" })).toMatchObject({ imageSel: undefined, image: p.image });
     expect(dataKey(p, { k: "delete" })!.image).toBeUndefined();
+  });
+
+  it("sizes a Graphs page's image both ways", () => {
+    const g = { ...(newPage("graphs") as GraphsPage), image: { src: "data:,", x: 0.2, y: 0.2, w: 0.5, h: 0.4 }, imageSel: true };
+    const bigger = imageKey(g, { k: "char", c: "+" })!.image!;
+    expect([bigger.w, bigger.h]).toEqual([expect.closeTo(0.55), expect.closeTo(0.44)]);
+    expect(imageKey(g, { k: "left" })!.image).toMatchObject({ x: expect.closeTo(0.18), y: 0.2, h: 0.4 });
   });
 
   it("moves Graph Trace along with ◄ ►, between traces with ▲ ▼, and ends it with Esc", () => {

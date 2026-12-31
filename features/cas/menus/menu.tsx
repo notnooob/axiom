@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { motion } from "motion/react";
 import { cn } from "@/shared/lib/utils";
 import { presets } from "@/src/lib/presets";
 import { AppIcon } from "../files/home";
 import type { Key } from "../keys";
 import { GlyphSprite, MenuGlyph } from "./icons";
-import { MoreArrow } from "./scroll";
+import { MoreArrow, ScrollBar } from "./scroll";
 import { isEnabled, looksOff, menuIndexForKey, menuKey, type Menu, type MenuAction, type MenuItem } from "./types";
 
 /** A list's rows, without the ▲ ▼ marks that share its children. */
 const rowsOf = (el: HTMLElement) => el.querySelectorAll<HTMLElement>(":scope > [role=menuitem]");
+/** The part of a list that scrolls: the list itself, or the rows beside the var list's scrollbar. */
+const rowsIn = (el: HTMLElement) => el.querySelector<HTMLElement>(":scope > [data-rows]") ?? el;
 
 /** Menu motion: lists open in 200ms from their top-left corner, close in 140ms. */
 const EASE = [0.16, 1, 0.3, 1] as const;
 const OPEN = { initial: { opacity: 0, scale: 0.96 }, animate: { opacity: 1, scale: 1 }, transition: { duration: 0.2, ease: EASE } };
+/** The whole menu, there at once. Without it, a menu opened just as the last one finishes fading takes over its element and stays invisible. */
+const SHOWN = { opacity: 1, pointerEvents: "auto" as const, transition: { duration: 0 } };
 // Clicks go through a closing menu to the page under it (it's still fading for a moment).
 const CLOSE = { opacity: 0, pointerEvents: "none" as const, transition: { duration: 0.14, ease: [0.25, 0.46, 0.45, 0.94] as const } };
 
@@ -84,7 +88,7 @@ export function menuKeyPress(menu: Menu, state: MenuState, key: Key): MenuKeyRes
       return { state: null };
     case "char": {
       const i = menuIndexForKey(key.c);
-      return i >= 0 && i < items.length ? choose(i) : { state };
+      return i >= 0 && i < items.length && !items[i]!.bare ? choose(i) : { state };
     }
     default:
       return { state };
@@ -94,13 +98,18 @@ export function menuKeyPress(menu: Menu, state: MenuState, key: Key): MenuKeyRes
 /**
  * The keys that do what a click at path does from state, so a recorded click
  * plays back as keys: up to the submenu both share, then each item's key (in
- * a panel's grid, right arrows across to it, then Enter).
+ * a panel's grid, right arrows across to it, then Enter; in the var key's
+ * list, whose rows have no keys, down to it).
  */
 export function clickAsKeys(menu: Menu, state: MenuState, path: number[]): Key[] {
   if (state.cols) {
     const n = menu.length;
     const steps = ((path[0]! - (state.path[0] ?? 0)) % n + n) % n;
     return [...Array.from({ length: steps }, (): Key => ({ k: "right" })), { k: "enter" }];
+  }
+  if (menu[path[0]!]?.bare) {
+    const steps = path[0]! - (state.path[0] ?? 0);
+    return [...Array.from({ length: Math.abs(steps) }, (): Key => ({ k: steps < 0 ? "up" : "down" })), { k: "enter" }];
   }
   const opened = state.path.slice(0, -1);
   let shared = 0;
@@ -159,8 +168,9 @@ export function MenuOverlay({
     const W = b.clientWidth;
     const H = b.clientHeight;
     state.path.forEach((sel, depth) => {
-      const el = lists.current[depth];
-      if (!el) return;
+      const outer = lists.current[depth];
+      if (!outer) return;
+      const el = rowsIn(outer);
       const row = rowsOf(el)[sel];
       // Keep the row clear of the ▲ ▼ strips (scroll.tsx), which sit over the list's edges.
       const pad = el.querySelector<HTMLElement>("[data-more] > span")?.offsetHeight ?? 0;
@@ -185,11 +195,19 @@ export function MenuOverlay({
   if (state.cols) return <PanelGrid menu={menu} cols={state.cols} sel={state.path[0] ?? 0} onPick={onPick} onHover={onHover} />;
   const deepest = state.path.length - 1;
   return (
-    <motion.div ref={box} exit={CLOSE} className="absolute inset-0 font-casui text-[3.9cqw]">
+    <motion.div ref={box} initial={false} animate={SHOWN} exit={CLOSE} className="absolute inset-0 font-casui text-[3.9cqw]">
       <GlyphSprite />
       {state.path.map((sel, depth) => {
         const items = listAt(menu, state.path, depth);
         const glyphs = items.some((it) => it.glyph);
+        if (items[0]?.bare)
+          return (
+            <VariableList key={depth} lists={lists} depth={depth}>
+              {items.map((item, i) => (
+                <MenuRow key={i} item={item} index={i} depth={depth} glyphs={glyphs} state={i === sel ? "selected" : "idle"} onClick={() => onPick([i])} onHover={() => onHover([i])} />
+              ))}
+            </VariableList>
+          );
         return (
           <motion.div
             key={depth}
@@ -225,6 +243,25 @@ export function MenuOverlay({
   );
 }
 
+/** The var key's list: as wide as its longest name, with a dialog's grey scrollbar once there are more names than fit, as the handheld draws it. */
+function VariableList({ lists, depth, children }: { lists: RefObject<(HTMLDivElement | null)[]>; depth: number; children: ReactNode }) {
+  const [rows, setRows] = useState<HTMLDivElement | null>(null);
+  return (
+    <motion.div
+      ref={(el) => {
+        lists.current[depth] = el;
+      }}
+      {...OPEN}
+      className="absolute left-0 top-0 flex max-h-full w-max min-w-[22cqw] max-w-[75cqw] origin-top-left border border-casRule bg-casScreen shadow-[0.6cqw_0.6cqw_0_rgba(0,0,0,0.12)]"
+    >
+      <div ref={setRows} data-rows role="menu" aria-label="Variables" className="relative min-w-0 flex-1 overflow-y-auto scrollbar-none">
+        {children}
+      </div>
+      <ScrollBar target={rows} />
+    </motion.div>
+  );
+}
+
 /**
  * A key's panel as the handheld shows it: a grid of equal cells floating
  * just under the entry line, the selected one in blue, a short last row
@@ -245,7 +282,7 @@ function PanelGrid({
 }) {
   const blanks = (cols - (menu.length % cols)) % cols;
   return (
-    <motion.div exit={CLOSE} className="absolute inset-0 font-casui text-[3.9cqw]">
+    <motion.div initial={false} animate={SHOWN} exit={CLOSE} className="absolute inset-0 font-casui text-[3.9cqw]">
       <motion.div {...OPEN} className="absolute left-[3cqw] top-[40%] origin-top-left">
         <div aria-hidden className="absolute inset-0 translate-x-[0.4cqw] translate-y-[0.4cqw] bg-casRule" />
         <div
@@ -308,6 +345,7 @@ function MenuRow({
       type="button"
       tabIndex={-1}
       role="menuitem"
+      aria-label={item.said && `${item.bare ? "" : `${menuKey(index)} `}${item.label}, ${item.said}`}
       aria-disabled={!enabled || undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
@@ -327,6 +365,7 @@ function MenuRow({
       {glyphs && (
         <span className={cn("relative mr-[1.2cqw] flex h-[4.6cqw] w-[4cqw] shrink-0 items-center justify-center", dim && "opacity-40")}>
           {item.glyph && <MenuGlyph name={item.glyph} className="h-[4.2cqw] w-[4.2cqw]" />}
+          {item.locked && <MenuGlyph name="varLocked" className="absolute -bottom-[0.3cqw] -right-[0.3cqw] h-[2.4cqw] w-[2.4cqw]" />}
         </span>
       )}
       {item.icon && (
@@ -334,7 +373,7 @@ function MenuRow({
           <AppIcon app={item.icon} />
         </span>
       )}
-      <span className="relative mr-[1.6cqw] shrink-0">{menuKey(index)}</span>
+      {!item.bare && <span className="relative mr-[1.6cqw] shrink-0">{menuKey(index)}</span>}
       <span className="relative flex-1">{item.label}</span>
       {item.hint && <span className="relative ml-[3cqw] text-[3.3cqw]">({item.hint})</span>}
       {item.items && (

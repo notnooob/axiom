@@ -66,24 +66,25 @@ function Phone({ style, layout, width }: { style: Style; layout: Layout; width: 
   );
 }
 
+/** One of the two: its button's hit area is the whole card, as the picture above its name is a keypad, whose keys are buttons, and a button can't hold others. */
 function Option({ name, says, onPick, children, isDefault }: { name: string; says: string; onPick: () => void; children: ReactNode; isDefault?: boolean }) {
   return (
-    <button
-      type="button"
-      onClick={onPick}
-      // The default is where focus starts, so enter takes it.
-      autoFocus={isDefault}
-      className="group flex min-w-0 flex-col items-center gap-2.5 rounded-2xl border border-border bg-white/[0.025] p-2.5 text-left transition-colors hover:border-border-strong hover:bg-white/[0.05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus active:opacity-80 disabled:opacity-50 disabled:pointer-events-none motion-reduce:transition-none"
-    >
+    <div className="relative flex min-w-0 flex-col items-center gap-2.5 rounded-2xl border border-border bg-white/[0.025] p-2.5 text-left transition-colors hover:border-border-strong hover:bg-white/[0.05] has-[>button:focus-visible]:outline-2 has-[>button:focus-visible]:outline-offset-2 has-[>button:focus-visible]:outline-focus has-[>button:active]:opacity-80 motion-reduce:transition-none">
       {children}
-      <span className="w-full px-1 pb-0.5">
+      <button
+        type="button"
+        onClick={onPick}
+        // The default is where focus starts, so enter takes it.
+        autoFocus={isDefault}
+        className="w-full px-1 pb-0.5 text-left outline-none after:absolute after:inset-0 after:rounded-2xl"
+      >
         <span className="flex items-center gap-2 text-[15px] font-semibold text-foreground">
           {name}
           {isDefault && <span className="rounded-full bg-white/[0.08] px-2 py-px text-[11px] font-medium text-muted-foreground">Default</span>}
         </span>
         <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground">{says}</span>
-      </span>
-    </button>
+      </button>
+    </div>
   );
 }
 

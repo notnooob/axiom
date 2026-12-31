@@ -19,7 +19,7 @@ import { MathView } from "../math/render";
 import { chars } from "../math/tree";
 import type { GraphsPage } from "../state/document";
 import { SliderView } from "./sliders";
-import { basis, clipToRange, defaultFill, LOOK, num3, projector, rampColour, resolve3d, STEP_DEG, tickStep, type Look3D } from "./view3d";
+import { basis, clipToRange, clipWhere, defaultFill, eyeAway, lit, LOOK, NEAR, num3, projector, rampColour, refused3d, resolve3d, STEP_DEG, tickStep, tinted, type Look3D } from "./view3d";
 
 /** The engine's name for a page's surface. */
 export const surfaceName = (page: number, n: number) => `g${page}z${n}_`;
@@ -43,6 +43,7 @@ const cells = (n: number | undefined, fallback: number) => Math.max(1, Math.min(
 export function Graph3D({
   page,
   giac,
+  functions,
   ready,
   onTurn,
   onView,
@@ -55,6 +56,8 @@ export function Graph3D({
 }: {
   page: GraphsPage;
   giac: Giac | null;
+  /** The problem's own functions, which a surface may call (engine/client.ts's definedFunctions). */
+  functions: ReadonlyMap<string, { body: string }>;
   ready: boolean;
   /** A drag (or Auto Rotation, when it stops) turned the view by these many arrow steps across and up. */
   onTurn: (across: number, up: number) => void;
@@ -73,6 +76,8 @@ export function Graph3D({
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [surfaces, setSurfaces] = useState<Surface[]>([]);
+  /** The surfaces whose Show When is false now. */
+  const [off, setOff] = useState<string[]>([]);
   const v = resolve3d(page.view3d);
   const list = page.surfaces ?? [];
   const plist = page.psurfaces ?? [];
@@ -81,7 +86,39 @@ export function Graph3D({
   const key =
     [...list.map((s) => `${s.n}:${s.text}:${s.hidden ? 1 : 0}:${s.look?.xres}:${s.look?.yres}:${s.look?.when?.giac}`), ...plist.map((s) => `p${s.n}:${s.texts.join()}:${s.range.join()}:${s.hidden ? 1 : 0}:${s.look?.xres}:${s.look?.yres}:${s.look?.when?.giac}`)].join("|") +
     `:${x0}:${x1}:${y0}:${y1}:${sliders.map((sl) => sl.value).join()}`;
+  /** The surfaces 3D Graphing doesn't draw, with what in their definition it doesn't take. */
+  const refused = new Map<string, string>([...list.map((s) => [`z${s.n}`, [s.text]] as const), ...plist.map((s) => [`xp${s.n}`, s.texts] as const)].flatMap(([name, texts]) => {
+    const what = texts.map((t) => refused3d(t, functions)).find((r) => r !== null);
+    return what ? [[name, what] as const] : [];
+  }));
+  const refusedKey = [...refused.keys()].join();
   const looks = JSON.stringify([...list.map((s) => s.look), ...plist.map((s) => s.look)]);
+
+  /** What each surface's colour expressions come to now, and its look with those colours. */
+  const [tints, setTints] = useState<Record<string, { line?: number; fill?: number; bottom?: number }>>({});
+  const lookNow = (name: string, look: Look3D | undefined): Look3D => (look?.by && tints[name] ? tinted(name, look, tints[name]) : (look ?? {}));
+  const named = new Map<string, Look3D | undefined>([...list.map((s) => [`z${s.n}`, s.look] as const), ...plist.map((s) => [`xp${s.n}`, s.look] as const)]);
+  const byKey = JSON.stringify([...named].filter(([, l]) => l?.by).map(([n, l]) => [n, l!.by])) + sliders.map((sl) => sl.value).join();
+  useEffect(() => {
+    if (!giac || !ready) return;
+    let cancelled = false;
+    void (async () => {
+      const out: typeof tints = {};
+      for (const [name, l] of named) {
+        if (!l?.by) continue;
+        out[name] = {};
+        for (const k of ["line", "fill", "bottom"] as const) {
+          const e = l.by[k];
+          if (e) out[name][k] = Number((await giac(`evalf(${e.giac})`)).trim() || NaN);
+        }
+      }
+      if (!cancelled) setTints((was) => (JSON.stringify(was) === JSON.stringify(out) ? was : out));
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- byKey stands for the surfaces' expressions
+  }, [giac, ready, byKey]);
 
   // Auto Rotation turns the view here, frame by frame, and hands the turn to the page when it stops.
   const [spin, setSpin] = useState(0);
@@ -120,9 +157,17 @@ export function Graph3D({
     let cancelled = false;
     void (async () => {
       const out: Surface[] = [];
+      const hiddenNow: string[] = [];
+      // Show When is asked once, with the problem's variables: x and y in it aren't the surface's own, and
+      // it's drawn whole unless the answer is false (checked on a real CX II CAS).
+      const shows = async (name: string, look: Look3D | undefined) => {
+        if (!look?.when || !/^(false|0)$/.test((await giac(look.when.giac)).trim())) return true;
+        hiddenNow.push(name);
+        return false;
+      };
       // fn over an nx × ny grid of a ≤ first ≤ b, c ≤ second ≤ d.
       const grid = async (fn: string, a: number, b: number, c: number, d: number, nx: number, ny: number) => {
-        const raw = await giac(`evalf(seq(seq(${fn}(${a}+i_*${(b - a) / nx},${c}+j_*${(d - c) / ny}),j_,0,${ny}),i_,0,${nx}))`);
+        const raw = await giac(`evalf(seq(seq(${fn}(${a}+Ii_*${(b - a) / nx},${c}+J_*${(d - c) / ny}),J_,0,${ny}),Ii_,0,${nx}))`);
         return raw
           .trim()
           .replace(/^\[\[|\]\]$/g, "")
@@ -130,29 +175,28 @@ export function Graph3D({
           .map((r) => r.split(",").map((t) => (/^[-+0-9.eE]+$/.test(t.trim()) ? Number(t) : NaN)));
       };
       for (const s of list) {
-        if (s.hidden) continue;
+        if (s.hidden || refused.has(`z${s.n}`) || !(await shows(`z${s.n}`, s.look))) continue;
         const [nx, ny] = [cells(s.look?.xres, LOOK.xres), cells(s.look?.yres, LOOK.yres)];
-        // Show When: undefined (not drawn) where the condition fails.
-        const when = s.look?.when?.giac;
-        const z = await grid(when ? `((x,y)->when(${when},${surfaceName(page.id, s.n)}(x,y),undef))` : surfaceName(page.id, s.n), x0, x1, y0, y1, nx, ny);
+        const z = await grid(surfaceName(page.id, s.n), x0, x1, y0, y1, nx, ny);
         out.push({ name: `z${s.n}`, look: s.look ?? {}, pts: z.map((row, i) => row.map((h, j) => [x0 + (i * (x1 - x0)) / nx, y0 + (j * (y1 - y0)) / ny, h])) });
       }
       for (const s of plist) {
-        if (s.hidden) continue;
+        if (s.hidden || refused.has(`xp${s.n}`) || !(await shows(`xp${s.n}`, s.look))) continue;
         const [tmin, tmax, umin, umax] = s.range as [number, number, number, number];
         const [nx, ny] = [cells(s.look?.xres, LOOK.xres), cells(s.look?.yres, LOOK.yres)];
         const xyz: number[][][] = [];
-        const when = s.look?.when?.giac;
-        for (const name of psurfaceNames(page.id, s.n)) xyz.push(await grid(when ? `((t,u)->when(${when},${name}(t,u),undef))` : name, tmin, tmax, umin, umax, nx, ny));
+        for (const name of psurfaceNames(page.id, s.n)) xyz.push(await grid(name, tmin, tmax, umin, umax, nx, ny));
         out.push({ name: `xp${s.n}`, look: s.look ?? {}, pts: xyz[0]!.map((row, i) => row.map((h, j) => [h, xyz[1]![i]?.[j] ?? NaN, xyz[2]![i]?.[j] ?? NaN])) });
       }
-      if (!cancelled) setSurfaces(out);
+      if (cancelled) return;
+      setSurfaces(out);
+      setOff(hiddenNow);
     })();
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- key stands for the surfaces
-  }, [giac, ready, key, page.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key and refusedKey stand for the surfaces
+  }, [giac, ready, key, refusedKey, page.id]);
 
   // What was drawn where, back to front, so a click can find the surface on top.
   const hits = useRef<{ name: string; pts: [number, number][] }[]>([]);
@@ -172,7 +216,7 @@ export function Graph3D({
 
     const view = { ...v, theta };
     const project = projector(view);
-    const { eye, up } = basis(view.theta, view.phi);
+    const { eye } = basis(view.theta, view.phi);
     const scale = 0.25 * Math.min(size.w, size.h) * view.zoom;
     const [cx, cy] = [size.w / 2, size.h * 0.41];
     const screen = (q: Vec): [number, number, number] => {
@@ -180,10 +224,8 @@ export function Graph3D({
       return [cx + sx * scale, cy - sy * scale, d];
     };
     const [rx0, rx1, ry0, ry1, rz0, rz1] = view.range;
-    // The light comes from in front of the viewer and above.
-    const light: Vec = [eye[0] + up[0] * 0.6, eye[1] + up[1] * 0.6, eye[2] + up[2] * 0.6];
-    const ll = Math.hypot(...light);
-    const span = [rx1 - rx0, ry1 - ry0, rz1 - rz0];
+    /** How far in front of the eye a point is; in Perspective View nothing nearer than NEAR is drawn. */
+    const ahead = (q: Vec) => (view.perspective ? eyeAway(view) - project(q[0], q[1], q[2])[2] - NEAR : 1);
 
     type Item = { depth: number; draw: () => void; name?: string; pts?: [number, number][] };
     const items: Item[] = [];
@@ -191,6 +233,7 @@ export function Graph3D({
       for (let k = 0; k < pieces; k++) {
         const p = a.map((av, i) => av + ((b[i]! - av) * k) / pieces) as Vec;
         const q = a.map((av, i) => av + ((b[i]! - av) * (k + 1)) / pieces) as Vec;
+        if (ahead(p) < 0 || ahead(q) < 0) continue;
         const [sp, sq] = [screen(p), screen(q)];
         items.push({
           depth: (sp[2] + sq[2]) / 2 + 1e-4,
@@ -207,7 +250,8 @@ export function Graph3D({
     };
     // A flat patch: filled (rgba) and outlined (or not), cut at the box first.
     const patch = (corners: Vec[], fill: string | null, stroke: string | null, name?: string) => {
-      const poly = clipToRange(corners, view.range);
+      const inBox = clipToRange(corners, view.range);
+      const poly = view.perspective ? clipWhere(inBox, ahead) : inBox;
       if (poly.length < 3) return;
       const p = poly.map(screen);
       const pts = p.map((q) => [q[0], q[1]] as [number, number]);
@@ -233,11 +277,10 @@ export function Graph3D({
     };
 
     for (const s of surfaces) {
-      const l = s.look;
+      const l = lookNow(s.name, named.get(s.name) ?? s.look);
       const top = rgb(l.fill ?? defaultFill(s.name));
       const bottom = l.bottom ? rgb(l.bottom) : top;
-      const alpha = 1 - (0.5 * (l.transparency ?? LOOK.transparency)) / 100;
-      const shade = (l.shading ?? LOOK.shading) / 100;
+      const alpha = 1 - (l.transparency ?? LOOK.transparency) / 100;
       const wire = l.style === "surface" ? null : (l.line ?? LOOK.line);
       const zs = s.pts.flatMap((row) => row.map((q) => q[2]!)).filter(Number.isFinite);
       const [zlo, zhi] = zs.length ? [Math.max(rz0, Math.min(...zs)), Math.min(rz1, Math.max(...zs))] : [rz0, rz1];
@@ -254,18 +297,17 @@ export function Graph3D({
             patch(corners, null, wire, s.name);
             continue;
           }
-          // The patch's normal in the box's proportions, for the light and for which side faces the eye.
-          const u = [0, 1, 2].map((k) => (corners[1]![k]! - corners[0]![k]!) / span[k]!) as Vec;
-          const w = [0, 1, 2].map((k) => (corners[3]![k]! - corners[0]![k]!) / span[k]!) as Vec;
+          // The patch's normal, for the light and for which side faces the eye: in the graph's own units
+          // stretched by Aspect Ratio, whatever the ranges are, as the handheld works it out.
+          const u = [0, 1, 2].map((k) => (corners[1]![k]! - corners[0]![k]!) * view.aspect[k]!) as Vec;
+          const w = [0, 1, 2].map((k) => (corners[3]![k]! - corners[0]![k]!) * view.aspect[k]!) as Vec;
           const n: Vec = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
           const len = Math.hypot(...n) || 1;
           const facing = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2];
           let base = facing >= 0 ? top : bottom;
           if (l.vary === "height") base = rampColour((corners.reduce((t, q) => t + q[2], 0) / 4 - zlo) / (zhi - zlo || 1));
           if (l.vary === "steepness") base = rampColour(1 - Math.abs(n[2] / len));
-          const lit = Math.abs((n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / (len * ll));
-          const k = 1 - shade * (1 - lit);
-          const [r, gg, b] = base.map((c) => Math.round(c * k));
+          const [r, gg, b] = lit(base, n, view.theta, view.phi, l.shading ?? LOOK.shading);
           patch(corners, `rgba(${r},${gg},${b},${alpha})`, wire, s.name);
         }
     }
@@ -399,7 +441,7 @@ export function Graph3D({
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viewKey and looks stand for the view and the surfaces' looks
-  }, [size, surfaces, viewKey, looks, theta]);
+  }, [size, surfaces, viewKey, looks, tints, theta]);
 
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const pointer = {
@@ -436,7 +478,12 @@ export function Graph3D({
     },
   };
 
-  const label = (look?: Look3D) => (look?.noLabel ? false : true);
+  const label = (name: string, look?: Look3D) => !look?.noLabel && !off.includes(name);
+  /** Beside a definition that isn't drawn, why not. */
+  const why = (name: string) => {
+    const what = refused.get(name);
+    return what && <span className="pl-[1.2cqw] font-casui text-[2.8cqw] text-casDim">Not drawn: a 3D graph can't {what === "condition" ? "have a condition" : `use ${what}`}</span>;
+  };
   const badge = v.mode === "auto" ? "AUTO" : v.mode === "rotate" ? "⟲" : v.mode === "ztrace" ? "z" : null;
 
   return (
@@ -446,17 +493,18 @@ export function Graph3D({
         {page.editing === null && (
           <div className={`pointer-events-none absolute left-[1.6cqw] flex flex-col font-casmath text-[3.6cqw] ${v.mode ? "top-[6cqw]" : "top-[1.2cqw]"}`}>
             {list
-              .filter((s) => !s.hidden && label(s.look))
+              .filter((s) => !s.hidden && label(`z${s.n}`, s.look))
               .map((s) => (
-                <span key={s.n} className="inline-flex items-center" style={{ color: s.look?.fill ?? defaultFill(`z${s.n}`) }}>
+                <span key={s.n} className="inline-flex items-center" style={{ color: lookNow(`z${s.n}`, s.look).fill ?? defaultFill(`z${s.n}`) }}>
                   <b>z{s.n}</b>
                   <MathView row={[...chars("(x,y)="), ...s.row]} />
+                  {why(`z${s.n}`)}
                 </span>
               ))}
             {plist
-              .filter((s) => !s.hidden && label(s.look))
+              .filter((s) => !s.hidden && label(`xp${s.n}`, s.look))
               .map((s) => (
-                <span key={`p${s.n}`} className="inline-flex flex-col" style={{ color: s.look?.fill ?? defaultFill(`xp${s.n}`) }}>
+                <span key={`p${s.n}`} className="inline-flex flex-col" style={{ color: lookNow(`xp${s.n}`, s.look).fill ?? defaultFill(`xp${s.n}`) }}>
                   {["x", "y", "z"].map((c, i) => (
                     <span key={c} className="inline-flex items-center">
                       <b>
@@ -465,6 +513,7 @@ export function Graph3D({
                       <MathView row={[...chars("(t,u)="), ...s.rows[i]!]} />
                     </span>
                   ))}
+                  {why(`xp${s.n}`)}
                 </span>
               ))}
           </div>

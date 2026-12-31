@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 VCE Hub. Part of the /cas calculator: https://github.com/vcehub/cas
 import type { Giac } from "../engine/evaluate";
-import type { AnalyzeKind, GraphWindow, Mark, Samples, TraceStop } from "./model";
+import { exactConic, feature, type ConicFeature, type ExactConic } from "./conics";
+import type { GraphsPage } from "../state/document";
+import { FAMILY_SIZE, familyMembers, graphsIn, memberFn, memberIndex, ownerFn } from "./family";
+import { fnName, relName, type AnalyzeKind, type GraphWindow, type Mark, type Samples, type TraceStop } from "./model";
+import { readSurd } from "./surd";
 
 /**
  * Numbers for the Graphs page, from the engine: plot samples, a function's
  * value or slope at a point, and the Analyze Graph results. Dummy names
- * (x_, k_) keep a user's own x or k from leaking in.
+ * (X_, K_) keep a user's own x or k from leaking in: Giac's functions see
+ * the names of whatever calls them, so every name here has a capital, which
+ * nothing a student types can have (the parser folds names to lower case,
+ * and the handheld takes k_ as a name too).
  */
 
 /** Parse a Giac list of decimals; anything non-real or undefined is NaN. */
@@ -21,14 +28,27 @@ export function parseNumbers(raw: string): number[] {
   });
 }
 
+/** One number; a list (a family's function asked for whole) isn't one. */
+const parseNumber = (raw: string) => (raw.includes("[") ? NaN : (parseNumbers(raw)[0] ?? NaN));
+
 const num = (v: number) => (Number.isFinite(v) ? v.toPrecision(15) : "0");
 
-export async function sample(giac: Giac, f: string, n: number, w: GraphWindow, count = 320): Promise<Samples> {
+/** A function's graph, or each graph of one giving a list (graphs/family.ts). */
+export async function sample(giac: Giac, f: string, n: number, w: GraphWindow, count = 320): Promise<Samples[]> {
   const h = (w.xmax - w.xmin) / count;
-  const raw = await giac(`evalf(seq(${f}(${num(w.xmin)}+k_*${num(h)}),k_,0,${count}))`);
-  const ys = parseNumbers(raw);
-  const xs = ys.map((_, k) => w.xmin + k * h);
-  return { n, xs, ys };
+  const raw = await giac(`evalf(seq(${f}(${num(w.xmin)}+K_*${num(h)}),K_,0,${count}))`);
+  const at = (ys: number[]) => ys.map((_, k) => w.xmin + k * h);
+  const body = raw.trim().replace(/^\[|\]$/g, "");
+  if (!body.includes("[") || /error/i.test(raw)) {
+    const ys = parseNumbers(raw);
+    return [{ n, xs: at(ys), ys }];
+  }
+  // A list at each x, or one undef where a condition (|x>0) rules it out.
+  const rows = (body.match(/\[[^\]]*\]|[^,[\]]+/g) ?? []).map(parseNumbers);
+  return Array.from({ length: Math.min(FAMILY_SIZE, Math.max(...rows.map((r) => r.length))) }, (_, i) => {
+    const ys = rows.map((r) => r[i] ?? NaN);
+    return { n: memberFn(n, i), xs: at(ys), ys };
+  });
 }
 
 /** A relation's left − right side over a grid: vals[j][i] at x = xmin + i·hx, y = ymin + j·hy. */
@@ -38,7 +58,7 @@ export async function sampleGrid(giac: Giac, rel: string, n: number, w: GraphWin
   const hx = (w.xmax - w.xmin) / nx;
   const hy = (w.ymax - w.ymin) / ny;
   const raw = await giac(
-    `evalf(seq(seq(${rel}(${num(w.xmin)}+i_*${num(hx)},${num(w.ymin)}+j_*${num(hy)}),i_,0,${nx}),j_,0,${ny}))`,
+    `evalf(seq(seq(${rel}(${num(w.xmin)}+Ii_*${num(hx)},${num(w.ymin)}+J_*${num(hy)}),Ii_,0,${nx}),J_,0,${ny}))`,
   );
   // Split by rows, keeping a NaN for anything that isn't a real number (undef, complex).
   const rows = raw
@@ -59,7 +79,7 @@ export async function sampleParametric(
 ): Promise<ParSamples> {
   const count = Math.min(2000, Math.floor((c.tmax - c.tmin) / c.tstep + 1e-9));
   const raw = await giac(
-    `evalf(seq([${names[0]}(${num(c.tmin)}+k_*${num(c.tstep)}),${names[1]}(${num(c.tmin)}+k_*${num(c.tstep)})],k_,0,${count}))`,
+    `evalf(seq([${names[0]}(${num(c.tmin)}+K_*${num(c.tstep)}),${names[1]}(${num(c.tmin)}+K_*${num(c.tstep)})],K_,0,${count}))`,
   );
   const pts = raw
     .trim()
@@ -70,11 +90,11 @@ export async function sampleParametric(
 }
 
 export async function valueAt(giac: Giac, f: string, x: number): Promise<number> {
-  return parseNumbers(await giac(`evalf(${f}(${num(x)}))`))[0] ?? NaN;
+  return parseNumber(await giac(`evalf(${f}(${num(x)}))`));
 }
 
 export async function slopeAt(giac: Giac, f: string, x: number): Promise<number> {
-  return parseNumbers(await giac(`evalf(subst(diff(${f}(x_),x_),x_=${num(x)}))`))[0] ?? NaN;
+  return parseNumber(await giac(`evalf(subst(diff(${f}(X_),X_),X_=${num(x)}))`));
 }
 
 /** Dense samples on [a,b], then narrow in three times on the best one. */
@@ -85,7 +105,7 @@ async function extremum(giac: Giac, f: string, a: number, b: number, want: "min"
   for (let round = 0; round < 4; round++) {
     const count = round ? 80 : 400;
     const h = (hi - lo) / count;
-    const ys = parseNumbers(await giac(`evalf(seq(${f}(${num(lo)}+k_*${num(h)}),k_,0,${count}))`));
+    const ys = parseNumbers(await giac(`evalf(seq(${f}(${num(lo)}+K_*${num(h)}),K_,0,${count}))`));
     let bi = -1;
     ys.forEach((y, i) => {
       if (!Number.isFinite(y)) return;
@@ -99,7 +119,7 @@ async function extremum(giac: Giac, f: string, a: number, b: number, want: "min"
   // Finish on f′(x)=0 near the best sample, so x²−4 gives x=0 rather than
   // 4.98E-7. A minimum at a bound has no such root and keeps the sample.
   if (Number.isFinite(best.x) && hi > lo) {
-    const x = await rootIn(giac, `diff(${f}(x_),x_)=0`, lo, hi);
+    const x = await rootIn(giac, `diff(${f}(X_),X_)=0`, lo, hi);
     if (Number.isFinite(x)) {
       const y = await valueAt(giac, f, x);
       if (Number.isFinite(y) && (want === "min" ? y <= best.y + 1e-9 : y >= best.y - 1e-9)) best = { x, y };
@@ -124,12 +144,12 @@ export async function rootsIn(giac: Giac, equation: string, a: number, b: number
   const g = `(${lhs})-(${rhs ?? "0"})`;
   const count = firstOnly ? 400 : 1600;
   const h = (b - a) / count;
-  const ys = parseNumbers(await giac(`evalf(seq(subst(${g},x_=${num(a)}+k_*${num(h)}),k_,0,${count}))`));
+  const ys = parseNumbers(await giac(`evalf(seq(subst(${g},X_=${num(a)}+K_*${num(h)}),K_,0,${count}))`));
   const xs = ys.map((_, k) => a + k * h);
   // The size of g for "zero to rounding": the median sample, as a pole (tan) makes the largest meaningless.
   const sizes = ys.filter(Number.isFinite).map(Math.abs).sort((p, q) => p - q);
   const scale = Math.max(1, sizes[Math.floor(sizes.length / 2)] ?? 1);
-  const valueAtX = async (x: number) => parseNumbers(await giac(`evalf(subst(${g},x_=${num(x)}))`))[0] ?? NaN;
+  const valueAtX = async (x: number) => parseNumbers(await giac(`evalf(subst(${g},X_=${num(x)}))`))[0] ?? NaN;
   const inside = (x: number) => Number.isFinite(x) && x >= a - 1e-9 && x <= b + 1e-9;
   /** The sign change in [lo,hi] (g(lo) = ylo) by halving, to double precision; undefined if g breaks off inside. */
   const bisect = async (lo: number, hi: number, ylo: number): Promise<number | undefined> => {
@@ -164,7 +184,7 @@ export async function rootsIn(giac: Giac, equation: string, a: number, b: number
       }
       const edge = await valueAtX(inn);
       if (Number.isFinite(edge) && edge * y < 0) {
-        const r = parseNumbers(await giac(`fsolve(${g}=0,x_=${num(inn)}..${num(xs[i]!)})`)).find(inside);
+        const r = parseNumbers(await giac(`fsolve(${g}=0,X_=${num(inn)}..${num(xs[i]!)})`)).find(inside);
         if (r !== undefined && Math.abs(await valueAtX(r)) <= 1e-6 * scale && take(r)) return found;
       }
     }
@@ -178,14 +198,14 @@ export async function rootsIn(giac: Giac, equation: string, a: number, b: number
       }
       const edge = await valueAtX(inn);
       if (Number.isFinite(edge) && edge * y < 0) {
-        const r = parseNumbers(await giac(`fsolve(${g}=0,x_=${num(xs[i]!)}..${num(inn)})`)).find(inside);
+        const r = parseNumbers(await giac(`fsolve(${g}=0,X_=${num(xs[i]!)}..${num(inn)})`)).find(inside);
         if (r !== undefined && Math.abs(await valueAtX(r)) <= 1e-6 * scale && take(r)) return found;
       }
     }
     if (next !== undefined && Number.isFinite(next) && y * next < 0) {
       // Giac's bisection finds nothing when the root sits on the bracket's end to rounding
       // (2^x−x² at the sample 4.0, a hair below 0): halving the bracket here finds it.
-      const r = parseNumbers(await giac(`fsolve(${g}=0,x_=${num(xs[i]!)}..${num(xs[i + 1]!)})`)).find(inside) ?? (await bisect(xs[i]!, xs[i + 1]!, y));
+      const r = parseNumbers(await giac(`fsolve(${g}=0,X_=${num(xs[i]!)}..${num(xs[i + 1]!)})`)).find(inside) ?? (await bisect(xs[i]!, xs[i + 1]!, y));
       // A jump through a pole changes sign too; only a real root counts.
       if (r !== undefined && Math.abs(await valueAtX(r)) <= 1e-6 * Math.max(Math.abs(y), Math.abs(next)) && take(r)) return found;
       continue;
@@ -196,9 +216,11 @@ export async function rootsIn(giac: Giac, equation: string, a: number, b: number
     if (!touch || Math.abs(y) > 1e-2 * scale) continue;
     const lower = (v: number | undefined) => v === undefined || !Number.isFinite(v) || Math.abs(y) <= Math.abs(v);
     if (!lower(prev) || !lower(next)) continue;
+    // Not where g has died away (2^x near −1000): that's no touch, and fsolve never comes back from numbers so small.
+    if (![prev, y, next].some((v) => v !== undefined && Math.abs(v) > 1e-150)) continue;
     const lo = xs[Math.max(0, i - 1)]!;
     const hi = xs[Math.min(xs.length - 1, i + 1)]!;
-    const r = parseNumbers(await giac(`fsolve(diff(${g},x_)=0,x_=${num(lo)}..${num(hi)})`)).find(inside);
+    const r = parseNumbers(await giac(`fsolve(diff(${g},X_)=0,X_=${num(lo)}..${num(hi)})`)).find(inside);
     // A touch point's value is zero to rounding: (x−2)² gives ~1E−30 there.
     if (r !== undefined && Math.abs(await valueAtX(r)) <= 1e-12 * Math.max(1, scale) && take(r)) return found;
     // An end of the interval that is a root: the minimum of |g| sits on it.
@@ -228,11 +250,11 @@ export async function traceStops(giac: Giac, f: string, w: GraphWindow): Promise
   const add = (x: number, label: TraceStop["label"]) => {
     if (Number.isFinite(x) && !found.some((s) => Math.abs(s.x - x) <= 1e-9 * Math.max(1, Math.abs(x)))) found.push({ x, label });
   };
-  for (const x of await rootsIn(giac, `${f}(x_)=0`, w.xmin, w.xmax)) add(x, "zero");
+  for (const x of await rootsIn(giac, `${f}(X_)=0`, w.xmin, w.xmax)) add(x, "zero");
   if (w.xmin < 0 && w.xmax > 0 && Number.isFinite(await valueAt(giac, f, 0))) add(0, "y-intercept");
   // f′ changes sign at an extremum (touch=false: x³ has none at 0); the neighbours say which.
   const h = (w.xmax - w.xmin) * 1e-4;
-  for (const x of await rootsIn(giac, `diff(${f}(x_),x_)=0`, w.xmin, w.xmax, false)) {
+  for (const x of await rootsIn(giac, `diff(${f}(X_),X_)=0`, w.xmin, w.xmax, false)) {
     const [l, m, r] = parseNumbers(await giac(`evalf([${f}(${num(x - h)}),${f}(${num(x)}),${f}(${num(x + h)})])`));
     if (!Number.isFinite(l!) || !Number.isFinite(m!) || !Number.isFinite(r!)) continue;
     if (m! <= l! && m! <= r!) add(x, "minimum");
@@ -255,35 +277,156 @@ export async function analyze(
   const point = async (x: number, title: string): Promise<Mark | null> => {
     if (!Number.isFinite(x)) return null;
     const y = await valueAt(giac, name, x);
-    return Number.isFinite(y) ? { kind: "point", fn, x, y, title } : null;
+    return Number.isFinite(y) ? { kind: "point", fn, x, y, title, within: [a, b], ...(type === "intersection" && otherN !== undefined ? { other: otherN } : {}) } : null;
   };
   switch (type) {
     case "zero":
-      return point(await rootIn(giac, `${name}(x_)=0`, a, b), "zero");
+      return point(await rootIn(giac, `${name}(X_)=0`, a, b), "zero");
     case "inflection":
       // f″ has to change sign: x⁴ has no inflection at 0.
-      return point(await rootIn(giac, `diff(${name}(x_),x_,2)=0`, a, b, false), "inflection");
+      return point(await rootIn(giac, `diff(${name}(X_),X_,2)=0`, a, b, false), "inflection");
     case "intersection":
       if (other === undefined) return null;
-      return point(await rootIn(giac, `${name}(x_)=${other}(x_)`, a, b), "intersection");
+      return point(await rootIn(giac, `${name}(X_)=${other}(X_)`, a, b), "intersection");
     case "min":
     case "max": {
       const e = await extremum(giac, name, a, b, type);
       return Number.isFinite(e.y)
-        ? { kind: "point", fn, x: e.x, y: e.y, title: type === "min" ? "minimum" : "maximum" }
+        ? { kind: "point", fn, x: e.x, y: e.y, title: type === "min" ? "minimum" : "maximum", within: [a, b] }
         : null;
     }
     case "bounded": {
       // The area between the two graphs: ∫|f − g| over the bounds, always positive.
       if (other === undefined || otherN === undefined) return null;
-      const v = parseNumbers(await giac(`evalf(romberg(abs(${name}(x_)-${other}(x_)),x_,${num(a)},${num(b)}))`))[0] ?? NaN;
+      const v = parseNumber(await giac(`evalf(romberg(abs(${name}(X_)-${other}(X_)),X_,${num(a)},${num(b)}))`));
       return Number.isFinite(v) ? { kind: "area", fn, other: otherN, a, b, value: v } : null;
     }
     case "integral": {
-      const v = parseNumbers(await giac(`evalf(integrate(${name}(x_),x_,${num(a)},${num(b)}))`))[0] ?? NaN;
+      const v = parseNumber(await giac(`evalf(integrate(${name}(X_),X_,${num(a)},${num(b)}))`));
       return Number.isFinite(v) ? { kind: "area", fn, a, b, value: v } : null;
     }
   }
+}
+
+/** dy/dx at x of function fn's graph, or null where it has none (a corner, off its domain). */
+export async function slopeMark(giac: Giac, fn: number, name: string, x: number): Promise<Mark | null> {
+  const [y, value] = [await valueAt(giac, name, x), await slopeAt(giac, name, x)];
+  return Number.isFinite(y) && Number.isFinite(value) ? { kind: "slope", fn, x, y, value } : null;
+}
+
+let conicCount = 0;
+/** The conic a relation's engine function (left − right) is, or null. Exact from exact coefficients, as the handheld answers; decimals when approx. */
+export async function conicOf(giac: Giac, name: string, approx: boolean): Promise<ExactConic | null> {
+  // Ax²+Bxy+Cy²+Dx+Ey+F from the derivatives at the origin.
+  const at0 = (d: string) => `subst(${d},[X_,Y_],[0,0])`;
+  // A name of its own: two of these can be asking at once.
+  const P = `P${++conicCount}_`;
+  const terms = [at0(`diff(${P},X_,2)/2`), at0(`diff(diff(${P},X_),Y_)`), at0(`diff(${P},Y_,2)/2`), at0(`diff(${P},X_)`), at0(`diff(${P},Y_)`), at0(P)];
+  await giac(`${P}:=expand(${name}(X_,Y_))`);
+  // Second degree in x and y together, or it isn't a conic.
+  const degree = Number((await giac(`degree(subst(${P},[X_,Y_],[T_*X_,T_*Y_]),T_)`)).trim());
+  const read = async (of: string) => (degree === 2 ? await giac(of) : "").trim().replace(/^\[|\]$/g, "").split(",");
+  const exact = await read(`[${terms.join(",")}]`);
+  const coeffs = (await read(`evalf([${terms.join(",")}])`)).map(Number);
+  await giac(`purge(${P})`);
+  if (coeffs.length !== 6 || coeffs.some((v) => !Number.isFinite(v))) return null;
+  return exactConic(coeffs.map((v, i) => (approx || exact.length !== 6 ? { v, exact: null } : readSurd(exact[i]!, v))));
+}
+
+/** The Analyze Conics item each mark's title is from. */
+const CONIC_ITEM: Record<string, ConicFeature> = {
+  center: "center",
+  vertex: "vertices",
+  focus: "foci",
+  "axis of symmetry": "axes",
+  directrix: "directrix",
+  asymptote: "asymptotes",
+  radius: "radius",
+  eccentricity: "eccentricity",
+  "latus rectum": "latus",
+};
+const POINT_KIND: Record<string, AnalyzeKind> = { zero: "zero", minimum: "min", maximum: "max", inflection: "inflection", intersection: "intersection" };
+
+/**
+ * A page's marks worked out again on its graphs as they are now, each that has
+ * moved or gone with what it is now: the handheld's follow their graph when it's
+ * edited or a slider moves it, and hide while there's nothing to show (checked on
+ * a real CX II CAS). One that hasn't moved keeps its own numbers, so a page only
+ * looked at is left as it was. decimal: how Analyze Conics writes a number with no exact form.
+ */
+export async function followMarks(giac: Giac, p: Pick<GraphsPage, "id" | "window" | "marks" | "functions">, approx: boolean, decimal: (v: number) => string): Promise<Map<Mark, Mark>> {
+  const w = p.window;
+  const conics = new Map<number, Promise<ExactConic | null>>();
+  const graphs = new Set(graphsIn({ functions: p.functions }));
+  const sizes = new Map<number, Promise<number>>();
+  /** Whether the page has this graph now. A family whose list isn't in its text is asked how long it is: a place it hasn't got would stop the engine. */
+  const drawn = async (fn: number) => {
+    const n = ownerFn(fn);
+    const f = p.functions.find((g) => g.n === n);
+    if (graphs.has(fn) || !f || familyMembers(f.text)) return graphs.has(fn);
+    if (!sizes.has(n)) sizes.set(n, sample(giac, fnName(p.id, n), n, w, 8).then((s) => s.filter((g) => memberIndex(g.n) >= 0).length));
+    return memberIndex(fn) < (await sizes.get(n)!);
+  };
+  const now = async (m: Mark): Promise<Mark | null> => {
+    if ("rel" in m && m.rel !== undefined) {
+      const item = CONIC_ITEM[m.title ?? ""];
+      if (!item) return m;
+      if (!conics.has(m.rel)) conics.set(m.rel, conicOf(giac, relName(p.id, m.rel), approx));
+      const k = await conics.get(m.rel)!;
+      const res = k && feature(k, item, decimal);
+      if (!res) return null;
+      const i = "i" in m && m.i !== undefined ? m.i : p.marks.filter((o) => "rel" in o && o.rel === m.rel && o.title === m.title).indexOf(m);
+      const found = m.kind === "point" ? res.points[i] : m.kind === "line" ? res.lines[i] : m.kind === "chord" ? res.chords[i] : res.values[0];
+      return found ? ({ ...m, ...found } as Mark) : null;
+    }
+    if (!("fn" in m)) return m;
+    const name = fnName(p.id, m.fn);
+    const other = "other" in m ? m.other : undefined;
+    if (!(await drawn(m.fn)) || (other !== undefined && !(await drawn(other)))) return null;
+    const again = (kind: AnalyzeKind, a: number, b: number) => analyze(giac, kind, m.fn, name, other === undefined ? undefined : fnName(p.id, other), a, b, other);
+    if (m.kind === "slope") return slopeMark(giac, m.fn, name, m.x);
+    if (m.kind === "area") return again(other === undefined ? "integral" : "bounded", m.a, m.b);
+    const kind = POINT_KIND[m.title ?? ""];
+    if (!kind) {
+      const y = await valueAt(giac, name, m.x);
+      return Number.isFinite(y) ? { ...m, y } : null;
+    }
+    // One from before its bounds were kept is looked for close about where it was, as it's written for the handheld (tns/marks.ts).
+    const near = (w.xmax - w.xmin) / 200;
+    const found = await again(kind, ...(m.within ?? ([m.x - near, m.x + near] as [number, number])));
+    if (found?.kind !== "point" || m.within) return found;
+    const { within: _, ...rest } = found;
+    return rest;
+  };
+  const out = new Map<Mark, Mark>();
+  for (const m of p.marks) {
+    const n = await now(m);
+    if (!n) {
+      if (!m.gone) out.set(m, { ...m, gone: true });
+    } else if (m.gone || moved(m, n, w)) {
+      const { gone: _, ...shown } = n;
+      out.set(m, shown as Mark);
+    }
+  }
+  return out;
+}
+
+/** Whether a mark worked out again is anywhere else: by more than two ways of working out the same place can differ. */
+function moved(m: Mark, n: Mark, w: GraphWindow): boolean {
+  const far = (a: number, b: number, size: number) => Math.abs(a - b) > 1e-5 * Math.max(size, 1e-300);
+  const [dx, dy] = [w.xmax - w.xmin, w.ymax - w.ymin];
+  const ends = (a: [number, number], b: [number, number]) => far(a[0], b[0], dx) || far(a[1], b[1], dy);
+  const value = (a: number, b: number) => Math.abs(a - b) > 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (m.kind === "point" && n.kind === "point") return far(m.x, n.x, dx) || far(m.y, n.y, Math.max(dy, Math.abs(n.y)));
+  if (m.kind === "slope" && n.kind === "slope") return far(m.y, n.y, Math.max(dy, Math.abs(n.y))) || value(m.value, n.value);
+  if (m.kind === "line" && n.kind === "line") {
+    // The same line has the same direction and distance from the origin, whatever its a, b and c are times.
+    const unit = (l: { a: number; b: number; c: number }) => ((r) => [l.a / r, l.b / r, l.c / r])(Math.hypot(l.a, l.b) * (l.a < -1e-12 * Math.abs(l.b) || (Math.abs(l.a) <= 1e-12 * Math.abs(l.b) && l.b < 0) ? -1 : 1));
+    const [s, t] = [unit(m), unit(n)];
+    return value(s[0]!, t[0]!) || value(s[1]!, t[1]!) || far(s[2]!, t[2]!, Math.hypot(dx, dy));
+  }
+  if (m.kind === "chord" && n.kind === "chord") return ends(m.from, n.from) || ends(m.to, n.to);
+  return "value" in m && "value" in n && value(m.value, n.value);
 }
 
 /** A relation's curve as paths through the grid, for Graph Trace: anticlockwise when closed, left to right when not. */
@@ -403,7 +546,7 @@ export async function sampleField(giac: Giac, f: string, w: GraphWindow, res: nu
   const hx = (w.xmax - w.xmin) / res;
   const hy = (w.ymax - w.ymin) / res;
   const raw = await giac(
-    `evalf(seq(seq(${f}(${num(w.xmin)}+(i_+0.5)*${num(hx)},${num(w.ymin)}+(j_+0.5)*${num(hy)}),i_,0,${res - 1}),j_,0,${res - 1}))`,
+    `evalf(seq(seq(${f}(${num(w.xmin)}+(Ii_+0.5)*${num(hx)},${num(w.ymin)}+(J_+0.5)*${num(hy)}),Ii_,0,${res - 1}),J_,0,${res - 1}))`,
   );
   const rows = raw
     .trim()
@@ -428,12 +571,12 @@ export async function solveDE(
   const it = Math.max(1, Math.round(s.iterations));
   const move =
     s.method === "Euler"
-      ? "yy:=yy+hh*F(xx,yy);"
-      : "k1:=F(xx,yy); k2:=F(xx+hh/2,yy+hh*k1/2); k3:=F(xx+hh/2,yy+hh*k2/2); k4:=F(xx+hh,yy+hh*k3); yy:=yy+hh*(k1+2*k2+2*k3+k4)/6;";
+      ? "Y_:=Y_+H_*F_(X_,Y_);"
+      : "K1_:=F_(X_,Y_); K2_:=F_(X_+H_/2,Y_+H_*K1_/2); K3_:=F_(X_+H_/2,Y_+H_*K2_/2); K4_:=F_(X_+H_,Y_+H_*K3_); Y_:=Y_+H_*(K1_+2*K2_+2*K3_+K4_)/6;";
   // One engine call each way: a loop that stops at the end or once the values run off.
   const run = (to: number, sign: number) => {
     const n = Math.min(4000, Math.max(0, Math.floor((Math.abs(to - x0) + 1e-9) / s.step)));
-    return `((F,x0,y0,hh,N,M)->{ local L,xx,yy,k,m,k1,k2,k3,k4; L:=[[x0,y0]]; xx:=x0; yy:=y0; for (k:=1;k<=N;k++) { for (m:=1;m<=M;m++) { ${move} xx:=xx+hh; } yy:=evalf(yy); if (type(yy)!=DOM_FLOAT || abs(yy)>1e12) break; L:=append(L,[evalf(xx),yy]); } return L; })(${f},${num(x0)},${num(y0)},${num(sign * h)},${n},${it})`;
+    return `((F_,X0_,Y0_,H_,N_,M_)->{ local L_,X_,Y_,K_,J_,K1_,K2_,K3_,K4_; L_:=[[X0_,Y0_]]; X_:=X0_; Y_:=Y0_; for (K_:=1;K_<=N_;K_++) { for (J_:=1;J_<=M_;J_++) { ${move} X_:=X_+H_; } Y_:=evalf(Y_); if (type(Y_)!=DOM_FLOAT || abs(Y_)>1e12) break; L_:=append(L_,[evalf(X_),Y_]); } return L_; })(${f},${num(x0)},${num(y0)},${num(sign * h)},${n},${it})`;
   };
   const parse = (raw: string): [number, number][] =>
     raw
